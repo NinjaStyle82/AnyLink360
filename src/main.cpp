@@ -1224,7 +1224,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkR
 }
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetLanguage(unsigned long language) {
-    if (language > 4u) return 0u;
+    if (language >= LANG_COUNT) return 0u;
     Lang_Set(static_cast<u8>(language));
     if (g_cfgLockInit) {
         EnterCriticalSection(&g_cfgLock);

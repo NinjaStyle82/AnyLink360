@@ -727,7 +727,7 @@ private:
             m_localHidInject  = (hid.options & 8u) != 0u;
             if (!m_prefsSyncedFromPlugin) {
                 m_prefsSyncedFromPlugin = true;
-                if (hid.language <= 4u) { m_lang = hid.language; MSetLang(m_lang); }
+                if (hid.language < ML_COUNT) { m_lang = hid.language; MSetLang(m_lang); }
                 if (hid.theme <= 4u)    { m_theme = hid.theme; ApplyTheme(m_theme); }
                 m_advancedMode = (hid.managerAdvanced != 0u);
                 ClampModeCursors();
@@ -1453,7 +1453,7 @@ private:
             const CfgItemId item = CfgItemAt(m_cfgCursor);
             if (item == CFG_LANG && (in.left || in.right || in.pressA)) {
                 int dir = (in.left) ? -1 : 1;
-                m_lang = (m_lang + dir + 5) % 5;
+                m_lang = (m_lang + dir + ML_COUNT) % ML_COUNT;
                 MSetLang(m_lang);
                 m_ipc.SetLanguage(static_cast<unsigned long>(m_lang));
                 const bool ok = m_ipc.SaveConfig();

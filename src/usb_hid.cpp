@@ -208,8 +208,8 @@ struct HidUsbSlot {
     // Buffers DMA: alineados a linea de cache L2 PowerPC (128 bytes) para
     // evitar sharing entre estructuras adyacentes durante DMA USB.
     __declspec(align(128)) u8 rx[kMaxPkt];
-    __declspec(align(128)) u8 ctrlData[64];
-    __declspec(align(128)) u8 outBuf[64];
+    __declspec(align(128)) u8 ctrlData[128];
+    __declspec(align(128)) u8 outBuf[128];
     __declspec(align(128)) u8 cfgBuf[512];
     __declspec(align(128)) u8 repDesc[512];
 
@@ -1201,12 +1201,12 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
         memset(buf, 0, sizeof(buf));
         buf[0] = 0x05u;
         buf[1] = 0xFFu;
-        buf[6] = right8;
-        buf[7] = left8;
-        if (pl == 0u)      { buf[8] = 0x00u; buf[9] = 0x00u; buf[10] = 0x40u; }
-        else if (pl == 1u) { buf[8] = 0x40u; buf[9] = 0x00u; buf[10] = 0x00u; }
-        else if (pl == 2u) { buf[8] = 0x00u; buf[9] = 0x40u; buf[10] = 0x00u; }
-        else               { buf[8] = 0x40u; buf[9] = 0x00u; buf[10] = 0x40u; }
+        buf[4] = right8;
+        buf[5] = left8;
+        if (pl == 0u)      { buf[6] = 0x00u; buf[7] = 0x00u; buf[8] = 0x40u; }
+        else if (pl == 1u) { buf[6] = 0x40u; buf[7] = 0x00u; buf[8] = 0x00u; }
+        else if (pl == 2u) { buf[6] = 0x00u; buf[7] = 0x40u; buf[8] = 0x00u; }
+        else               { buf[6] = 0x40u; buf[7] = 0x00u; buf[8] = 0x40u; }
         if (s.epOut != 0u) {
             sent = SendInterruptOut(s, buf, 32u, 150);
         } else {

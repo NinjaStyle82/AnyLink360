@@ -85,7 +85,7 @@ struct AnyLinkConfig {
     // microfono, pero desactiva el enrutado de audio del juego.
     bool safeMode;
     bool overlayEnabled;   // overlay con combinacion de botones
-    u8 language;           // 0 EN, 1 ES, 2 PT, 3 FR, 4 RU
+    u8 language;           // 0 EN, 1 ES, 2 PT, 3 FR, 4 RU, 5 PL, 6 DE
     u8 uiTheme;            // 0 verde, 1 azul, 2 rojo, 3 naranja, 4 morado
     // Interfaz del Manager: modo simple por defecto; el avanzado muestra
     // diagnostico y opciones tecnicas.

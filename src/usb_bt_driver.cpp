@@ -2445,55 +2445,71 @@ static bool TryLoadFirmware() {
             }
         }
     } else {
-        // Realtek patchram: 0xFC20 en fragmentos de 252 bytes.
-        u8 chunk[252];
-        u8 idx = 0;
-        LogInfo("[BT-FW] Cargando %s via 0xFC20...", prof.firmwareFilename);
-        for (;;) {
-            size_t n = fread(chunk, 1, sizeof(chunk), f);
-            if (n == 0) break;
-            u8 params[253];
-            params[0] = idx;
-            memcpy(params + 1, chunk, n);
-            if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1), evt, evtLen, 3000)) {
-                LogError("[BT-FW] Fallo en el fragmento %u.", static_cast<unsigned>(idx));
-                ok = false;
-                break;
+        // Realtek patchram (Linux btrtl.c): el primer byte de 0xFC20 es un
+        // indice de 7 bits (cicla 0..126) y el ULTIMO fragmento lleva el bit
+        // 0x80 como senal de "fin de datos". El config *_config.bin se CONCATENA
+        // al firmware y se envia como fragmento(s) de continuacion (no como un
+        // 0xFC20 independiente).
+        fseek(f, 0, SEEK_END);
+        const long fwSize = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (fwSize <= 0) {
+            ok = false;
+        } else {
+            u8 cfg[64];
+            size_t cfgLen = 0u;
+            char cfgName[64] = "";
+            const char* fwDot = strstr(prof.firmwareFilename, "_fw.");
+            if (fwDot) {
+                const size_t prefix = static_cast<size_t>(fwDot - prof.firmwareFilename);
+                _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), prof.firmwareFilename);
+                cfgName[sizeof(cfgName) - 1] = '\0';
+                char cfgPath[260];
+                _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", g_drv.appsDir, cfgName);
+                cfgPath[sizeof(cfgPath) - 1] = '\0';
+                FILE* cf = fopen(cfgPath, "rb");
+                if (cf) { cfgLen = fread(cfg, 1, sizeof(cfg), cf); fclose(cf); }
             }
-            ++idx;
+
+            const long total = fwSize + static_cast<long>(cfgLen);
+            const long totalFrags = (total + 251L) / 252L;
+            u16 idx = 0u;
+            u8 chunk[252];
+            LogInfo("[BT-FW] Cargando %s (%ld bytes) + %s (%u bytes) via 0xFC20, %ld fragmentos...",
+                    prof.firmwareFilename, fwSize,
+                    cfgLen ? cfgName : "(sin config)", static_cast<unsigned>(cfgLen), totalFrags);
+            for (long i = 0; i < totalFrags; ++i) {
+                const long off = i * 252L;
+                size_t n = 0u;
+                if (off < fwSize) {
+                    fseek(f, off, SEEK_SET);
+                    const size_t want = static_cast<size_t>((fwSize - off) >= 252L ? 252L : (fwSize - off));
+                    n = fread(chunk, 1, want, f);
+                } else if (cfgLen > 0u) {
+                    const size_t cfgOff = static_cast<size_t>(off - fwSize);
+                    if (cfgOff < cfgLen) {
+                        const size_t take = (cfgLen - cfgOff) >= 252u ? 252u : (cfgLen - cfgOff);
+                        memcpy(chunk, cfg + cfgOff, take);
+                        n = take;
+                    }
+                }
+                if (n == 0u) break;
+                u8 params[253];
+                u8 indexByte = static_cast<u8>(idx & 0x7Fu);
+                if (i == totalFrags - 1) indexByte |= 0x80u;
+                params[0] = indexByte;
+                memcpy(params + 1, chunk, n);
+                if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1), evt, evtLen, 3000)) {
+                    LogError("[BT-FW] Fallo en el fragmento %u.", static_cast<unsigned>(i));
+                    ok = false;
+                    break;
+                }
+                ++idx;
+                if (idx == 0x7Fu) idx = 1u; // ciclo de 7 bits
+            }
         }
     }
     fclose(f);
-
-    // Config Realtek (opcional): "*_config.bin" enviado como fragmento final 0xFC20.
-    if (ok && prof.family == CHIPSET_REALTEK) {
-        const char* fw = strstr(prof.firmwareFilename, "_fw.");
-        if (fw) {
-            char cfgName[64];
-            const size_t prefix = static_cast<size_t>(fw - prof.firmwareFilename);
-            _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), prof.firmwareFilename);
-            cfgName[sizeof(cfgName) - 1] = '\0';
-
-            char cfgPath[260];
-            _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", g_drv.appsDir, cfgName);
-            cfgPath[sizeof(cfgPath) - 1] = '\0';
-
-            FILE* cf = fopen(cfgPath, "rb");
-            if (cf) {
-                u8 cfg[64];
-                const size_t cn = fread(cfg, 1, sizeof(cfg), cf);
-                fclose(cf);
-                if (cn > 0u) {
-                    u8 cparams[65];
-                    memset(cparams, 0, sizeof(cparams));
-                    cparams[0] = 0u;
-                    memcpy(cparams + 1, cfg, cn);
-                    LogInfo("[BT-FW] Cargando %s (config, %u bytes)...", cfgName, static_cast<unsigned>(cn));
-                    SendHciCommandAndWaitComplete(0xFC20u, cparams, static_cast<u8>(cn + 1), evt, evtLen, 2000);
-                }
-            }
-        }
-    }
 
     if (ok) LogInfo("[BT-FW] Firmware enviado correctamente.");
     return ok;

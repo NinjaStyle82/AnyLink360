@@ -367,7 +367,8 @@ namespace AnyLink360Installer
                     try
                     {
                         var data = FtpDownload(root + "/launch.ini");
-                        launchRaw = System.Text.Encoding.ASCII.GetString(data);
+                        launchRaw = System.Text.Encoding.UTF8.GetString(data);
+                        if (launchRaw.StartsWith("\uFEFF")) launchRaw = launchRaw.Substring(1);
                         launchFtpPath = root + "/launch.ini";
                         ftpRootPath = root;
                         break;
@@ -389,22 +390,13 @@ namespace AnyLink360Installer
         {
             try
             {
-                var old = DetectOldInstallation();
-                if (old.Count > 0)
-                {
-                    Log("Se detecto una instalacion anterior de AnyLink 360:");
-                    foreach (var o in old) Log("  - " + o);
-                    var r = MessageBox.Show(
-                        "Se detecto una instalacion anterior de AnyLink 360.\n\n" +
-                        "El plugin y el Manager se SOBRESCRIBIRAN automaticamente.\n" +
-                        "Los archivos de configuracion viejos (config.ini, remap.ini, log) se LIMPIARAN.\n\n" +
-                        "Continuar?",
-                        "Instalacion anterior detectada",
-                        MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-                    if (r != DialogResult.OK) { Log("Instalacion cancelada."); return; }
-                    CleanOldInstallation();
-                    Log("Archivos antiguos limpiados.");
-                }
+                // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
+                // para que el plugin arranque con valores por defecto y no arrastre
+                // ajustes que causan fallos (mandos no detectados, bloqueos, etc.).
+                // Sin pedir confirmacion.
+                CleanOldInstallation();
+                Log("Configuracion anterior borrada (el plugin usara valores por defecto).");
+
                 Log("Iniciando instalacion...");
                 string xex = rbRgh.Checked
                     ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
@@ -488,11 +480,12 @@ namespace AnyLink360Installer
         private void RemoveConflicts()
         {
             var keep = new List<string>();
-            foreach (var line in launchRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.None))
+            foreach (var line in launchRaw.Split('\n'))
             {
-                if (line.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    line.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                keep.Add(line);
+                string l = line.TrimEnd('\r');
+                if (l.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
         }
@@ -558,16 +551,29 @@ namespace AnyLink360Installer
 
         private void CleanOldInstallation()
         {
-            if (useFtp) return; // por FTP se sobrescribe, no se borra config
-            string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
-            foreach (var f in new[] { "config.ini", "remap.ini", "kbm.ini", "AnyLink360.log" })
+            // Borra SIEMPRE la configuracion anterior (config/remap/kbm/log) para
+            // que el plugin arranque limpio con valores por defecto. Funciona en
+            // disco montado Y por FTP.
+            string[] cfgFiles = { "config.ini", "remap.ini", "kbm.ini", "AnyLink360.log" };
+            if (useFtp)
             {
-                string p = Path.Combine(cfgDir, f);
-                try { if (File.Exists(p)) File.Delete(p); } catch { }
+                foreach (var f in cfgFiles)
+                {
+                    try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360/" + f); } catch { }
+                }
             }
-            // Borrar assets viejos de Aurora (solo se deja FFFF3601_00000000)
-            string oldAssets = Path.Combine(driveRoot, "Aurora", "Data", "GameData", "FFFF3601_00000189");
-            try { if (Directory.Exists(oldAssets)) Directory.Delete(oldAssets, true); } catch { }
+            else
+            {
+                string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
+                foreach (var f in cfgFiles)
+                {
+                    string p = Path.Combine(cfgDir, f);
+                    try { if (File.Exists(p)) File.Delete(p); } catch { }
+                }
+                // Borrar assets viejos de Aurora (solo se deja FFFF3601_00000000)
+                string oldAssets = Path.Combine(driveRoot, "Aurora", "Data", "GameData", "FFFF3601_00000189");
+                try { if (Directory.Exists(oldAssets)) Directory.Delete(oldAssets, true); } catch { }
+            }
         }
 
         // ----------------------------------------------------------------
@@ -610,7 +616,7 @@ namespace AnyLink360Installer
         {
             if (useFtp)
             {
-                FtpUpload(ftpRootPath + "/" + rel, System.Text.Encoding.ASCII.GetBytes(text));
+                FtpUpload(ftpRootPath + "/" + rel, System.Text.Encoding.UTF8.GetBytes(text));
             }
             else
             {
@@ -656,6 +662,17 @@ namespace AnyLink360Installer
             req.UsePassive = true;
             req.KeepAlive = false;
             using (var r = (FtpWebResponse)req.GetResponse()) { }
+        }
+
+        private void FtpDeleteFile(string path)
+        {
+            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
+            req.Credentials = new NetworkCredential(ftpUser, ftpPass);
+            req.Method = WebRequestMethods.Ftp.DeleteFile;
+            req.UseBinary = true;
+            req.UsePassive = true;
+            req.KeepAlive = false;
+            try { using (var r = (FtpWebResponse)req.GetResponse()) { } } catch { }
         }
 
         private void Log(string text)

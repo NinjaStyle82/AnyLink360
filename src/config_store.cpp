@@ -441,7 +441,7 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
         } else if (sscanf(line, "overlay_enabled=%d", &val) == 1) {
             outConfig.overlayEnabled = (val != 0);
         } else if (sscanf(line, "language=%d", &val) == 1) {
-            outConfig.language = (val >= 0 && val <= 4) ? static_cast<u8>(val) : 0u;
+            outConfig.language = (val >= 0 && val <= 6) ? static_cast<u8>(val) : 0u;
         } else if (sscanf(line, "theme=%d", &val) == 1) {
             outConfig.uiTheme = (val >= 0 && val <= 4) ? static_cast<u8>(val) : 0u;
         } else if (sscanf(line, "manager_advanced=%d", &val) == 1) {

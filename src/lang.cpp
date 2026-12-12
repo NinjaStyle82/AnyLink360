@@ -4,7 +4,7 @@
 
 namespace {
 
-// Indice: LangText. Las 5 lenguas completas; EN es el idioma por defecto.
+// Indice: LangText. Las 7 lenguas completas; EN es el idioma por defecto.
 const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
     // ------------------------------------------------------------------ EN
     {

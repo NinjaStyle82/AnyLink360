@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 #  AnyLink 360 v3.0 — Windows Installer
 # ----------------------------------------------------------------------------
 #  Installs the AnyLink 360 plugin + Manager onto an Xbox 360 internal HDD,
@@ -122,15 +122,11 @@ if ($mode -eq "drive") {
             exit 1
         }
     } elseif ($cls -eq "external") {
-        if ($Force) {
-            Write-Warn "AVISO (-Force): el destino '$Drive' es un disco duro externo."
-            Write-Warn "Instalar en externo/USB puede crashear la consola. Continuando por peticion explicita."
-        } else {
-            Write-Err "El destino '$Drive' es un disco duro EXTERNO, no el HDD interno."
-            Write-Err "Instalar en un disco externo/USB puede crashear la consola."
-            Write-Err "Conecta el disco duro INTERNO de la Xbox 360 (Hdd1:) e intentalo de nuevo. Usa -Force para ignorar (bajo tu riesgo)."
-            exit 1
-        }
+        # AVISO, no bloqueo: el HDD interno de la Xbox 360 conectado por
+        # adaptador USB->SATA tambien reporta "External hard disk media".
+        Write-Warn "AVISO: el destino '$Drive' reporta 'disco externo' (puede ser el HDD"
+        Write-Warn "interno conectado por adaptador USB). Instalar en un disco externo/USB"
+        Write-Warn "puede crashear la consola. Asegurate de que sea el HDD interno (Hdd1:)."
     }
 }
 
@@ -344,7 +340,7 @@ plugin1 = Hdd:\AnyLink360.xex
     }
     if ($freeSlot) {
         if ($launch -match '(?m)\[Plugins\]') {
-            $launch = $launch -replace '(?m)(\[Plugins\]\r?\n)', "`$1plugin$freeSlot = Hdd:\AnyLink360.xex`r`n"
+            $launch = $launch -replace '(?m)(^\[Plugins\])', "`$1`r`nplugin$freeSlot = Hdd:\AnyLink360.xex"
         } else {
             $launch = $launch + "`r`n[Plugins]`r`nplugin$freeSlot = Hdd:\AnyLink360.xex`r`n"
         }

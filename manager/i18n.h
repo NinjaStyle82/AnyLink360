@@ -1,7 +1,7 @@
 #pragma once
 
 // ---------------------------------------------------------------------------
-// Textos del Manager en 5 idiomas. 0 = EN por defecto.
+// Textos del Manager en 7 idiomas. 0 = EN por defecto.
 // ---------------------------------------------------------------------------
 
 enum ManagerLang {
