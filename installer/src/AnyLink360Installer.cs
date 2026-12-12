@@ -44,6 +44,7 @@ namespace AnyLink360Installer
         private string launchFtpPath = "";
         private string ftpRootPath = "/Hdd1";
         private List<Tuple<string, string>> conflicts = new List<Tuple<string, string>>(); // (slot, plugin)
+        private int selectedSlot = -1; // -1 = auto (primer slot vacio); 1..5 = slot manual
 
         public InstallerForm()
         {
@@ -255,25 +256,34 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void BuildConflictPage()
         {
-            var l1 = new Label { Text = "Plugins conflictivos en launch.ini:", Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            var l1 = new Label { Text = "Selecciona el slot de DashLaunch para AnyLink 360:", Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
             lvConflicts = new ListView
             {
-                Location = new Point(8, 45), Size = new Size(600, 160), View = View.Details,
-                FullRowSelect = true, GridLines = true, BackColor = Card, ForeColor = Color.White
+                Location = new Point(8, 45), Size = new Size(600, 200), View = View.Details,
+                FullRowSelect = true, GridLines = true, BackColor = Card, ForeColor = Color.White,
+                HideSelection = false
             };
             lvConflicts.Columns.Add("Slot", 90);
-            lvConflicts.Columns.Add("Plugin conflictivo", 500);
+            lvConflicts.Columns.Add("Contenido actual en launch.ini", 500);
+            lvConflicts.SelectedIndexChanged += (s, e) =>
+            {
+                if (lvConflicts.SelectedIndices.Count > 0)
+                {
+                    int idx = lvConflicts.SelectedIndices[0];
+                    selectedSlot = idx - 1; // 0 -> -1 (auto); 1..5 -> plugin1..plugin5
+                }
+            };
 
             chkRemove = new CheckBox
             {
-                Text = "Quitar estos plugins de launch.ini (recomendado)",
-                Location = new Point(8, 218), AutoSize = true, Checked = true,
+                Text = "Quitar plugins conflictivos (UsbdSecPatch/hiddriver) de TODOS los slots",
+                Location = new Point(8, 255), AutoSize = true, Checked = true,
                 ForeColor = Color.White
             };
             lblConflictInfo = new Label
             {
-                Text = "AnyLink 360 ya incluye UsbdSecPatch y hiddriver360 internamente.\nMantenerlos como plugins separados causara conflictos y errores.",
-                Location = new Point(8, 250), Size = new Size(600, 40), ForeColor = Color.LightGray
+                Text = "Verde = vacio | Rojo = conflicto. Elige \"Auto\" para usar el primer slot\nvacio, o selecciona un slot concreto para instalarlo ahi (se reemplazara su contenido).",
+                Location = new Point(8, 285), Size = new Size(600, 40), ForeColor = Color.LightGray
             };
             pages[2] = WrapPage(new Control[] { l1, lvConflicts, chkRemove, lblConflictInfo });
         }
@@ -282,24 +292,62 @@ namespace AnyLink360Installer
         {
             conflicts.Clear();
             lvConflicts.Items.Clear();
-            if (string.IsNullOrEmpty(launchRaw)) return;
-            foreach (var line in launchRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+
+            // Fila 0: Auto
+            var autoItem = new ListViewItem("Auto");
+            autoItem.SubItems.Add("Primer slot vacio (recomendado)");
+            autoItem.BackColor = Color.FromArgb(16, 80, 40);
+            lvConflicts.Items.Add(autoItem);
+
+            string[] slotContent = new string[6]; // indice 1..5
+            bool[] slotConflict = new bool[6];
+            if (!string.IsNullOrEmpty(launchRaw))
             {
-                var m = System.Text.RegularExpressions.Regex.Match(line, @"^\s*plugin\d+\s*=\s*(\S.*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (!m.Success) continue;
-                string slot = line.Split('=')[0].Trim();
-                string path = m.Groups[1].Value;
-                if (path.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0)
-                    conflicts.Add(Tuple.Create(slot, "UsbdSecPatch.xex"));
-                else if (path.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0)
-                    conflicts.Add(Tuple.Create(slot, "hiddriver360"));
+                foreach (var line in launchRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(line, @"^\s*(plugin[1-5])\s*=\s*(\S.*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string slotName = m.Groups[1].Value;
+                    int slotNum = int.Parse(slotName.Substring(6));
+                    string path = m.Groups[2].Value;
+                    slotContent[slotNum] = path;
+                    if (path.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "UsbdSecPatch.xex"));
+                    }
+                    else if (path.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "hiddriver360"));
+                    }
+                }
             }
-            foreach (var c in conflicts)
+
+            for (int i = 1; i <= 5; i++)
             {
-                var it = new ListViewItem(c.Item1);
-                it.SubItems.Add(c.Item2);
+                var it = new ListViewItem("plugin" + i);
+                if (slotConflict[i])
+                {
+                    it.SubItems.Add(slotContent[i] + "   [CONFLICTO]");
+                    it.BackColor = Color.FromArgb(200, 45, 45);
+                    it.ForeColor = Color.White;
+                    it.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+                }
+                else if (string.IsNullOrEmpty(slotContent[i]))
+                {
+                    it.SubItems.Add("(vacio)");
+                    it.BackColor = Color.FromArgb(16, 60, 40);
+                }
+                else
+                {
+                    it.SubItems.Add(slotContent[i]);
+                }
                 lvConflicts.Items.Add(it);
             }
+
+            lvConflicts.Items[0].Selected = true;
+            selectedSlot = -1;
         }
 
         // ----------------------------------------------------------------
@@ -492,35 +540,47 @@ namespace AnyLink360Installer
 
         private void RegisterPlugin()
         {
-            if (string.IsNullOrEmpty(launchRaw))
+            // Slot objetivo: -1 = auto (primer vacio), 1..5 = manual.
+            int target = selectedSlot;
+            if (target <= 0)
             {
-                launchRaw = "[Plugins]\r\nplugin1 = Hdd:\\AnyLink360.xex\r\n";
-                Log("No habia launch.ini; se creo uno minimo con AnyLink360.xex en slot 1.");
+                for (int i = 1; i <= 5; i++)
+                {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?i)^\s*plugin" + i + @"\s*=")) { target = i; break; }
+                }
             }
-            else if (launchRaw.IndexOf("AnyLink360.xex", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (target <= 0 || target > 5)
             {
-                Log("AnyLink360.xex ya esta registrado en launch.ini.");
+                Log("AVISO: no hay slot libre (plugin1..plugin5 ocupados). Anadelo a mano.");
+                PutText("launch.ini", launchRaw);
+                return;
+            }
+
+            // Quitar la linea existente del slot elegido (si la hay), para reemplazarla.
+            var keep = new List<string>();
+            foreach (var line in launchRaw.Split('\n'))
+            {
+                string l = line.TrimEnd('\r');
+                if (System.Text.RegularExpressions.Regex.IsMatch(l, @"(?i)^\s*plugin" + target + @"\s*=")) continue;
+                keep.Add(l);
+            }
+            launchRaw = string.Join("\r\n", keep.ToArray());
+
+            // Insertar la nueva linea.
+            string newLine = "plugin" + target + " = Hdd:\\AnyLink360.xex";
+            if (string.IsNullOrEmpty(launchRaw.Trim()))
+            {
+                launchRaw = "[Plugins]\r\n" + newLine + "\r\n";
+            }
+            else if (System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?m)^\[Plugins\]"))
+            {
+                launchRaw = System.Text.RegularExpressions.Regex.Replace(launchRaw, @"(?m)^(\[Plugins\])", "$1\r\n" + newLine);
             }
             else
             {
-                int free = -1;
-                for (int i = 1; i <= 5; i++)
-                {
-                    if (!System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?i)plugin" + i + @"\s*=")) { free = i; break; }
-                }
-                if (free > 0)
-                {
-                    if (System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?m)^\[Plugins\]"))
-                        launchRaw = System.Text.RegularExpressions.Regex.Replace(launchRaw, @"(?m)^(\[Plugins\])", "$1\r\nplugin" + free + " = Hdd:\\AnyLink360.xex");
-                    else
-                        launchRaw += "\r\n[Plugins]\r\nplugin" + free + " = Hdd:\\AnyLink360.xex\r\n";
-                    Log("AnyLink360.xex registrado en el slot plugin" + free + ".");
-                }
-                else
-                {
-                    Log("AVISO: no hay slot libre (plugin1..plugin5 ocupados).");
-                }
+                launchRaw = "[Plugins]\r\n" + newLine + "\r\n" + launchRaw;
             }
+            Log("AnyLink360.xex registrado en el slot plugin" + target + ".");
             PutText("launch.ini", launchRaw);
         }
 
