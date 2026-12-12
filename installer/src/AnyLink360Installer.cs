@@ -68,7 +68,23 @@ namespace AnyLink360Installer
                 "Select the DashLaunch slot for AnyLink 360:",
                 "Remove conflicting plugins (UsbdSecPatch/hiddriver) from ALL slots",
                 "Green = empty | Red = conflict. Choose \"Auto\" to use the first empty slot, or select a specific slot to install there (its content will be replaced).",
-                "Installation progress:", "First empty slot (recommended)", "(empty)", "[CONFLICT]" },
+                "Installation progress:", "First empty slot (recommended)", "(empty)", "[CONFLICT]",
+                "Previous configuration removed (the plugin will use defaults).",
+                "Starting installation...", "ERROR: {0} not found next to the installer.",
+                "Removed {0} conflicting plugin(s) from launch.ini.",
+                "Copying plugin (AnyLink360.xex)...", "Copying Manager (replacing the previous one)...",
+                "Manager installed.", "WARNING: could not copy the Manager: {0}",
+                "WARNING: Manager not found next to the installer.",
+                "Copying Aurora assets...", "Copying Bluetooth firmware...",
+                "Installation complete. Reboot the console.", "ERROR: {0}",
+                "WARNING: no free slot (plugin1..plugin5 in use). Add it manually.",
+                "AnyLink360.xex registered in slot plugin{0}.",
+                "WARNING: {0} is a USB flash drive (Removable).\nAnyLink 360 does NOT work from USB: it can crash the console.\nYou need the internal HDD (Hdd1:).",
+                "WARNING: {0} looks like an external drive.\nInstalling to external/USB can crash the console.\nUse the internal HDD (Hdd1:).",
+                "{0} -> internal HDD detected (Fixed).\nCorrect: this is where AnyLink 360 should go.",
+                "Enter the Xbox IP.", "Choose a drive.",
+                "The destination {0} is NOT the internal HDD.\n\nInstalling to USB or external drive can CRASH the console.\n\nIf you don't have the internal HDD, you can't install safely.\n\nDo you want to continue anyway (at your own risk)?",
+                "Warning" },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -80,7 +96,23 @@ namespace AnyLink360Installer
                 "Selecciona el slot de DashLaunch para AnyLink 360:",
                 "Quitar plugins conflictivos (UsbdSecPatch/hiddriver) de TODOS los slots",
                 "Verde = vacio | Rojo = conflicto. Elige \"Auto\" para usar el primer slot vacio, o selecciona un slot concreto para instalarlo ahi (se reemplazara su contenido).",
-                "Progreso de la instalacion:", "Primer slot vacio (recomendado)", "(vacio)", "[CONFLICTO]" },
+                "Progreso de la instalacion:", "Primer slot vacio (recomendado)", "(vacio)", "[CONFLICTO]",
+                "Configuracion anterior borrada (el plugin usara valores por defecto).",
+                "Iniciando instalacion...", "ERROR: no se encontro {0} junto al instalador.",
+                "Se quitaron {0} plugin(s) conflictivos de launch.ini.",
+                "Copiando plugin (AnyLink360.xex)...", "Copiando Manager (reemplaza el anterior)...",
+                "Manager instalado.", "AVISO: no se pudo copiar el Manager: {0}",
+                "AVISO: Manager no encontrado junto al instalador.",
+                "Copiando assets de Aurora...", "Copiando firmware Bluetooth...",
+                "Instalacion completada. Reinicia la consola.", "ERROR: {0}",
+                "AVISO: no hay slot libre (plugin1..plugin5 ocupados). Anadelo a mano.",
+                "AnyLink360.xex registrado en el slot plugin{0}.",
+                "ATENCION: {0} es una memoria USB (Removable).\nAnyLink 360 NO funciona en USB: puede crashear la consola.\nNecesitas el HDD interno (Hdd1:).",
+                "AVISO: {0} parece un disco externo.\nInstalar en un disco externo/USB puede crashear la consola.\nUsa el HDD interno (Hdd1:).",
+                "{0} -> HDD interno detectado (Fixed).\nCorrecto: aqui es donde debe ir AnyLink 360.",
+                "Introduce la IP de la Xbox.", "Elige una unidad.",
+                "El destino {0} NO es el HDD interno.\n\nInstalar en USB o disco externo puede CRASHEAR la consola.\n\nSi no tienes el HDD interno, no podras instalarlo de forma segura.\n\nQuieres continuar de todos modos (bajo tu riesgo)?",
+                "Advertencia" },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -92,7 +124,23 @@ namespace AnyLink360Installer
                 "Selecione o slot do DashLaunch para o AnyLink 360:",
                 "Remover plugins conflitantes (UsbdSecPatch/hiddriver) de TODOS os slots",
                 "Verde = vazio | Vermelho = conflito. Escolha \"Auto\" para usar o primeiro slot vazio, ou selecione um slot especifico.",
-                "Progresso da instalacao:", "Primeiro slot vazio (recomendado)", "(vazio)", "[CONFLITO]" },
+                "Progresso da instalacao:", "Primeiro slot vazio (recomendado)", "(vazio)", "[CONFLITO]",
+                "Configuracao anterior removida (o plugin usara valores padrao).",
+                "Iniciando instalacao...", "ERRO: {0} nao encontrado junto ao instalador.",
+                "Removidos {0} plugin(s) conflitantes do launch.ini.",
+                "Copiando plugin (AnyLink360.xex)...", "Copiando Manager (substituindo o anterior)...",
+                "Manager instalado.", "AVISO: nao foi possivel copiar o Manager: {0}",
+                "AVISO: Manager nao encontrado junto ao instalador.",
+                "Copiando assets do Aurora...", "Copiando firmware Bluetooth...",
+                "Instalacao concluida. Reinicie o console.", "ERRO: {0}",
+                "AVISO: nenhum slot livre (plugin1..plugin5 em uso). Adicione manualmente.",
+                "AnyLink360.xex registrado no slot plugin{0}.",
+                "ATENCAO: {0} e uma memoria USB (Removable).\nAnyLink 360 NAO funciona em USB: pode travar o console.\nVoce precisa do HDD interno (Hdd1:).",
+                "AVISO: {0} parece um disco externo.\nInstalar em disco externo/USB pode travar o console.\nUse o HDD interno (Hdd1:).",
+                "{0} -> HDD interno detectado (Fixed).\nCorreto: e aqui que o AnyLink 360 deve ficar.",
+                "Digite o IP do Xbox.", "Escolha uma unidade.",
+                "O destino {0} NAO e o HDD interno.\n\nInstalar em USB ou disco externo pode TRAVAR o console.\n\nSe voce nao tem o HDD interno, nao podera instalar com seguranca.\n\nDeseja continuar mesmo assim (por sua conta e risco)?",
+                "Aviso" },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -104,7 +152,23 @@ namespace AnyLink360Installer
                 "Selectionnez le slot DashLaunch pour AnyLink 360 :",
                 "Supprimer les plugins conflictuels (UsbdSecPatch/hiddriver) de TOUS les slots",
                 "Vert = vide | Rouge = conflit. Choisissez \"Auto\" pour utiliser le premier slot vide, ou selectionnez un slot precis.",
-                "Progression de l'installation :", "Premier slot vide (recommande)", "(vide)", "[CONFLIT]" },
+                "Progression de l'installation :", "Premier slot vide (recommande)", "(vide)", "[CONFLIT]",
+                "Configuration precedente supprimee (le plugin utilisera les valeurs par defaut).",
+                "Demarrage de l'installation...", "ERREUR : {0} introuvable a cote de l'installateur.",
+                "{0} plugin(s) conflictuel(s) supprime(s) de launch.ini.",
+                "Copie du plugin (AnyLink360.xex)...", "Copie du Manager (remplacement de l'ancien)...",
+                "Manager installe.", "AVERTISSEMENT : impossible de copier le Manager : {0}",
+                "AVERTISSEMENT : Manager introuvable a cote de l'installateur.",
+                "Copie des assets Aurora...", "Copie du firmware Bluetooth...",
+                "Installation terminee. Redemarrez la console.", "ERREUR : {0}",
+                "AVERTISSEMENT : aucun slot libre (plugin1..plugin5 utilises). Ajoutez-le manuellement.",
+                "AnyLink360.xex enregistre dans le slot plugin{0}.",
+                "ATTENTION : {0} est une cle USB (Removable).\nAnyLink 360 ne fonctionne PAS en USB : la console peut planter.\nVous avez besoin du HDD interne (Hdd1:).",
+                "AVERTISSEMENT : {0} semble etre un disque externe.\nL'installation sur externe/USB peut planter la console.\nUtilisez le HDD interne (Hdd1:).",
+                "{0} -> HDD interne detecte (Fixed).\nCorrect : c'est ici que AnyLink 360 doit aller.",
+                "Entrez l'IP de la Xbox.", "Choisissez un lecteur.",
+                "La destination {0} n'est PAS le HDD interne.\n\nInstaller sur USB ou disque externe peut PLANTER la console.\n\nSi vous n'avez pas le HDD interne, vous ne pouvez pas installer en securite.\n\nVoulez-vous continuer quand meme (a vos risques) ?",
+                "Avertissement" },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -116,7 +180,23 @@ namespace AnyLink360Installer
                 "Vyberite slot DashLaunch dlya AnyLink 360:",
                 "Udalit konfliktnyye plaginy (UsbdSecPatch/hiddriver) iz VSEKH slotov",
                 "Zelenyy = pustoy | Krasnyy = konflikt. Vyberite \"Auto\" dlya pervogo pustogo slota.",
-                "Progress ustanovki:", "Pervyy pustoy slot (rekomenduyetsya)", "(pustoy)", "[KONFLIKT]" },
+                "Progress ustanovki:", "Pervyy pustoy slot (rekomenduyetsya)", "(pustoy)", "[KONFLIKT]",
+                "Predydushchaya konfiguratsiya udalena (plugin budet ispolzovat znacheniya po umolchaniyu).",
+                "Zapusk ustanovki...", "Oshibka: {0} ne nayden ryadom s ustanovshchikom.",
+                "Udalen {0} konfliktnykh plaginov iz launch.ini.",
+                "Kopirovanie plagina (AnyLink360.xex)...", "Kopirovanie Managera (zamena predydushchego)...",
+                "Manager ustanovlen.", "Preduprezhdenie: ne udalos skopirovat Manager: {0}",
+                "Preduprezhdenie: Manager ne nayden ryadom s ustanovshchikom.",
+                "Kopirovanie assetov Aurora...", "Kopirovanie proshivki Bluetooth...",
+                "Ustanovka zavershena. Perezagruzite konsol.", "Oshibka: {0}",
+                "Preduprezhdenie: net svobodnogo slota (plugin1..plugin5 zanyaty). Dobavte vruchnuyu.",
+                "AnyLink360.xex zaregistrirovan v slot plugin{0}.",
+                "Vnimanie: {0} eto USB-fleshka (Removable).\nAnyLink 360 ne rabotayet s USB: konsol mozhet zavisnut.\nVam nuzhen vnutrenniy HDD (Hdd1:).",
+                "Preduprezhdenie: {0} pokhozhe vneshniy disk.\nUstanovka na vneshniy/USB mozhet zavisnut.\nIspolzuyte vnutrenniy HDD (Hdd1:).",
+                "{0} -> obnaruzhen vnutrenniy HDD (Fixed).\nVerno: syuda dolzhen ustanavlivatsya AnyLink 360.",
+                "Vvedite IP Xbox.", "Vyberite disk.",
+                "Naznacheniye {0} ne yavlyayetsya vnutrennim HDD.\n\nUstanovka na USB ili vneshniy disk mozhet zavisnut konsol.\n\nYesli u vas net vnutrennego HDD, vy ne smozhete ustanovit bezopasno.\n\nProdolzhit v lyubom sluchaye (na svoy risk)?",
+                "Preduprezhdeniye" },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -128,7 +208,23 @@ namespace AnyLink360Installer
                 "Wybierz slot DashLaunch dla AnyLink 360:",
                 "Usuń konfliktujące pluginy (UsbdSecPatch/hiddriver) ze WSZYSTKICH slotów",
                 "Zielony = pusty | Czerwony = konflikt. Wybierz \"Auto\" dla pierwszego pustego slotu.",
-                "Postęp instalacji:", "Pierwszy pusty slot (zalecane)", "(pusty)", "[KONFLIKT]" },
+                "Postęp instalacji:", "Pierwszy pusty slot (zalecane)", "(pusty)", "[KONFLIKT]",
+                "Poprzednia konfiguracja usunięta (plugin użyje wartości domyślnych).",
+                "Rozpoczynanie instalacji...", "Błąd: nie znaleziono {0} obok instalatora.",
+                "Usunięto {0} konfliktujących pluginów z launch.ini.",
+                "Kopiowanie pluginu (AnyLink360.xex)...", "Kopiowanie Managera (zastępowanie poprzedniego)...",
+                "Manager zainstalowany.", "Ostrzeżenie: nie udało się skopiować Managera: {0}",
+                "Ostrzeżenie: Manager nie znaleziony obok instalatora.",
+                "Kopiowanie zasobów Aurora...", "Kopiowanie oprogramowania Bluetooth...",
+                "Instalacja zakończona. Uruchom ponownie konsolę.", "Błąd: {0}",
+                "Ostrzeżenie: brak wolnego slotu (plugin1..plugin5 zajęte). Dodaj ręcznie.",
+                "AnyLink360.xex zarejestrowany w slocie plugin{0}.",
+                "Uwaga: {0} to pamięć USB (Removable).\nAnyLink 360 nie działa z USB: konsola może się zawiesić.\nPotrzebujesz wewnętrznego HDD (Hdd1:).",
+                "Ostrzeżenie: {0} wygląda na dysk zewnętrzny.\nInstalacja na zewnętrznym/USB może zawiesić konsolę.\nUżyj wewnętrznego HDD (Hdd1:).",
+                "{0} -> wykryto wewnętrzny HDD (Fixed).\nPoprawnie: tutaj powinien być AnyLink 360.",
+                "Wpisz IP Xbox.", "Wybierz dysk.",
+                "Miejsce docelowe {0} nie jest wewnętrznym HDD.\n\nInstalacja na USB lub dysku zewnętrznym może zawiesić konsolę.\n\nJeśli nie masz wewnętrznego HDD, nie możesz zainstalować bezpiecznie.\n\nCzy chcesz kontynuować mimo to (na własne ryzyko)?",
+                "Ostrzeżenie" },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -140,10 +236,27 @@ namespace AnyLink360Installer
                 "Wählen Sie den DashLaunch-Slot für AnyLink 360:",
                 "Konflikt-Plugins (UsbdSecPatch/hiddriver) aus ALLEN Slots entfernen",
                 "Grün = leer | Rot = Konflikt. Wählen Sie \"Auto\" für den ersten leeren Slot.",
-                "Installationsfortschritt:", "Erster leerer Slot (empfohlen)", "(leer)", "[KONFLIKT]" }
+                "Installationsfortschritt:", "Erster leerer Slot (empfohlen)", "(leer)", "[KONFLIKT]",
+                "Vorherige Konfiguration entfernt (das Plugin verwendet Standardwerte).",
+                "Installation wird gestartet...", "Fehler: {0} nicht neben dem Installationsprogramm gefunden.",
+                "{0} Konflikt-Plugin(s) aus launch.ini entfernt.",
+                "Kopiere Plugin (AnyLink360.xex)...", "Kopiere Manager (ersetze den vorherigen)...",
+                "Manager installiert.", "Warnung: Manager konnte nicht kopiert werden: {0}",
+                "Warnung: Manager nicht neben dem Installationsprogramm gefunden.",
+                "Kopiere Aurora-Assets...", "Kopiere Bluetooth-Firmware...",
+                "Installation abgeschlossen. Starten Sie die Konsole neu.", "Fehler: {0}",
+                "Warnung: kein freier Slot (plugin1..plugin5 belegt). Manuell hinzufügen.",
+                "AnyLink360.xex im Slot plugin{0} registriert.",
+                "Achtung: {0} ist ein USB-Stick (Removable).\nAnyLink 360 funktioniert nicht über USB: die Konsole kann abstürzen.\nSie benötigen die interne HDD (Hdd1:).",
+                "Warnung: {0} sieht wie ein externes Laufwerk aus.\nInstallation auf extern/USB kann die Konsole abstürzen lassen.\nVerwenden Sie die interne HDD (Hdd1:).",
+                "{0} -> interne HDD erkannt (Fixed).\nKorrekt: Hier sollte AnyLink 360 installiert werden.",
+                "Geben Sie die Xbox-IP ein.", "Wählen Sie ein Laufwerk.",
+                "Das Ziel {0} ist nicht die interne HDD.\n\nDie Installation auf USB oder externem Laufwerk kann die Konsole abstürzen lassen.\n\nWenn Sie keine interne HDD haben, können Sie nicht sicher installieren.\n\nMöchten Sie trotzdem fortfahren (auf eigenes Risiko)?",
+                "Warnung" }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
+        private string Tf(int key, params object[] args) { return string.Format(T(key), args); }
 
         public InstallerForm()
         {
@@ -378,17 +491,17 @@ namespace AnyLink360Installer
             if (cls == "usb")
             {
                 lblDriveInfo.ForeColor = Red;
-                lblDriveInfo.Text = "ATENCION: " + driveName + " es una memoria USB (Removable).\nAnyLink 360 NO funciona en USB: puede crashear la consola.\nNecesitas el HDD interno (Hdd1:).";
+                lblDriveInfo.Text = Tf(38, driveName);
             }
             else if (cls == "external")
             {
                 lblDriveInfo.ForeColor = Amber;
-                lblDriveInfo.Text = "AVISO: " + driveName + " parece un disco externo.\nInstalar en un disco externo/USB puede crashear la consola.\nUsa el HDD interno (Hdd1:).";
+                lblDriveInfo.Text = Tf(39, driveName);
             }
             else
             {
                 lblDriveInfo.ForeColor = Green;
-                lblDriveInfo.Text = driveName + " -> HDD interno detectado (Fixed).\nCorrecto: aqui es donde debe ir AnyLink 360.";
+                lblDriveInfo.Text = Tf(40, driveName);
             }
         }
 
@@ -531,19 +644,19 @@ namespace AnyLink360Installer
                     ftpHost = txtIp.Text.Trim();
                     ftpUser = txtUser.Text.Trim();
                     ftpPass = txtPass.Text;
-                    if (string.IsNullOrEmpty(ftpHost)) { MessageBox.Show("Introduce la IP de la Xbox."); return; }
+                    if (string.IsNullOrEmpty(ftpHost)) { MessageBox.Show(T(41)); return; }
                 }
                 else
                 {
-                    if (cmbDrive.SelectedIndex < 0) { MessageBox.Show("Elige una unidad."); return; }
+                    if (cmbDrive.SelectedIndex < 0) { MessageBox.Show(T(42)); return; }
                     string driveName = cmbDrive.SelectedItem.ToString().Substring(0, 2);
                     var di = new DriveInfo(driveName);
                     string cls = ClassifyDrive(di);
                     if (cls == "usb" || cls == "external")
                     {
                         var r = MessageBox.Show(
-                            "El destino " + driveName + " NO es el HDD interno.\n\nInstalar en USB o disco externo puede CRASHEAR la consola.\n\nSi no tienes el HDD interno, no podras instalarlo de forma segura.\n\nQuieres continuar de todos modos (bajo tu riesgo)?",
-                            "Advertencia", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                            Tf(43, driveName),
+                            T(44), MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                         if (r != DialogResult.Yes) return;
                     }
                     driveRoot = driveName + "\\";
@@ -595,13 +708,13 @@ namespace AnyLink360Installer
                 // ajustes que causan fallos (mandos no detectados, bloqueos, etc.).
                 // Sin pedir confirmacion.
                 CleanOldInstallation();
-                Log("Configuracion anterior borrada (el plugin usara valores por defecto).");
+                Log(T(23));
 
-                Log("Iniciando instalacion...");
+                Log(T(24));
                 string xex = rbRgh.Checked
                     ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
                     : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex");
-                if (!File.Exists(xex)) { Log("ERROR: no se encontro " + Path.GetFileName(xex) + " junto al instalador."); return; }
+                if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
 
                 // Carpetas
                 string[] dirs = {
@@ -615,38 +728,38 @@ namespace AnyLink360Installer
                 if (chkRemove.Checked && conflicts.Count > 0)
                 {
                     RemoveConflicts();
-                    Log("Se quitaron " + conflicts.Count + " plugin(s) conflictivos de launch.ini.");
+                    Log(Tf(26, conflicts.Count));
                 }
 
                 // Plugin
-                Log("Copiando plugin (AnyLink360.xex)...");
+                Log(T(27));
                 PutFile(xex, "AnyLink360.xex");
 
                 // Manager
                 string mgr = Path.Combine(baseDir, "Apps", "AnyLink 360 Manager", "default.xex");
                 if (File.Exists(mgr))
                 {
-                    Log("Copiando Manager (reemplaza el anterior)...");
+                    Log(T(28));
                     try
                     {
                         PutFile(mgr, "Apps/AnyLink 360 Manager/default.xex");
-                        Log("Manager instalado.");
+                        Log(T(29));
                     }
                     catch (Exception ex)
                     {
-                        Log("AVISO: no se pudo copiar el Manager: " + ex.Message);
+                        Log(Tf(30, ex.Message));
                     }
                 }
                 else
                 {
-                    Log("AVISO: Manager no encontrado junto al instalador (Apps\\AnyLink 360 Manager\\default.xex).");
+                    Log(T(31));
                 }
 
                 // Aurora assets
                 string aurora = Path.Combine(baseDir, "Aurora");
                 if (Directory.Exists(aurora))
                 {
-                    Log("Copiando assets de Aurora...");
+                    Log(T(32));
                     foreach (var f in Directory.GetFiles(aurora, "*", SearchOption.AllDirectories))
                     {
                         string rel = f.Substring(aurora.Length + 1).Replace('\\', '/');
@@ -659,7 +772,7 @@ namespace AnyLink360Installer
                 string fw = Path.Combine(baseDir, "firmware");
                 if (Directory.Exists(fw))
                 {
-                    Log("Copiando firmware Bluetooth...");
+                    Log(T(33));
                     foreach (var f in Directory.GetFiles(fw))
                     {
                         PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
@@ -668,12 +781,12 @@ namespace AnyLink360Installer
 
                 // launch.ini
                 RegisterPlugin();
-                Log("Instalacion completada. Reinicia la consola.");
+                Log(T(34));
                 progress.Value = 100;
             }
             catch (Exception ex)
             {
-                Log("ERROR: " + ex.Message);
+                Log(Tf(35, ex.Message));
             }
         }
 
@@ -703,7 +816,7 @@ namespace AnyLink360Installer
             }
             if (target <= 0 || target > 5)
             {
-                Log("AVISO: no hay slot libre (plugin1..plugin5 ocupados). Anadelo a mano.");
+                Log(T(36));
                 PutText("launch.ini", launchRaw);
                 return;
             }
@@ -732,7 +845,7 @@ namespace AnyLink360Installer
             {
                 launchRaw = "[Plugins]\r\n" + newLine + "\r\n" + launchRaw;
             }
-            Log("AnyLink360.xex registrado en el slot plugin" + target + ".");
+            Log(Tf(37, target));
             PutText("launch.ini", launchRaw);
         }
 
