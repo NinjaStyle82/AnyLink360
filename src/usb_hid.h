@@ -3,6 +3,8 @@
 #include "bt_chipset_db.h"
 #include "hid_parse.h"
 
+class AudioCapture;
+
 // ---------------------------------------------------------------------------
 // HID por USB integrado en el MISMO driver USBD del HCI y del audio.
 // No registra un segundo USB_DRIVER_OBJECT. Match/Add/Remove solo tocan
@@ -73,6 +75,8 @@ void HidUsb_SetSlotRumble(u32 index, u16 left, u16 right, u8 playerIdx);
 // Configuracion (persistida en config.ini).
 void HidUsb_SetEnabled(bool enabled);
 bool HidUsb_IsEnabled();
+void HidUsb_SetDs4AudioEnabled(bool enabled); // experimental: audio jack DS4/DualSense USB
+void HidUsb_BindAudioCapture(AudioCapture* capture); // PCM real para el jack DS4
 void HidUsb_SetGenericMode(bool enabled);
 bool HidUsb_GetGenericMode();
 void HidUsb_SetKeyboardMouse(bool enabled);

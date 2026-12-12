@@ -206,6 +206,7 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSetLanguage(NULL),
       m_pSetTheme(NULL),
       m_pSetManagerAdvanced(NULL),
+      m_pSetDs4Audio(NULL),
       m_pSetKbmEnabled(NULL),
       m_pSetKbmSensitivity(NULL),
       m_pSetKbmDeadzone(NULL),
@@ -278,6 +279,7 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pSetLanguage         = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_LANGUAGE));
         m_pSetTheme            = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_THEME));
         m_pSetManagerAdvanced  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_MANAGER_ADVANCED));
+        m_pSetDs4Audio         = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_DS4_AUDIO));
         m_pSetKbmEnabled       = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_ENABLED));
         m_pSetKbmSensitivity   = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_SENSITIVITY));
         m_pSetKbmDeadzone      = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_DEADZONE));
@@ -461,6 +463,11 @@ bool AnyLinkIpcClient::SetTheme(unsigned long theme) {
 bool AnyLinkIpcClient::SetManagerAdvanced(unsigned long enabled) {
     if (!m_attached || !m_pSetManagerAdvanced) return false;
     __try { return m_pSetManagerAdvanced(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::SetDs4Audio(unsigned long enabled) {
+    if (!m_attached || !m_pSetDs4Audio) return false;
+    __try { return m_pSetDs4Audio(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
 bool AnyLinkIpcClient::SetKbmEnabled(unsigned long enabled) {

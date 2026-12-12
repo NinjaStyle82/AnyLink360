@@ -6,6 +6,7 @@
 #include "lang.h"
 #include "xbox_hooks.h"
 #include "kbm_map.h"
+#include "audio_capture.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -279,6 +280,9 @@ static volatile LONG g_initialized = 0;
 static volatile LONG g_enabled = 0;
 static volatile LONG g_genericMode = 0;
 static volatile LONG g_keyboardMouse = 0;
+static volatile LONG g_ds4AudioEnabled = 0; // experimental: audio jack DS4/DualSense por USB
+static u32 g_ds4TonePhase = 0;              // fase del tono de prueba (solo hilo trabajador)
+static AudioCapture* g_audioCapture = NULL; // PCM real de la consola (48 kHz stereo)
 static volatile LONG g_workerRunning = 0;
 static volatile LONG g_shuttingDown = 0;
 static volatile LONG g_generation = 0;
@@ -1197,12 +1201,12 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
         memset(buf, 0, sizeof(buf));
         buf[0] = 0x05u;
         buf[1] = 0xFFu;
-        buf[4] = right8;
-        buf[5] = left8;
-        if (pl == 0u)      { buf[6] = 0x00u; buf[7] = 0x00u; buf[8] = 0x40u; }
-        else if (pl == 1u) { buf[6] = 0x40u; buf[7] = 0x00u; buf[8] = 0x00u; }
-        else if (pl == 2u) { buf[6] = 0x00u; buf[7] = 0x40u; buf[8] = 0x00u; }
-        else               { buf[6] = 0x40u; buf[7] = 0x00u; buf[8] = 0x40u; }
+        buf[6] = right8;
+        buf[7] = left8;
+        if (pl == 0u)      { buf[8] = 0x00u; buf[9] = 0x00u; buf[10] = 0x40u; }
+        else if (pl == 1u) { buf[8] = 0x40u; buf[9] = 0x00u; buf[10] = 0x00u; }
+        else if (pl == 2u) { buf[8] = 0x00u; buf[9] = 0x40u; buf[10] = 0x00u; }
+        else               { buf[8] = 0x40u; buf[9] = 0x00u; buf[10] = 0x40u; }
         if (s.epOut != 0u) {
             sent = SendInterruptOut(s, buf, 32u, 150);
         } else {
@@ -1284,6 +1288,55 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
     }
 }
 
+// Audio por jack DS4 por USB (experimental): envia el informe 0x11 (78 bytes)
+// con un tono de 440 Hz para validar el camino en hardware. El rumble/LED va
+// en los primeros bytes y el audio PCM en los bytes 4..77.
+static void ServiceSlotDs4Audio(HidUsbSlot& s) {
+    if (InterlockedCompareExchange(&g_ds4AudioEnabled, 0, 0) == 0) return;
+    if (InterlockedCompareExchange(&s.ready, 0, 0) == 0) return;
+    if (s.info.family != HID_FAMILY_PS4) return;
+
+    const u8 right8 = static_cast<u8>((InterlockedCompareExchange(&s.targetRightMotor, 0, 0) >> 8) & 0xFFu);
+    const u8 left8  = static_cast<u8>((InterlockedCompareExchange(&s.targetLeftMotor, 0, 0) >> 8) & 0xFFu);
+    const u8 pl     = static_cast<u8>(InterlockedCompareExchange(&s.targetPlayer, 0, 0) & 0x03u);
+
+    u8 buf[78];
+    memset(buf, 0, sizeof(buf));
+    buf[0] = 0x11u;
+    buf[1] = 0xC0u;
+    buf[2] = right8;
+    buf[3] = left8;
+
+    // Audio: si hay captura de PCM real, enrutarla (mono 48 kHz); si no, tono
+    // de prueba de 440 Hz. El PCM 16-bit mono va en los bytes 4..77 del 0x11.
+    short stereo[74];
+    size_t got = 0u;
+    if (g_audioCapture) {
+        got = g_audioCapture->ReadPcmStereo16(stereo, 74u);
+    }
+    if (got >= 74u) {
+        for (int i = 0; i < 37; ++i) {
+            const int mono = (static_cast<int>(stereo[i * 2]) + static_cast<int>(stereo[i * 2 + 1])) >> 1;
+            buf[4 + i * 2]     = static_cast<u8>(mono & 0xFF);
+            buf[4 + i * 2 + 1] = static_cast<u8>((mono >> 8) & 0xFF);
+        }
+    } else {
+        for (int i = 0; i < 37; ++i) {
+            const u32 p = (g_ds4TonePhase + static_cast<u32>(i)) % 109u;
+            const short smp = (p < 55u) ? (short)6000 : (short)-6000;
+            buf[4 + i * 2]     = static_cast<u8>(smp & 0xFF);
+            buf[4 + i * 2 + 1] = static_cast<u8>((smp >> 8) & 0xFF);
+        }
+        g_ds4TonePhase = (g_ds4TonePhase + 37u) % 109u;
+    }
+
+    if (s.epOut != 0u) {
+        SendInterruptOut(s, buf, 78u, 150);
+    } else {
+        CtrlTransfer(s, 0x21u, 0x09u, 0x0211u, s.ifNum, 78u, buf, 250);
+    }
+}
+
 static void ServiceSlot(HidUsbSlot& s, DWORD now) {
     ServiceSlotNotifications(s);
 
@@ -1312,6 +1365,7 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
         DecodePendingReports(s);
         ServiceWatchdog(s, now);
         ServiceSlotRumble(s, now);
+        ServiceSlotDs4Audio(s);
     }
 }
 
@@ -2060,6 +2114,14 @@ void HidUsb_SetEnabled(bool enabled) {
 bool HidUsb_IsEnabled() {
     return InterlockedCompareExchange(&g_wantEnabled, 0, 0) != 0 ||
            InterlockedCompareExchange(&g_enabled, 0, 0) != 0;
+}
+
+void HidUsb_SetDs4AudioEnabled(bool enabled) {
+    InterlockedExchange(&g_ds4AudioEnabled, enabled ? 1 : 0);
+}
+
+void HidUsb_BindAudioCapture(AudioCapture* capture) {
+    g_audioCapture = capture;
 }
 
 void HidUsb_SetGenericMode(bool enabled) {

@@ -457,6 +457,9 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         btDriver.PauseForTitleChange(15000u);
     }
     btDriver.BindAudioCapture(&audioCapture);
+    btDriver.SetAppsDir(g_appsDir);
+    HidUsb_BindAudioCapture(&audioCapture);
+    BtHid_SetAudioCapture(&audioCapture);
     // Por defecto desactivado: no se resetean puertos OHCI ajenos.
     btDriver.SetOhciRescanEnabled(initCfg.btOhciRescan);
     btDriver.SetBleEnabled(initCfg.btBleEnabled);
@@ -470,6 +473,8 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     HidUsb_SetEnabled(initCfg.hidEnabled);
     HidUsb_SetGenericMode(initCfg.hidGeneric);
     HidUsb_SetKeyboardMouse(initCfg.hidKeyboardMouse);
+    HidUsb_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
+    BtHid_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
 
     // 3. Registrar driver USBD Bluetooth en kernel
     if (!btDriver.Initialize()) {
@@ -1252,6 +1257,19 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetManagerAdvanced(unsigned
     return 1u;
 }
 
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetDs4Audio(unsigned long enabled) {
+    const bool on = (enabled != 0u);
+    HidUsb_SetDs4AudioEnabled(on);
+    BtHid_SetDs4AudioEnabled(on);
+    if (g_cfgLockInit) {
+        EnterCriticalSection(&g_cfgLock);
+        g_cfg.ds4AudioEnabled = on;
+        LeaveCriticalSection(&g_cfgLock);
+        InterlockedExchange(&g_saveConfigRequested, 1);
+    }
+    return 1u;
+}
+
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmEnabled(unsigned long enabled) {
     const bool on = (enabled != 0u);
     Kbm_SetEnabled(on);
@@ -1379,6 +1397,8 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_FactoryReset() {
         HidUsb_SetEnabled(snap.hidEnabled);
         HidUsb_SetGenericMode(snap.hidGeneric);
         HidUsb_SetKeyboardMouse(snap.hidKeyboardMouse);
+        HidUsb_SetDs4AudioEnabled(snap.ds4AudioEnabled);
+        BtHid_SetDs4AudioEnabled(snap.ds4AudioEnabled);
         Xv_SetSafeHooks(snap.xinputSafeHooks);
         Xv_SetEnabled(snap.hidInject);
         Overlay_SetEnabled(snap.overlayEnabled);

@@ -4,6 +4,8 @@
 #include "hid_parse.h"
 #include "usb_hid.h"
 
+class AudioCapture;
+
 // ---------------------------------------------------------------------------
 // Fase 2: Bluetooth HID (SDP UUID 0x1124 + L2CAP PSM 0x0011/0x0013 + HIDP).
 // Estado 100% estatico (sin malloc), totalmente independiente de A2DP/AVDTP
@@ -61,4 +63,7 @@ u32  BtHid_GetGeneration();
 bool BtHid_ConsumeGuidePressed();
 bool BtHid_ConsumeSlotGuidePressed(u32 index);
 void BtHid_SetSlotRumble(u32 index, u16 left, u16 right, u8 playerIdx);
+// Audio por jack DS4 por Bluetooth (experimental): SBC 32 kHz en el informe 0x11.
+void BtHid_SetAudioCapture(AudioCapture* capture);
+void BtHid_SetDs4AudioEnabled(bool enabled);
 u32  BtHid_DisconnectAll();

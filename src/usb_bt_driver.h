@@ -93,6 +93,9 @@ public:
     UsbBtDriver();
 
     void BindAudioCapture(AudioCapture* capture);
+    // Ruta de Apps\AnyLink 360 (para localizar firmware\*.bin de adaptadores
+    // Realtek/Broadcom que requieren parche de arranque).
+    void SetAppsDir(const char* appsDir);
     // Fallback avanzado de arranque en frio. Por defecto DESACTIVADO: no se
     // tocan registros OHCI ni puertos de Wi-Fi/almacenamiento.
     void SetOhciRescanEnabled(bool enabled);

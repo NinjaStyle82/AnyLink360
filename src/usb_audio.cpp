@@ -1184,12 +1184,13 @@ static u32 UsbAudioMatchDevice(
         if (devDesc->bDeviceClass == 0x09u) return 0;
         if (candidateDesc[5] == 0xE0u && candidateDesc[6] == 0x01u && candidateDesc[7] == 0x01u) return 0;
 
-        // Mandos Sony (DS3/DS4/DualSense/Edge): su interfaz de audio es propietaria
-        // y ademas chocaria con la interfaz HID del mando. Se deja pasar a HID.
+        // Mandos Sony: el DualShock 3/4 usa audio propietario por HID (se excluye
+        // para no chocar con la interfaz HID del mando). El DualSense (PS5) expone
+        // UAC1 REAL (interfaz 1 = 4ch 48 kHz speaker+haptic, interfaz 2 = mic),
+        // asi que se permite reclamarlo para enrutar el audio USB al jack.
         if (vid == 0x054Cu) {
             const u16 pid = Le16(devDesc->idProduct);
-            if (pid == 0x0268u || pid == 0x05C4u || pid == 0x09CCu || pid == 0x0BA0u ||
-                pid == 0x0CE6u || pid == 0x0DF2u) {
+            if (pid == 0x0268u || pid == 0x05C4u || pid == 0x09CCu || pid == 0x0BA0u) {
                 return 0;
             }
         }

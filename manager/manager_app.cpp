@@ -362,6 +362,7 @@ public:
           m_lang(0),
           m_theme(0),
           m_advancedMode(false),
+          m_ds4Audio(false),
           m_remapCursor(0),
           m_remapScroll(0),
           m_captureActive(false),
@@ -618,7 +619,7 @@ private:
     };
     enum CfgItemId {
         CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
-        CFG_THEME, CFG_ADVANCED, CFG_FACTORY, CFG_EXIT, CFG_ITEM_COUNT
+        CFG_THEME, CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT, CFG_ITEM_COUNT
     };
 
     int HubItemCount() const { return m_advancedMode ? 6 : 5; }
@@ -668,19 +669,19 @@ private:
         return (i < 7) ? kSimple[i] : CTRL_DISCONNECT;
     }
 
-    int CfgItemCount() const { return m_advancedMode ? 9 : 6; }
+    int CfgItemCount() const { return m_advancedMode ? 10 : 6; }
 
     CfgItemId CfgItemAt(int i) const {
-        static const CfgItemId kFull[9] = {
+        static const CfgItemId kFull[10] = {
             CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
-            CFG_LANG, CFG_THEME, CFG_ADVANCED, CFG_FACTORY, CFG_EXIT
+            CFG_LANG, CFG_THEME, CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT
         };
         static const CfgItemId kSimple[6] = {
             CFG_LANG, CFG_THEME, CFG_ADVANCED,
             CFG_SAVE, CFG_FACTORY, CFG_EXIT
         };
         if (i < 0) i = 0;
-        if (m_advancedMode) return (i < 9) ? kFull[i] : CFG_EXIT;
+        if (m_advancedMode) return (i < 10) ? kFull[i] : CFG_EXIT;
         return (i < 6) ? kSimple[i] : CFG_EXIT;
     }
 
@@ -1466,9 +1467,14 @@ private:
                 ShowToast(ok ? MText(MT_TOAST_SAVED) : MText(MT_TOAST_PLUGIN_MISSING));
             } else if (item == CFG_ADVANCED && (in.left || in.right || in.pressA || in.pressX)) {
                 ToggleAdvancedMode();
+            } else if (item == CFG_DS4_AUDIO && (in.left || in.right || in.pressA || in.pressX)) {
+                m_ds4Audio = !m_ds4Audio;
+                m_ipc.SetDs4Audio(m_ds4Audio ? 1u : 0u);
+                ShowToast(m_ds4Audio ? MText(MT_ADVANCED_ON) : MText(MT_ADVANCED_OFF));
             } else if (in.pressA) {
                 if (item == CFG_SAVE) {
                     const bool ok = m_ipc.SaveConfig();
+                    m_ipc.SaveRemap();
                     ShowToast(ok ? MText(MT_TOAST_CONFIG_SAVED) : MText(MT_TOAST_PLUGIN_MISSING));
                 } else if (item == CFG_RECONNECT) {
                     if (m_status.lastTargetMac[0] != '\0') {
@@ -2420,6 +2426,10 @@ private:
                 case CFG_ADVANCED:
                     label = MText(MT_ADVANCED_MODE);
                     badge = advancedTxt;
+                    break;
+                case CFG_DS4_AUDIO:
+                    label = MText(MT_DS4_AUDIO);
+                    badge = m_ds4Audio ? MText(MT_ON) : MText(MT_OFF);
                     break;
                 case CFG_FACTORY:
                     label = MText(MT_CFG_FACTORY_RESET);
@@ -5191,6 +5201,7 @@ private:
     int       m_lang;
     int       m_theme;
     bool      m_advancedMode;
+    bool      m_ds4Audio;
     bool      m_running;
     bool      m_attached;
 

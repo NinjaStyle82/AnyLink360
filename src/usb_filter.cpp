@@ -26,6 +26,7 @@ bool UsbFilter_IsKnownGamepadVid(u16 vid) {
         case 0x046Du: // Logitech
         case 0x11C0u: // Betop / generico
         case 0x12BDu: // Gembird / generico
+        case 0x12BAu: // RedOctane / Harmonix (Guitar Hero / Rock Band PS3)
             return true;
         default:
             return false;
@@ -45,9 +46,13 @@ bool UsbFilter_ShouldClaim(
                         ifNumber == 0u &&
                         (vid != 0x045Eu || Hid_IsKnownGipController(vid, pid)));
     const bool isXid = (ifClass == 0x58u && ifSubClass == 0x42u);
+    // GuliKit Hyperlink 2 (0x045e:0x028e) suplanta el ID del receptor Xbox 360
+    // pero presenta XInput (FF/5D/01). El receptor real es XID (58/42) y sigue
+    // pasando por isXid; solo se permite el PID 0x028e en modo XInput (issue #25).
+    const bool isGuliKitXinput = (vid == 0x045Eu && pid == 0x028eu && isXinput);
 
-    if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u) {
-        return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID y XID si pasan
+    if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u && !isGuliKitXinput) {
+        return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID, XID y GuliKit XInput pasan
     }
     if (vid == 0x057Eu && pid == 0x2009u && ifNumber != 0u) return false; // Switch Pro fantasma
 
@@ -59,7 +64,11 @@ bool UsbFilter_ShouldClaim(
     if (isNotedAudio) return false;
 
     if (isXinput) {
-        if (usbdSecPatchActive) return false;
+        // UsbdSecPatch activo hace que el sistema maneje XInput NATIVO. Pero los
+        // dongles 2.4GHz de marcas de mando conocidas (GameSir, 8BitDo, shanwan,
+        // etc.) presentan XInput y el sistema nativo NO los maneja; hay que
+        // reclamarlos para capturar su entrada (regresion vs BT360, issues #24/#25).
+        if (usbdSecPatchActive && !UsbFilter_IsKnownGamepadVid(vid)) return false;
     } else if (!isGip && !isXid) {
         if (ifClass != 0x03u) return false; // solo HID
     }

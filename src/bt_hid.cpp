@@ -3,6 +3,8 @@
 #include "logger.h"
 #include "lang.h"
 #include "kbm_map.h"
+#include "sbc_encoder.h"
+#include "audio_capture.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -163,6 +165,13 @@ static u8             g_pairedHead = 0u;
 static u8             g_pairedTail = 0u;
 
 static BtHidTransport g_tr;
+
+// Audio por jack DS4 por Bluetooth (experimental): SBC 32 kHz en el informe 0x11.
+static AudioCapture* g_btAudioCapture = NULL;
+static volatile LONG g_btDs4AudioEnabled = 0;
+static SbcEncoder    g_btDs4Sbc;
+static bool          g_btDs4SbcConfigured = false;
+static DWORD         g_lastDs4AudioMs = 0;
 static BtHidSlot      g_slots[BT_HID_MAX_SLOTS];
 static volatile LONG  g_generation = 0;
 static volatile LONG  g_guideLatched = 0;
@@ -621,6 +630,55 @@ static void SendPs4BtOutput(BtHidSlot& s, u8 left, u8 right, u8 playerIdx) {
     r[8]  = kRgb[pi][0];
     r[9]  = kRgb[pi][1];
     r[10] = kRgb[pi][2];
+    const u32 crc = BtHidCrc32Seed(0xA2u, r, 74u);
+    r[74] = static_cast<u8>(crc & 0xFFu);
+    r[75] = static_cast<u8>((crc >> 8) & 0xFFu);
+    r[76] = static_cast<u8>((crc >> 16) & 0xFFu);
+    r[77] = static_cast<u8>((crc >> 24) & 0xFFu);
+    g_tr.sendL2capData(s.aclHandle, s.intrDcid, pkt, sizeof(pkt));
+}
+
+// Audio por jack DS4 por Bluetooth (experimental): codifica PCM a SBC 32 kHz
+// y lo envía en los bytes 20..73 del informe 0x11 (54 bytes). El rumble/LED va
+// en los bytes 6..10 y el CRC32 en 74..77.
+static void SendDs4BtAudio(BtHidSlot& s) {
+    if (!g_tr.sendL2capData || s.intrDcid == 0u) return;
+    if (InterlockedCompareExchange(&g_btDs4AudioEnabled, 0, 0) == 0) return;
+    if (s.info.family != HID_FAMILY_PS4) return;
+
+    const u8 right = static_cast<u8>((InterlockedCompareExchange(&s.targetRightMotor, 0, 0) >> 8) & 0xFFu);
+    const u8 left  = static_cast<u8>((InterlockedCompareExchange(&s.targetLeftMotor, 0, 0) >> 8) & 0xFFu);
+    const u8 pl    = static_cast<u8>(InterlockedCompareExchange(&s.targetPlayer, 0, 0) & 0x03u);
+
+    short pcm[256];
+    size_t got = g_btAudioCapture ? g_btAudioCapture->ReadPcmStereo16(pcm, 256u) : 0u;
+    if (got < 256u) memset(pcm, 0, sizeof(pcm));
+
+    u8 sbc[64];
+    const u16 fb = g_btDs4Sbc.EncodeFrameFromPcm16(pcm, sbc, sizeof(sbc));
+
+    u8 pkt[79];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0] = 0xA2u;
+    u8* r = pkt + 1;
+    r[0] = 0x11u;
+    r[1] = 0xC0u;
+    r[3] = 0x03u;
+    r[6] = right;
+    r[7] = left;
+    static const u8 kRgb[4][3] = {
+        { 0x00u, 0xC0u, 0x18u }, { 0xC0u, 0x00u, 0x08u },
+        { 0x00u, 0x18u, 0xC0u }, { 0xC0u, 0x90u, 0x00u }
+    };
+    r[8]  = kRgb[pl][0];
+    r[9]  = kRgb[pl][1];
+    r[10] = kRgb[pl][2];
+
+    if (fb > 0u) {
+        const u16 n = (fb > 54u) ? 54u : fb;
+        memcpy(&r[20], sbc, n);
+    }
+
     const u32 crc = BtHidCrc32Seed(0xA2u, r, 74u);
     r[74] = static_cast<u8>(crc & 0xFFu);
     r[75] = static_cast<u8>((crc >> 8) & 0xFFu);
@@ -1188,6 +1246,19 @@ void BtHid_BindTransport(const BtHidTransport& tr) {
     g_tr = tr;
 }
 
+void BtHid_SetAudioCapture(AudioCapture* capture) {
+    g_btAudioCapture = capture;
+}
+
+void BtHid_SetDs4AudioEnabled(bool enabled) {
+    InterlockedExchange(&g_btDs4AudioEnabled, enabled ? 1 : 0);
+    if (enabled && !g_btDs4SbcConfigured) {
+        // 32 kHz, 16 bloques, 8 subbandas, dual, Loudness, bitpool 8 (~52 B).
+        g_btDs4Sbc.Configure(32000, 8, false);
+        g_btDs4SbcConfigured = true;
+    }
+}
+
 bool BtHid_HasFreeSlot() {
     for (int i = 0; i < BT_HID_MAX_SLOTS; ++i) {
         if (InterlockedCompareExchange(&g_slots[i].active, 0, 0) == 0) {
@@ -1689,6 +1760,13 @@ void BtHid_Tick(u32 elapsedMs) {
                     s.lastRumbleMs   = now;
                     SendSlotRumbleNow(s, left, right, pl);
                 }
+            }
+
+            // Audio DS4 por Bluetooth: enviar la trama SBC cada ~4 ms.
+            if (InterlockedCompareExchange(&g_btDs4AudioEnabled, 0, 0) != 0 &&
+                (now - g_lastDs4AudioMs) >= 4u) {
+                g_lastDs4AudioMs = now;
+                SendDs4BtAudio(s);
             }
             continue;
         }

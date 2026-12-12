@@ -53,6 +53,10 @@ struct AnyLinkConfig {
     // audio BT sobrecarga la memoria y crashea); el usuario puede activarlo con
     // bt_audio_enabled=1 para probar en esa variante.
     bool btAudioEnabled;
+    // Audio por el jack de 3.5 mm de mandos DualShock 4 / DualSense por USB
+    // (experimental, protocolo propietario HID). OFF por defecto; activar con
+    // ds4_audio_enabled=1 y probar (emite un tono de 440 Hz como prueba).
+    bool ds4AudioEnabled;
     // Fallback avanzado de arranque en frio: reset de puertos OHCI con un
     // dispositivo conectado pero deshabilitado. Desactivado por seguridad
     // para no tocar Wi-Fi/almacenamiento/otros USB.

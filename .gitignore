@@ -17,3 +17,11 @@ build/
 *.user
 *.opensdf
 ipch/
+dist/
+manual_build.bat
+manual_build_manager.bat
+manual_build_xeunshackle.bat
+manager_xex.bat
+installer/bin/
+installer/obj/
+installer/publish/

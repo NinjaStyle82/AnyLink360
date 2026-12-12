@@ -27,10 +27,37 @@ const BtAdapterProfile kKnownAdapters[] = {
       BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
       "rtl8761b_fw.bin" },
 
+    // Realtek BT 4.0 / 4.2 (8723)
+    { 0x0BDA, 0x8723, CHIPSET_REALTEK, "Realtek RTL8723A BT 4.0",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8723a_fw.bin" },
+    { 0x0BDA, 0xB001, CHIPSET_REALTEK, "Realtek RTL8723B BT 4.0",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8723b_fw.bin" },
+    // Realtek BT 5.3 (8761BU alt)
+    { 0x0BDA, 0xA729, CHIPSET_REALTEK, "Realtek RTL8761BU BT 5.3",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8761bu_fw.bin" },
+    // Realtek BT 5.1 (8822C)
+    { 0x0BDA, 0xC822, CHIPSET_REALTEK, "Realtek RTL8822C BT 5.1",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8822cu_fw.bin" },
+    // Realtek BT 5.2 (8852A)
+    { 0x0BDA, 0x2852, CHIPSET_REALTEK, "Realtek RTL8852A BT 5.2",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8852au_fw.bin" },
+    // Realtek BT 5.2/5.3 (8852C)
+    { 0x0BDA, 0xC852, CHIPSET_REALTEK, "Realtek RTL8852C BT 5.2/5.3",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8852cu_fw.bin" },
+    { 0x0BDA, 0x4852, CHIPSET_REALTEK, "Realtek RTL8852C BT 5.2/5.3",
+      BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
+      "rtl8852cu_fw.bin" },
+
     // Broadcom BT 4.0
     { 0x0A5C, 0x21E8, CHIPSET_BROADCOM, "Broadcom BCM20702A0 BT 4.0",
       BT_QUIRK_NEEDS_FIRMWARE_UPLOAD,
-      "BCM20702A1.hcd" },
+      "BCM20702A1-0a5c-21e8.hcd" },
 
     // Intel BT 5.x (AX200/AX201/9260/9560 integrados y USB)
     { 0x8087, 0x0A2B, CHIPSET_INTEL, "Intel Wireless Bluetooth 5.1 (AX200/AX201)",

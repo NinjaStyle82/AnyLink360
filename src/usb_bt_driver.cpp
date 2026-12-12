@@ -413,6 +413,7 @@ struct DriverGlobalState {
     volatile LONG      lastBulkOutUsbdStatus;
     bool               pcmCheckLogged;
     char               lastErrorText[128];
+    char               appsDir[260];   // ruta Apps\AnyLink 360 (para firmware\)
 
     BtAdapterInfo      adapterInfo;
     BtDiscoveredDevice discovered[kMaxBtScanDevices];
@@ -2403,6 +2404,101 @@ static bool SendHciCommandAndWaitStatus(
     return false;
 }
 
+// Carga de firmware externo (Realtek RTL8761B/BU, Broadcom BCM20702, etc.)
+// EXPERIMENTAL: envía el .bin por el comando vendor 0xFC20 en fragmentos de
+// 252 bytes con índice de 1 byte. Si el archivo no existe, se omite (el dongle
+// queda en modo ROM y no escaneará). Requiere el archivo en firmware\.
+static bool TryLoadFirmware() {
+    const BtAdapterProfile& prof = g_drv.adapterInfo.profile;
+    if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) == 0) return true;
+    if (g_drv.appsDir[0] == '\0' || !prof.firmwareFilename || prof.firmwareFilename[0] == '\0') {
+        LogError("[BT-FW] Firmware requerido pero sin ruta/nombre; omitido.");
+        return false;
+    }
+    char path[260];
+    _snprintf(path, sizeof(path), "%s\\firmware\\%s", g_drv.appsDir, prof.firmwareFilename);
+    path[sizeof(path) - 1] = '\0';
+
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        LogError("[BT-FW] Firmware no encontrado: %s (el dongle no escaneara).", path);
+        ShowConsoleNotification(LT(LT_BT_FIRMWARE_MISSING));
+        return false;
+    }
+
+    u8 evt[kHciEvtMaxBytes]; u16 evtLen = 0;
+    bool ok = true;
+
+    if (prof.family == CHIPSET_BROADCOM) {
+        // .hcd Broadcom: secuencia de comandos HCI (opcode LE + len + params).
+        LogInfo("[BT-FW] Cargando %s (Broadcom .hcd)...", prof.firmwareFilename);
+        u8 hdr[3];
+        while (fread(hdr, 1, 3, f) == 3) {
+            const u16 op = static_cast<u16>(hdr[0]) | (static_cast<u16>(hdr[1]) << 8);
+            const u8 plen = hdr[2];
+            u8 params[255];
+            if (plen > 0u && fread(params, 1, plen, f) != plen) { ok = false; break; }
+            if (!SendHciCommandAndWaitComplete(op, plen > 0u ? params : NULL, plen, evt, evtLen, 1500)) {
+                LogError("[BT-FW] Fallo en comando 0x%04X del .hcd.", static_cast<unsigned>(op));
+                ok = false;
+                break;
+            }
+        }
+    } else {
+        // Realtek patchram: 0xFC20 en fragmentos de 252 bytes.
+        u8 chunk[252];
+        u8 idx = 0;
+        LogInfo("[BT-FW] Cargando %s via 0xFC20...", prof.firmwareFilename);
+        for (;;) {
+            size_t n = fread(chunk, 1, sizeof(chunk), f);
+            if (n == 0) break;
+            u8 params[253];
+            params[0] = idx;
+            memcpy(params + 1, chunk, n);
+            if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1), evt, evtLen, 3000)) {
+                LogError("[BT-FW] Fallo en el fragmento %u.", static_cast<unsigned>(idx));
+                ok = false;
+                break;
+            }
+            ++idx;
+        }
+    }
+    fclose(f);
+
+    // Config Realtek (opcional): "*_config.bin" enviado como fragmento final 0xFC20.
+    if (ok && prof.family == CHIPSET_REALTEK) {
+        const char* fw = strstr(prof.firmwareFilename, "_fw.");
+        if (fw) {
+            char cfgName[64];
+            const size_t prefix = static_cast<size_t>(fw - prof.firmwareFilename);
+            _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), prof.firmwareFilename);
+            cfgName[sizeof(cfgName) - 1] = '\0';
+
+            char cfgPath[260];
+            _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", g_drv.appsDir, cfgName);
+            cfgPath[sizeof(cfgPath) - 1] = '\0';
+
+            FILE* cf = fopen(cfgPath, "rb");
+            if (cf) {
+                u8 cfg[64];
+                const size_t cn = fread(cfg, 1, sizeof(cfg), cf);
+                fclose(cf);
+                if (cn > 0u) {
+                    u8 cparams[65];
+                    memset(cparams, 0, sizeof(cparams));
+                    cparams[0] = 0u;
+                    memcpy(cparams + 1, cfg, cn);
+                    LogInfo("[BT-FW] Cargando %s (config, %u bytes)...", cfgName, static_cast<unsigned>(cn));
+                    SendHciCommandAndWaitComplete(0xFC20u, cparams, static_cast<u8>(cn + 1), evt, evtLen, 2000);
+                }
+            }
+        }
+    }
+
+    if (ok) LogInfo("[BT-FW] Firmware enviado correctamente.");
+    return ok;
+}
+
 static bool RunHciInitializationSequence() {
     FlushHciEvents();
 
@@ -2426,6 +2522,15 @@ static bool RunHciInitializationSequence() {
         return false;
     }
     LogInfo("[BT] HCI_Reset (0x0C03) OK.");
+
+    // Carga de firmware externo (Realtek/Broadcom). Tras el parche se vuelve a
+    // resetear el chip para que arranque con el firmware cargado.
+    if ((g_drv.adapterInfo.profile.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0) {
+        if (TryLoadFirmware()) {
+            SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500);
+            Sleep(100);
+        }
+    }
 
     // b) HCI_Read_Local_Version_Information (0x1001)
     if (SendHciCommandAndWaitComplete(HCI_OP_READ_LOCAL_VER, NULL, 0, evt, evtLen, 1200) &&
@@ -2908,6 +3013,15 @@ static DWORD WINAPI HciWorkerThreadProc(LPVOID lpParam) {
 
 // Pausa global leida por el hilo trabajador (que es estatico y no tiene `this`).
 static volatile LONG g_btTitlePauseUntil = 0;
+
+void UsbBtDriver::SetAppsDir(const char* appsDir) {
+    if (appsDir) {
+        _snprintf(g_drv.appsDir, sizeof(g_drv.appsDir) - 1, "%s", appsDir);
+        g_drv.appsDir[sizeof(g_drv.appsDir) - 1] = '\0';
+    } else {
+        g_drv.appsDir[0] = '\0';
+    }
+}
 
 UsbBtDriver::UsbBtDriver()
     : m_initialized(0),

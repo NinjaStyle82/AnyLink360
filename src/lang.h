@@ -3,7 +3,7 @@
 #include "bt_chipset_db.h"
 
 // ---------------------------------------------------------------------------
-// Idiomas: 0 EN (por defecto), 1 ES, 2 PT, 3 FR, 4 RU.
+// Idiomas: 0 EN (por defecto), 1 ES, 2 PT, 3 FR, 4 RU, 5 PL, 6 DE.
 // Afecta a notificaciones de consola y al overlay. El Manager mantiene su
 // propia tabla equivalente para que el idioma elegido sea coherente.
 // ---------------------------------------------------------------------------
@@ -14,7 +14,9 @@ enum Lang {
     LANG_PT = 2,
     LANG_FR = 3,
     LANG_RU = 4,
-    LANG_COUNT = 5
+    LANG_PL = 5,
+    LANG_DE = 6,
+    LANG_COUNT = 7
 };
 
 enum LangText {

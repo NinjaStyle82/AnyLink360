@@ -7,6 +7,8 @@ AnyLink 360 lets you plug in or pair PlayStation, Xbox, Switch and generic contr
 
 Works on **RGH / JTAG** consoles and on **ABadAvatar + XeUnshackle**.
 
+> **📡 You need a Bluetooth adapter.** The Xbox 360 has **no built-in Bluetooth**. To use Bluetooth controllers or Bluetooth headphones, plug a **USB Bluetooth adapter (dongle)** into a free USB port on the console. Wired (USB) controllers and USB audio work without any adapter.
+
 ---
 
 ## What it is
@@ -45,7 +47,9 @@ In short: **the plugin does the work in the background, and the Manager is the m
 
 ## How to install (step by step, no jargon)
 
-You do **not** need to know anything about plugins. Just follow these 4 steps.
+You do **not** need to know anything about plugins. Just follow these steps.
+
+> 💻 **Easiest way: use the Windows installer.** Connect your Xbox 360 hard drive to a PC (with a USB/SATA adapter) or use FTP, then run `AnyLink360_Installer.exe`. It installs the plugin, the Manager, the Aurora cover art and the Bluetooth firmware automatically, and it asks you for your console type (RGH or ABadAvatar). If you use it, you can skip the steps below.
 
 ### 1. Download the right file for your console
 
@@ -54,7 +58,7 @@ You do **not** need to know anything about plugins. Just follow these 4 steps.
 | RGH / JTAG | `AnyLink360_RGH.xex` |
 | ABadAvatar + XeUnshackle | `AnyLink360_XeUnshackle.xex` |
 
-Also download `AnyLink360_Manager_v2.0.zip` (it contains the Manager app and the Aurora cover art).
+Also download `AnyLink360_Manager_v3.0.zip` (it contains the Manager app and the Aurora cover art).
 
 > Not sure which one you have? If your console boots with Aurora and you use ABadAvatar or XeUnshackle, take the `XeUnshackle` file. Otherwise take the `RGH` one.
 
@@ -111,6 +115,30 @@ Now press **Scan** (or just turn on your controller) and enjoy.
 
 ---
 
+## What's new in version 3.0
+
+### 🔌 More Bluetooth adapters work (BT 4.0 to 5.x)
+
+- The installer now includes the **firmware for many Bluetooth adapters** (Realtek and Broadcom), so adapters like the **TP-Link UB500 / UB600** work out of the box. If you had a dongle that "connected but found no devices", this fixes it.
+- **2.4 GHz wireless dongles** (GameSir, 8BitDo, iPega/shanwan and similar) are detected again.
+- The **GuliKit Hyperlink 2** controller is supported.
+
+### 🎧 Audio through the controller's headphone jack (experimental)
+
+- On **DualShock 4 (PS4)** by cable or Bluetooth, and on **DualSense (PS5)** by cable, the audio can now come out of the controller's 3.5 mm jack. Turn it on with `ds4_audio_enabled=1` in `config.ini` (or from the Manager).
+
+### 🌍 More languages
+
+- The Manager and the on-screen notices now speak **7 languages**: English, Spanish, Portuguese, French, Russian, Polish and German.
+
+### 🛠️ Other fixes
+
+- **Vibration fixed** on DualShock 4 by cable.
+- **Aurora cover art fixed** (now detected correctly).
+- A **Windows installer** makes installation much easier.
+
+---
+
 ## Compatibility (tested on)
 
 | Console | Status |
@@ -142,10 +170,12 @@ Now press **Scan** (or just turn on your controller) and enjoy.
 - [UsbdSecPatch](https://github.com/InvoxiPlayGames/UsbdSecPatch)
 - [XInputCapsPatch](https://github.com/dispew/XInputCapsPatch)
 - [hiddriver360](https://github.com/EinTim23/hiddriver360)
+- [AmpJack](https://github.com/Roasted-Codes/AmpJack) — for the controller headset-audio research and the audio-by-jack approach.
 
 ## Special thanks
 
 - [sebastian09781 — Blue360](https://github.com/sebastian09781/Blue360): for the shared BT360 lineage and his work for the community.
 - [TommyNps — bt360-main_clone_fix](https://github.com/TommyNps/bt360-main_clone_fix-1.0): his bt360 work helped a lot with the research behind this project..
+- [Roasted-Codes — AmpJack](https://github.com/Roasted-Codes/AmpJack): collaborator and contributor; his audio-by-jack project (Xbox One/Series headset audio) guided the PS4/PS5 jack support.
 
 Thanks to the Xbox 360 homebrew community for the tools, documentation and testing.

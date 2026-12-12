@@ -78,6 +78,7 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.btBootGuardSec = 20;
     // Audio BT (A2DP) activado por defecto (prueba en XeUnshackle/ABadAvatar).
     cfg.btAudioEnabled = true;
+    cfg.ds4AudioEnabled = false; // experimental: audio jack DS4/DualSense por USB
     cfg.btOhciRescan = false; // seguridad: no resetear puertos OHCI ajenos
     cfg.btLastCtrl = 0xFF;
     cfg.btLastPort = 0xFF;
@@ -413,6 +414,8 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
             outConfig.btLastPort = (val >= 0 && val <= 15) ? static_cast<u8>(val) : 0xFF;
         } else if (sscanf(line, "bt_audio_enabled=%d", &val) == 1) {
             outConfig.btAudioEnabled = (val != 0);
+        } else if (sscanf(line, "ds4_audio_enabled=%d", &val) == 1) {
+            outConfig.ds4AudioEnabled = (val != 0);
         } else if (sscanf(line, "bt_ble_enabled=%d", &val) == 1) {
             outConfig.btBleEnabled = (val != 0);
         } else if (sscanf(line, "hid_enabled=%d", &val) == 1) {
@@ -594,6 +597,7 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     fprintf(f, "bt_last_ctrl=%u\n", static_cast<unsigned>(config.btLastCtrl));
     fprintf(f, "bt_last_port=%u\n", static_cast<unsigned>(config.btLastPort));
     fprintf(f, "bt_audio_enabled=%d\n", config.btAudioEnabled ? 1 : 0);
+    fprintf(f, "ds4_audio_enabled=%d\n", config.ds4AudioEnabled ? 1 : 0);
     fprintf(f, "bt_ble_enabled=%d\n", config.btBleEnabled ? 1 : 0);
     fprintf(f, "hid_enabled=%d\n", config.hidEnabled ? 1 : 0);
     fprintf(f, "hid_generic=%d\n", config.hidGeneric ? 1 : 0);

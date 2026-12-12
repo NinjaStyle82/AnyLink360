@@ -10,7 +10,9 @@ enum ManagerLang {
     ML_PT = 2,
     ML_FR = 3,
     ML_RU = 4,
-    ML_COUNT = 5
+    ML_PL = 5,
+    ML_DE = 6,
+    ML_COUNT = 7
 };
 
 enum ManagerText {
@@ -222,6 +224,7 @@ enum ManagerText {
     MT_EXC_ADDED,
     MT_LIST_UPDATED,
     MT_WIZ_HOLD_CANCEL,
+    MT_DS4_AUDIO,
     MT_COUNT
 };
 

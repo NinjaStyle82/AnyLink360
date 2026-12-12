@@ -48,3 +48,4 @@ EXPORTS
     AnyLink360_RemoveTitleException   @46
     AnyLink360_GetCurrentTitleId      @47
     AnyLink360_SetGuideSuppress       @48
+    AnyLink360_SetDs4Audio            @49
