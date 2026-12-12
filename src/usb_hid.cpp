@@ -1703,7 +1703,6 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
     __try {
         if (!ifDesc || !devDesc) return false;
         if (!IsMemoryAddressValid(ifDesc) || !IsMemoryAddressValid(devDesc)) return false;
-        if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0) return false;
         if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) return false;
 
         if (ifDesc[0] < 9u || ifDesc[1] != 0x04u) return false;
@@ -1714,6 +1713,18 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
 
         const u16 vid = ReadLe16(reinterpret_cast<const u8*>(&dd->idVendor));
         const u16 pid = ReadLe16(reinterpret_cast<const u8*>(&dd->idProduct));
+
+        // Los mandos CONOCIDOS (GameSir, Sony, Nintendo, 8BitDo, etc.) se
+        // reclaman SIEMPRE, incluso con la "captura HID" desactivada, porque el
+        // driver nativo de Xbox no sabe decodificarlos y puede CRASHEAR la
+        // consola al conectarlos. La captura HID (g_enabled) solo afecta a
+        // teclado/raton y dispositivos genericos desconocidos. Se excluye 0x045E
+        // (Microsoft) porque esos los maneja bien el driver nativo.
+        if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0 &&
+            (vid == 0x045Eu || !IsKnownGamepadVid(vid))) {
+            return false;
+        }
+
         const bool isXinput = (ifDesc[5] == 0xFFu && ifDesc[6] == 0x5Du && ifDesc[7] == 0x01u);
         const bool isGip    = (ifDesc[5] == 0xFFu && ifDesc[6] == 0x47u && ifDesc[7] == 0xD0u &&
                                ifDesc[2] == 0u &&
