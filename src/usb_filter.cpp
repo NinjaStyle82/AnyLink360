@@ -1,6 +1,17 @@
 #include "usb_filter.h"
 #include "hid_parse.h"
 
+// Dongles 2.4GHz y mandos que presentan XInput (FF/5D/01) pero que el sistema
+// nativo NO maneja: hay que reclamarlos para capturar su entrada. NO se incluye
+// aqui la lista general de marcas (GameSir por cable, Logitech, etc.) porque
+// esos mandos XInput SI los maneja el sistema nativo y reclamarlos los rompe.
+static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid) {
+    if (vid == 0x2563u && pid == 0x0404u) return true; // shanwan iPega PG-9218 (issue #24)
+    if (vid == 0x3537u && pid == 0x100Bu) return true; // GameSir Cyclone 2 (issue #25)
+    if (vid == 0x045Eu && pid == 0x028eu) return true; // GuliKit Hyperlink 2 (issue #25)
+    return false;
+}
+
 bool UsbFilter_IsKnownGamepadVid(u16 vid) {
     switch (vid) {
         case 0x054Cu: // Sony (PS3/PS4/DualSense y adaptadores PS1/PS2)
@@ -64,11 +75,10 @@ bool UsbFilter_ShouldClaim(
     if (isNotedAudio) return false;
 
     if (isXinput) {
-        // UsbdSecPatch activo hace que el sistema maneje XInput NATIVO. Pero los
-        // dongles 2.4GHz de marcas de mando conocidas (GameSir, 8BitDo, shanwan,
-        // etc.) presentan XInput y el sistema nativo NO los maneja; hay que
-        // reclamarlos para capturar su entrada (regresion vs BT360, issues #24/#25).
-        if (usbdSecPatchActive && !UsbFilter_IsKnownGamepadVid(vid)) return false;
+        // UsbdSecPatch activo hace que el sistema maneje XInput NATIVO (mandos
+        // por cable, dongles oficiales, etc.). Solo reclamamos los dongles 2.4GHz
+        // especificos y el GuliKit, que el sistema nativo no sabe manejar.
+        if (usbdSecPatchActive && !UsbFilter_Is24GHzDongle(vid, pid)) return false;
     } else if (!isGip && !isXid) {
         if (ifClass != 0x03u) return false; // solo HID
     }
