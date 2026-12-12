@@ -35,6 +35,10 @@ namespace AnyLink360Installer
         // Paso 4: instalacion
         private ProgressBar progress;
         private Label lblLog;
+        // Etiquetas traducibles (para poder actualizar su texto al cambiar idioma)
+        private Label lblP1Title, lblP1Hint;
+        private Label lblP2Title, lblP2FtpData, lblP2Ip, lblP2User, lblP2Pass;
+        private Label lblP3Title, lblP4Title;
 
         private string baseDir;
         private bool useFtp;
@@ -45,10 +49,105 @@ namespace AnyLink360Installer
         private string ftpRootPath = "/Hdd1";
         private List<Tuple<string, string>> conflicts = new List<Tuple<string, string>>(); // (slot, plugin)
         private int selectedSlot = -1; // -1 = auto (primer slot vacio); 1..5 = slot manual
+        private ComboBox cmbLang;
+        private int currentLang = 0; // 0 = EN por defecto
+
+        // Claves de texto: titulo, atras, siguiente, instalar, salir, p1_titulo,
+        // p1_rgh, p1_xeu, p1_hint, p2_titulo, p2_drive, p2_ftp, p2_ftpData,
+        // p2_ip, p2_user, p2_pass, p3_titulo, p3_remove, p3_hint, p4_titulo,
+        // auto, empty, conflict
+        private static readonly string[][] kTr = new string[7][] {
+            // EN
+            new[] { "AnyLink 360 v3.0 - Installer", "Back", "Next >", "Install", "Exit",
+                "Select your console's hack type:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (or BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "The installer will copy the correct plugin variant for your choice.",
+                "How is the Xbox 360 internal hard drive connected?",
+                "Drive mounted on this PC (USB/SATA)", "Via FTP (network)",
+                "FTP data (only if you choose FTP):", "Xbox IP:", "User:", "Password:",
+                "Select the DashLaunch slot for AnyLink 360:",
+                "Remove conflicting plugins (UsbdSecPatch/hiddriver) from ALL slots",
+                "Green = empty | Red = conflict. Choose \"Auto\" to use the first empty slot, or select a specific slot to install there (its content will be replaced).",
+                "Installation progress:", "First empty slot (recommended)", "(empty)", "[CONFLICT]" },
+            // ES
+            new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
+                "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (o BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "El instalador copiara la variante correcta del plugin segun tu eleccion.",
+                "Como esta conectado el disco duro interno de la Xbox 360?",
+                "Disco montado en este PC (USB/SATA)", "Por FTP (red)",
+                "Datos FTP (solo si eliges FTP):", "IP Xbox:", "Usuario:", "Clave:",
+                "Selecciona el slot de DashLaunch para AnyLink 360:",
+                "Quitar plugins conflictivos (UsbdSecPatch/hiddriver) de TODOS los slots",
+                "Verde = vacio | Rojo = conflicto. Elige \"Auto\" para usar el primer slot vacio, o selecciona un slot concreto para instalarlo ahi (se reemplazara su contenido).",
+                "Progreso de la instalacion:", "Primer slot vacio (recomendado)", "(vacio)", "[CONFLICTO]" },
+            // PT
+            new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
+                "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "O instalador copiara a variante correta do plugin conforme sua escolha.",
+                "Como o disco rigido interno do Xbox 360 esta conectado?",
+                "Disco montado neste PC (USB/SATA)", "Por FTP (rede)",
+                "Dados FTP (apenas se escolher FTP):", "IP Xbox:", "Usuario:", "Senha:",
+                "Selecione o slot do DashLaunch para o AnyLink 360:",
+                "Remover plugins conflitantes (UsbdSecPatch/hiddriver) de TODOS os slots",
+                "Verde = vazio | Vermelho = conflito. Escolha \"Auto\" para usar o primeiro slot vazio, ou selecione um slot especifico.",
+                "Progresso da instalacao:", "Primeiro slot vazio (recomendado)", "(vazio)", "[CONFLITO]" },
+            // FR
+            new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
+                "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "L'installateur copiera la bonne variante du plugin selon votre choix.",
+                "Comment le disque dur interne de la Xbox 360 est-il connecte ?",
+                "Disque monte sur ce PC (USB/SATA)", "Par FTP (reseau)",
+                "Donnees FTP (uniquement si vous choisissez FTP) :", "IP Xbox :", "Utilisateur :", "Mot de passe :",
+                "Selectionnez le slot DashLaunch pour AnyLink 360 :",
+                "Supprimer les plugins conflictuels (UsbdSecPatch/hiddriver) de TOUS les slots",
+                "Vert = vide | Rouge = conflit. Choisissez \"Auto\" pour utiliser le premier slot vide, ou selectionnez un slot precis.",
+                "Progression de l'installation :", "Premier slot vide (recommande)", "(vide)", "[CONFLIT]" },
+            // RU
+            new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
+                "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (ili BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "Ustanovshchik skopiruyet pravilnyy variant plagina.",
+                "Kak podklyuchen vnutrenniy zhestkiy disk Xbox 360?",
+                "Disk, smontirovannyy na etom PK (USB/SATA)", "Cherez FTP (set)",
+                "Dannye FTP (tolko esli vy vybrali FTP):", "IP Xbox:", "Polzovatel:", "Parol:",
+                "Vyberite slot DashLaunch dlya AnyLink 360:",
+                "Udalit konfliktnyye plaginy (UsbdSecPatch/hiddriver) iz VSEKH slotov",
+                "Zelenyy = pustoy | Krasnyy = konflikt. Vyberite \"Auto\" dlya pervogo pustogo slota.",
+                "Progress ustanovki:", "Pervyy pustoy slot (rekomenduyetsya)", "(pustoy)", "[KONFLIKT]" },
+            // PL
+            new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
+                "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (lub BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "Instalator skopiuje właściwy wariant pluginu zgodnie z wyborem.",
+                "Jak podłączony jest wewnętrzny dysk twardy Xbox 360?",
+                "Dysk zamontowany na tym komputerze (USB/SATA)", "Przez FTP (sieć)",
+                "Dane FTP (tylko jeśli wybierzesz FTP):", "IP Xbox:", "Użytkownik:", "Hasło:",
+                "Wybierz slot DashLaunch dla AnyLink 360:",
+                "Usuń konfliktujące pluginy (UsbdSecPatch/hiddriver) ze WSZYSTKICH slotów",
+                "Zielony = pusty | Czerwony = konflikt. Wybierz \"Auto\" dla pierwszego pustego slotu.",
+                "Postęp instalacji:", "Pierwszy pusty slot (zalecane)", "(pusty)", "[KONFLIKT]" },
+            // DE
+            new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
+                "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
+                "ABadAvatar + XeUnshackle (oder BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
+                "Das Installationsprogramm kopiert die richtige Plugin-Variante.",
+                "Wie ist die interne Festplatte der Xbox 360 angeschlossen?",
+                "Laufwerk an diesem PC gemountet (USB/SATA)", "Über FTP (Netzwerk)",
+                "FTP-Daten (nur bei FTP):", "Xbox-IP:", "Benutzer:", "Passwort:",
+                "Wählen Sie den DashLaunch-Slot für AnyLink 360:",
+                "Konflikt-Plugins (UsbdSecPatch/hiddriver) aus ALLEN Slots entfernen",
+                "Grün = leer | Rot = Konflikt. Wählen Sie \"Auto\" für den ersten leeren Slot.",
+                "Installationsfortschritt:", "Erster leerer Slot (empfohlen)", "(leer)", "[KONFLIKT]" }
+        };
+
+        private string T(int key) { return kTr[currentLang][key]; }
 
         public InstallerForm()
         {
-            Text = "AnyLink 360 v3.0 - Instalador";
+            Text = "AnyLink 360 v3.0 - Installer";
             Size = new Size(680, 520);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -73,7 +172,8 @@ namespace AnyLink360Installer
         {
             lblTitle = new Label
             {
-                Font = new Font("Segoe UI", 14f, FontStyle.Bold),
+                Text = T(0),
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
                 ForeColor = Green,
                 Location = new Point(24, 18),
                 AutoSize = true
@@ -82,19 +182,71 @@ namespace AnyLink360Installer
             {
                 ForeColor = Color.LightGray,
                 Location = new Point(24, 46),
-                Size = new Size(620, 40),
+                Size = new Size(430, 40),
                 AutoSize = false
             };
+            cmbLang = new ComboBox
+            {
+                Location = new Point(520, 18),
+                Width = 120,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Card,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+            cmbLang.Items.AddRange(new object[] { "English", "Espanol", "Portugues", "Francais", "Russkiy", "Polski", "Deutsch" });
+            cmbLang.SelectedIndex = 0;
+            cmbLang.SelectedIndexChanged += (s, e) => { if (cmbLang.SelectedIndex >= 0) { currentLang = cmbLang.SelectedIndex; ApplyLanguage(); } };
+
             pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 320) };
 
-            btnBack = MakeButton("Atras", new Point(24, 426), 110, Color.FromArgb(45, 52, 66), Color.White);
+            btnBack = MakeButton(T(1), new Point(24, 426), 110, Color.FromArgb(45, 52, 66), Color.White);
             btnBack.Click += (s, e) => ShowPage(currentPage - 1);
-            btnNext = MakeButton("Siguiente >", new Point(534, 426), 110, Green, Color.Black);
+            btnNext = MakeButton(T(2), new Point(534, 426), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
-            btnCancel = MakeButton("Salir", new Point(24, 462), 110, Color.FromArgb(60, 26, 26), Color.White);
+            btnCancel = MakeButton(T(4), new Point(24, 462), 110, Color.FromArgb(60, 26, 26), Color.White);
             btnCancel.Click += (s, e) => Close();
 
-            Controls.AddRange(new Control[] { lblTitle, lblSub, pnlContent, btnBack, btnNext, btnCancel });
+            Controls.AddRange(new Control[] { lblTitle, lblSub, cmbLang, pnlContent, btnBack, btnNext, btnCancel });
+        }
+
+        private void ApplyLanguage()
+        {
+            Text = T(0);
+            lblTitle.Text = T(0);
+            btnBack.Text = T(1);
+            btnNext.Text = currentPage == pages.Length - 1 ? T(3) : T(2);
+            btnCancel.Text = T(4);
+
+            // Actualizar textos sin reconstruir (conserva el estado del usuario).
+            if (lblP1Title != null) lblP1Title.Text = T(5);
+            if (lblP1Hint != null) lblP1Hint.Text = T(8);
+            if (rbRgh != null) rbRgh.Text = T(6);
+            if (rbXeu != null) rbXeu.Text = T(7);
+
+            if (lblP2Title != null) lblP2Title.Text = T(9);
+            if (lblP2FtpData != null) lblP2FtpData.Text = T(12);
+            if (lblP2Ip != null) lblP2Ip.Text = T(13);
+            if (lblP2User != null) lblP2User.Text = T(14);
+            if (lblP2Pass != null) lblP2Pass.Text = T(15);
+            if (rbDrive != null) rbDrive.Text = T(10);
+            if (rbFtp != null) rbFtp.Text = T(11);
+
+            if (lblP3Title != null) lblP3Title.Text = T(16);
+            if (chkRemove != null) chkRemove.Text = T(17);
+            if (lblConflictInfo != null) lblConflictInfo.Text = T(18);
+
+            if (lblP4Title != null) lblP4Title.Text = T(19);
+
+            // Refrescar la lista de slots si estamos en esa página (conservando la selección).
+            if (currentPage == 2 && !string.IsNullOrEmpty(launchRaw))
+            {
+                int prev = selectedSlot;
+                DetectConflicts();
+                selectedSlot = prev;
+                if (lvConflicts.Items.Count > prev + 1 && prev >= -1)
+                    lvConflicts.Items[prev + 1].Selected = true;
+            }
         }
 
         private Button MakeButton(string text, Point loc, int w, Color bg, Color fg)
@@ -121,7 +273,7 @@ namespace AnyLink360Installer
             p.Location = Point.Empty;
             pnlContent.Controls.Add(p);
             btnBack.Visible = idx > 0;
-            btnNext.Text = idx == pages.Length - 1 ? "Instalar" : "Siguiente >";
+            btnNext.Text = idx == pages.Length - 1 ? T(3) : T(2);
         }
 
         private Panel[] pages;
@@ -138,21 +290,21 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void BuildWelcomePage()
         {
-            var l1 = new Label
+            lblP1Title = new Label
             {
-                Text = "Selecciona el tipo de hack de tu consola:",
+                Text = T(5),
                 Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
             };
-            rbRgh = MakeRadio("RGH / JTAG  ->  AnyLink360_RGH.xex", new Point(16, 60));
-            rbXeu = MakeRadio("ABadAvatar + XeUnshackle (o BadUpdate/ABadUpdate)  ->  AnyLink360_XeUnshackle.xex", new Point(16, 110));
+            rbRgh = MakeRadio(T(6), new Point(16, 60));
+            rbXeu = MakeRadio(T(7), new Point(16, 110));
             rbRgh.Checked = true;
-            var hint = new Label
+            lblP1Hint = new Label
             {
-                Text = "El instalador copiará la variante correcta del plugin segun tu eleccion.",
+                Text = T(8),
                 Location = new Point(16, 170), AutoSize = true, ForeColor = Color.LightGray
             };
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { l1, rbRgh, rbXeu, hint });
+            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint });
         }
 
         private RadioButton MakeRadio(string text, Point loc)
@@ -172,9 +324,9 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void BuildDestPage()
         {
-            var l1 = new Label { Text = "Como esta conectado el disco duro interno de la Xbox 360?", Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
-            rbDrive = MakeRadio("Disco montado en este PC (USB/SATA)", new Point(16, 55));
-            rbFtp = MakeRadio("Por FTP (red)", new Point(16, 95));
+            lblP2Title = new Label { Text = T(9), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            rbDrive = MakeRadio(T(10), new Point(16, 55));
+            rbFtp = MakeRadio(T(11), new Point(16, 95));
             rbDrive.Checked = true;
 
             cmbDrive = new ComboBox
@@ -194,18 +346,18 @@ namespace AnyLink360Installer
             };
             cmbDrive.SelectedIndexChanged += (s, e) => UpdateDriveInfo();
 
-            var l2 = new Label { Text = "Datos FTP (solo si eliges FTP):", Location = new Point(16, 220), AutoSize = true };
-            var li = new Label { Text = "IP Xbox:", Location = new Point(16, 250), AutoSize = true };
+            lblP2FtpData = new Label { Text = T(12), Location = new Point(16, 220), AutoSize = true };
+            lblP2Ip = new Label { Text = T(13), Location = new Point(16, 250), AutoSize = true };
             txtIp = new TextBox { Location = new Point(90, 246), Width = 150, Text = "192.168.1.100" };
-            var lu = new Label { Text = "Usuario:", Location = new Point(256, 250), AutoSize = true };
+            lblP2User = new Label { Text = T(14), Location = new Point(256, 250), AutoSize = true };
             txtUser = new TextBox { Location = new Point(316, 246), Width = 100, Text = "xbox" };
-            var lp = new Label { Text = "Clave:", Location = new Point(430, 250), AutoSize = true };
+            lblP2Pass = new Label { Text = T(15), Location = new Point(430, 250), AutoSize = true };
             txtPass = new TextBox { Location = new Point(470, 246), Width = 100, Text = "xbox", UseSystemPasswordChar = true };
 
             rbDrive.CheckedChanged += (s, e) => ToggleDest();
             rbFtp.CheckedChanged += (s, e) => ToggleDest();
 
-            pages[1] = WrapPage(new Control[] { l1, rbDrive, rbFtp, cmbDrive, lblDriveInfo, l2, li, txtIp, lu, txtUser, lp, txtPass });
+            pages[1] = WrapPage(new Control[] { lblP2Title, rbDrive, rbFtp, cmbDrive, lblDriveInfo, lblP2FtpData, lblP2Ip, txtIp, lblP2User, txtUser, lblP2Pass, txtPass });
         }
 
         private void ToggleDest()
@@ -256,7 +408,7 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void BuildConflictPage()
         {
-            var l1 = new Label { Text = "Selecciona el slot de DashLaunch para AnyLink 360:", Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            lblP3Title = new Label { Text = T(16), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
             lvConflicts = new ListView
             {
                 Location = new Point(8, 45), Size = new Size(600, 200), View = View.Details,
@@ -264,7 +416,7 @@ namespace AnyLink360Installer
                 HideSelection = false
             };
             lvConflicts.Columns.Add("Slot", 90);
-            lvConflicts.Columns.Add("Contenido actual en launch.ini", 500);
+            lvConflicts.Columns.Add(T(21), 500);
             lvConflicts.SelectedIndexChanged += (s, e) =>
             {
                 if (lvConflicts.SelectedIndices.Count > 0)
@@ -276,16 +428,16 @@ namespace AnyLink360Installer
 
             chkRemove = new CheckBox
             {
-                Text = "Quitar plugins conflictivos (UsbdSecPatch/hiddriver) de TODOS los slots",
+                Text = T(17),
                 Location = new Point(8, 255), AutoSize = true, Checked = true,
                 ForeColor = Color.White
             };
             lblConflictInfo = new Label
             {
-                Text = "Verde = vacio | Rojo = conflicto. Elige \"Auto\" para usar el primer slot\nvacio, o selecciona un slot concreto para instalarlo ahi (se reemplazara su contenido).",
+                Text = T(18),
                 Location = new Point(8, 285), Size = new Size(600, 40), ForeColor = Color.LightGray
             };
-            pages[2] = WrapPage(new Control[] { l1, lvConflicts, chkRemove, lblConflictInfo });
+            pages[2] = WrapPage(new Control[] { lblP3Title, lvConflicts, chkRemove, lblConflictInfo });
         }
 
         private void DetectConflicts()
@@ -295,7 +447,7 @@ namespace AnyLink360Installer
 
             // Fila 0: Auto
             var autoItem = new ListViewItem("Auto");
-            autoItem.SubItems.Add("Primer slot vacio (recomendado)");
+            autoItem.SubItems.Add(T(20));
             autoItem.BackColor = Color.FromArgb(16, 80, 40);
             lvConflicts.Items.Add(autoItem);
 
@@ -329,14 +481,14 @@ namespace AnyLink360Installer
                 var it = new ListViewItem("plugin" + i);
                 if (slotConflict[i])
                 {
-                    it.SubItems.Add(slotContent[i] + "   [CONFLICTO]");
+                    it.SubItems.Add(slotContent[i] + "   " + T(22));
                     it.BackColor = Color.FromArgb(200, 45, 45);
                     it.ForeColor = Color.White;
                     it.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
                 }
                 else if (string.IsNullOrEmpty(slotContent[i]))
                 {
-                    it.SubItems.Add("(vacio)");
+                    it.SubItems.Add(T(21));
                     it.BackColor = Color.FromArgb(16, 60, 40);
                 }
                 else
@@ -355,14 +507,14 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void BuildInstallPage()
         {
-            var l1 = new Label { Text = "Progreso de la instalacion:", Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            lblP4Title = new Label { Text = T(19), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
             progress = new ProgressBar { Location = new Point(8, 45), Width = 600, Height = 26, Style = ProgressBarStyle.Continuous };
             lblLog = new Label
             {
                 Location = new Point(8, 90), Size = new Size(600, 210), ForeColor = Color.LightGray,
                 AutoSize = false
             };
-            pages[3] = WrapPage(new Control[] { l1, progress, lblLog });
+            pages[3] = WrapPage(new Control[] { lblP4Title, progress, lblLog });
         }
 
         // ----------------------------------------------------------------
