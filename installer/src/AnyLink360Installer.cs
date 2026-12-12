@@ -805,7 +805,18 @@ namespace AnyLink360Installer
 
         private void RegisterPlugin()
         {
-            // Slot objetivo: -1 = auto (primer vacio), 1..5 = manual.
+            // 1. Quitar CUALQUIER entrada existente de AnyLink360.xex (en cualquier
+            //    slot) para evitar duplicados al reinstalar/actualizar.
+            var keep = new List<string>();
+            foreach (var line in launchRaw.Split('\n'))
+            {
+                string l = line.TrimEnd('\r');
+                if (l.IndexOf("AnyLink360.xex", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                keep.Add(l);
+            }
+            launchRaw = string.Join("\r\n", keep.ToArray());
+
+            // 2. Slot objetivo: -1 = auto (primer vacio), 1..5 = manual.
             int target = selectedSlot;
             if (target <= 0)
             {
@@ -821,8 +832,8 @@ namespace AnyLink360Installer
                 return;
             }
 
-            // Quitar la linea existente del slot elegido (si la hay), para reemplazarla.
-            var keep = new List<string>();
+            // 3. Quitar la linea existente del slot elegido (si hay otro plugin).
+            keep = new List<string>();
             foreach (var line in launchRaw.Split('\n'))
             {
                 string l = line.TrimEnd('\r');
@@ -831,7 +842,7 @@ namespace AnyLink360Installer
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
 
-            // Insertar la nueva linea.
+            // 4. Insertar la nueva linea.
             string newLine = "plugin" + target + " = Hdd:\\AnyLink360.xex";
             if (string.IsNullOrEmpty(launchRaw.Trim()))
             {
