@@ -8,6 +8,10 @@ AnyLink 360 lets you play with PlayStation, Xbox One/Series, Switch, GameSir, 8B
 > **Bluetooth is 100% OPTIONAL.**
 > You do **NOT** need a Bluetooth adapter if you don't plan to use Bluetooth. Wired USB controllers, 2.4 GHz USB controller dongles, Xbox 3.5 mm controller headsets, USB audio headsets/DACs, and USB keyboards & mice all work with **no Bluetooth adapter**. Only plug in a USB Bluetooth adapter if you want Bluetooth controllers or Bluetooth headphones.
 
+> **IMPORTANT — All-in-One Plugin (Disable or Remove Old Plugins):**
+> **AnyLink 360 is an all-in-one solution** that already includes and replaces every plugin previously used for controllers, audio, or peripherals — including **`UsbdSecPatch`**, **`HIDDriver`**, and **any other plugin for Bluetooth, USB audio, controllers, keyboards, or mice** (`xw.xex`, `xa.xex`, `BT360.xex`, etc.).
+> It is **strongly recommended (practically mandatory)** to **disable or remove those older plugins in DashLaunch** so everything works properly. **Functionality and stability are NOT guaranteed** if you mix external plugins with AnyLink 360. *(The automatic Windows installer cleans them up for you automatically.)*
+
 ---
 
 ## Automatic Installer (Recommended)
@@ -34,7 +38,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 4. Download **`AnyLink360_Manager_v3.0.zip`** and extract the **`Apps`** folder to the root of **`Hdd1:`**. *(Cover art is included right inside the Manager folder and works automatically in Aurora, Freestyle Dash, NXE, Series360, and XeXMenu.)*
 5. Open **DashLaunch**, set `AnyLink360.xex` in a free plugin slot (any slot `plugin1`–`plugin5`), save, and **reboot**.
 
-> **Do NOT mix plugins:** AnyLink 360 already includes everything needed internally. Remove `UsbdSecPatch.xex`, `hiddriver.xex`, `xw.xex`, `xa.xex`, and `BT360.xex` from `launch.ini` or they will conflict and cause bugs.
+> **Do NOT mix plugins:** Remember to disable or remove `UsbdSecPatch.xex`, `hiddriver.xex`, `xw.xex`, `xa.xex`, `BT360.xex`, and any other Bluetooth, USB audio, controller, keyboard, or mouse plugins in DashLaunch. Mixing plugins is unsupported and can break stability.
 
 ---
 

@@ -6,6 +6,10 @@ Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 
 > **Bluetooth is OPTIONAL.** You do **NOT** need a Bluetooth adapter if you don't plan to use Bluetooth. Wired USB controllers, 2.4 GHz USB controller dongles, Xbox controller 3.5 mm headsets, USB audio headsets/DACs, and USB keyboards & mice all work with **no Bluetooth adapter**.
 
+> **IMPORTANT — All-in-One Plugin (Disable or Remove Old Plugins):**
+> **AnyLink 360 is an all-in-one solution** that already includes and replaces **`UsbdSecPatch`**, **`HIDDriver`**, and **any other plugin related to Bluetooth, USB audio, controllers, keyboards, or mice** (`xw.xex`, `xa.xex`, `BT360.xex`, etc.).
+> It is **strongly recommended (practically mandatory)** to **disable or remove all of those older plugins in DashLaunch** to make sure everything works properly — **proper operation and stability are NOT guaranteed** if you mix external plugins with AnyLink 360. *(The automatic Windows installer handles this for you.)*
+
 ---
 
 ## Easiest Way to Install (Automatic Installer)
