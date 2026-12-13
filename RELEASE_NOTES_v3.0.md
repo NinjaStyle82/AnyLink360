@@ -1,38 +1,88 @@
 # AnyLink 360 v3.0
 
-Use almost any controller and headphones on your Xbox 360 — wired or Bluetooth.
+**One download for almost any controller, headset, or keyboard & mouse on your Xbox 360 — wired or wireless.**
 
-## What you need
+Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 
-- A **modded Xbox 360** (RGH / JTAG, or ABadAvatar + XeUnshackle).
-- The **internal hard drive** (`Hdd1:`) of the console — the plugin and the Manager must go there, never on a USB drive.
-- A **USB Bluetooth adapter (dongle)** if you want to use Bluetooth controllers or Bluetooth headphones. The Xbox 360 has no built-in Bluetooth. Wired (USB) controllers and USB audio work without an adapter.
+> **Bluetooth is OPTIONAL.** You do **NOT** need a Bluetooth adapter if you don't plan to use Bluetooth. Wired USB controllers, 2.4 GHz USB controller dongles, Xbox controller 3.5 mm headsets, USB audio headsets/DACs, and USB keyboards & mice all work with **no Bluetooth adapter**.
 
-## What's new in v3.0
+---
 
-- **More Bluetooth adapters work (BT 4.0 to 5.x).** The installer now includes the firmware for many adapters (Realtek and Broadcom), so adapters like the TP-Link UB500 / UB600 work out of the box.
-- **2.4 GHz wireless dongles** (GameSir, 8BitDo, iPega/shanwan) are detected again.
-- **GuliKit Hyperlink 2** controller supported.
-- **Audio through the controller's headphone jack (experimental)** on DualShock 4 (PS4) and DualSense (PS5).
-- **7 languages**: English, Spanish, Portuguese, French, Russian, Polish and German.
-- **Vibration fixed** on DualShock 4.
-- **Aurora cover art fixed.**
-- **A Windows installer** that does everything for you (plugin, Manager, cover art, Bluetooth firmware) and detects your console type.
+## Easiest Way to Install (Automatic Installer)
 
-## How to install (the easy way)
+1. Download **`AnyLink360_Installer.exe`** below.
+2. Connect your Xbox 360 internal hard drive (`Hdd1:`) to your PC, or connect over **FTP**.
+3. Pick your console type (**RGH / JTAG** or **ABadAvatar + XeUnshackle**) and click through the wizard.
+4. The installer automatically **deletes old AnyLink / BT360 files and settings**, removes conflicting plugins, installs everything to `Hdd1:`, and updates `launch.ini`.
+5. **Reboot your console** and open **AnyLink 360 Manager**.
 
-1. Download `AnyLink360_Installer.exe` (and keep the plugin files, `Apps` and `Aurora` folders next to it).
-2. Connect your Xbox 360 internal hard drive to a PC (USB/SATA adapter) or use FTP.
-3. Run the installer. Choose your console type (RGH or ABadAvatar) and follow the steps.
-4. Reboot the console and open the Manager from Aurora.
+*(Prefer manual install? First delete all old AnyLink/BT360 files, rename `AnyLink360_RGH.xex` or `AnyLink360_XeUnshackle.xex` to `AnyLink360.xex` on `Hdd1:`, extract `AnyLink360_Manager_v3.0.zip` to `Hdd1:`, add `AnyLink360.xex` in DashLaunch, and reboot.)*
 
-Or install manually: see the [README](https://github.com/Tupapa2712/AnyLink360) for the step-by-step guide.
+> **Important Storage Warning:** Install and test everything on the **internal hard drive (`Hdd1:`)**. Running the plugin from a USB flash drive or external drive is **at your own risk** and may cause console crashes.
+
+---
+
+## Compatibility Summary
+
+| Category | Supported Devices |
+|---|---|
+| **Consoles** | Xbox 360 **RGH / JTAG** & **ABadAvatar + XeUnshackle** (incl. **4GB `IntMu:`** consoles) |
+| **Controllers (Wired & 2.4 GHz)** | PS3, PS4 (incl. `054C:05C5`), PS5 DualSense / Edge, Xbox One / Series X\|S, Original Xbox, Xbox Wireless Adapter (`02FE`/`02E6`), GameSir (Cyclone 1/2, Super Nova Pro, Nova Lite, G4 Pro), 8BitDo (2.4G / Ultimate / Pro), Flydigi, GuliKit Hyperlink 2, iPega PG-9218 / ShanWan, Hitbox / Fightsticks (GP2040-CE, Brook, ZeroPlus), PS3 Guitar Hero / Rock Band, generic XInput / DInput pads, Switch Pro *(experimental)* |
+| **Controllers (Bluetooth)** | PS3 DualShock 3, PS4 DualShock 4, PS5 DualSense, Xbox One/Series (BLE), GameSir, 8BitDo, Flydigi, iPega, generic HID pads |
+| **Bluetooth Adapters (Optional)** | Realtek RTL8761B/BUV (**TP-Link UB500, UB600, ASUS USB-BT500**), Broadcom, and CSR (BT 4.0 to 5.x, 36 firmwares bundled) |
+| **Audio** | Xbox controller 3.5 mm headset & mic + MixAmp HUD (`Share` + D-Pad/bumpers), Bluetooth A2DP headphones/speakers, USB audio headsets/DACs (**incl. Apple USB-C to 3.5 mm**), PS4/PS5 jack audio *(experimental)* |
+| **Keyboard & Mouse** | Wired & wireless USB keyboards and mice in **Aurora, Xbox Guide, DashLaunch, and all games** |
+
+---
+
+## What's New & Fixed in v3.0
+
+Every bug reported on **Reddit** and **GitHub** for earlier versions was reviewed and addressed in this release:
+
+### New Features
+- **Standalone Automatic Windows Installer (`AnyLink360_Installer.exe`)** with everything packed inside.
+- **Xbox One / Series Headset Audio & MixAmp HUD (AmpJack):** Full 3.5 mm headset + mic support with Game/Chat balance, 5-band EQ, 5.1 virtual surround, sidetone, noise gate, mic test, LAN Team Voice, and **Xbox Wireless Adapter for Windows** support.
+- **36 Bluetooth adapter firmwares built in:** Plug-and-play support for **TP-Link UB500**, **TP-Link UB600**, **ASUS USB-BT500**, and other Realtek/Broadcom dongles that previously failed to scan.
+- **2.4 GHz dongles & new controllers:** GameSir Cyclone 1/2, Super Nova Pro, GuliKit Hyperlink 2, iPega PG-9218, Flydigi, Hitbox/GP2040-CE, PS3 Guitar Hero/Rock Band, and Original Xbox pads.
+- **USB Keyboard & Mouse everywhere:** Works in **Aurora and all games**, not just the Xbox Guide and DashLaunch.
+- **7 languages (defaults to English):** English, Spanish, Portuguese, French, Russian, Polish, and German.
+- **Universal crisp cover art:** Stored right inside the Manager folder (`nxeart` + fixed Aurora assets) so covers work in Aurora, FSD3, NXE, Series360, and XeXMenu.
+
+### Bugs Fixed
+- **Fixed PS4 & PS5 wired vibration (rumble)** — works reliably over USB and Bluetooth (including PS4 `0x054C:0x05C5` and latest DualSense firmware).
+- **Fixed all stability issues reported on v1.x / v2.0:** E71 errors, red lights, Wi-Fi lockouts, USB storage lockouts, plug-in freezes, Hitbox reboots, ABadAvatar + XeUnshackle 1–2 minute freezes, Xbox Series USB-C Guide button drops, 4GB `IntMu:` saves, and Manager "plugin not detected" save errors.
+
+---
+
+## Feedback & Troubleshooting Logs
+
+- **Want a new feature or controller supported?** Open a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues) and let us know!
+- **Still having a problem after a clean install?** Please grab your log file from your console at **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (over FTP or PC HDD adapter) and attach it to a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new) so we can fix it fast.
+
+---
 
 ## Credits
 
-- [UsbdSecPatch](https://github.com/InvoxiPlayGames/UsbdSecPatch)
-- [XInputCapsPatch](https://github.com/dispew/XInputCapsPatch)
-- [hiddriver360](https://github.com/EinTim23/hiddriver360)
-- [AmpJack](https://github.com/Roasted-Codes/AmpJack) — collaborator and contributor (controller headset-audio research).
+*(Code and firmware directly used in AnyLink 360)*
+- **[AmpJack](https://github.com/Roasted-Codes/AmpJack) (`Roasted-Codes`)** — Wired Xbox GIP & MT76 wireless adapter driver, 3.5 mm headset/mic audio, MixAmp DSP, EQ, 5.1 surround, HUD & Team Voice (`AMPJACK_NOTICE.txt`).
+- **[UsbdSecPatch](https://github.com/InvoxiPlayGames/UsbdSecPatch) (`InvoxiPlayGames`)**
+- **[XInputCapsPatch](https://github.com/dispew/XInputCapsPatch) (`dispew`)**
+- **[hiddriver360](https://github.com/EinTim23/hiddriver360) (`EinTim23`)**
+- **[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)** (Realtek & Broadcom BT firmware)
 
-Special thanks to sebastian09781 (Blue360), TommyNps (bt360-main_clone_fix) and the Xbox 360 homebrew community.
+## Thanks
+
+*(Community research & references — no fork code used)*
+- **[sebastian09781 — Blue360](https://github.com/sebastian09781/Blue360)**
+- **[TommyNps — bt360-main_clone_fix](https://github.com/TommyNps/bt360-main_clone_fix-1.0)**
+- Everyone on **GitHub** and **Reddit** who shared logs and tested builds.
+
+---
+
+## Support & Disclaimer
+
+If you enjoy AnyLink 360 and want to support bringing tools like this to **PS3, Wii U, and Original Xbox**: ☕ **https://ko-fi.com/tupapa2712**
+
+Tested on real Xbox 360 hardware, **use at your own risk** — the developer is not responsible for bricked or damaged consoles.
+
+*Sorry for all the recent updates — making sure AnyLink 360 works cleanly across as many Xbox 360 models, controllers, and adapters as possible takes a lot of work. Thanks for sticking with us!*

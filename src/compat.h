@@ -16,5 +16,6 @@ bool Compat_Scan();                 // PASSIVE_LEVEL, una vez tras arrancar
 bool Compat_HasConflict();          // solo drivers HID ajenos reales
 bool Compat_HasForeignHidDriver();  // hiddriver360 / equivalente cargado
 bool Compat_IsUsbdSecPatchActive(); // DPC-safe (cacheado en Compat_Scan)
+void Compat_SetUsbdSecPatchActive(bool active);
 const char* Compat_GetText();       // estado/conflicto detectado
 void Compat_NotifyOnce();

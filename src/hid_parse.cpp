@@ -156,6 +156,7 @@ static const HidProfileEntry kHidProfiles[] = {
     // Sony
     { 0x054Cu, 0x0268u, HID_BRAND_SONY, HID_MODEL_PS3_DS3,       HID_PROTO_PS3,         HID_FAMILY_PS3 },
     { 0x054Cu, 0x05C4u, HID_BRAND_SONY, HID_MODEL_PS4_DS4,       HID_PROTO_PS4,         HID_FAMILY_PS4 },
+    { 0x054Cu, 0x05C5u, HID_BRAND_SONY, HID_MODEL_PS4_DS4,       HID_PROTO_PS4,         HID_FAMILY_PS4 },
     { 0x054Cu, 0x09CCu, HID_BRAND_SONY, HID_MODEL_PS4_DS4,       HID_PROTO_PS4,         HID_FAMILY_PS4 },
     { 0x054Cu, 0x0BA0u, HID_BRAND_SONY, HID_MODEL_PS4_DS4,       HID_PROTO_PS4,         HID_FAMILY_PS4 },
     { 0x054Cu, 0x0CE6u, HID_BRAND_SONY, HID_MODEL_PS5_DUALSENSE, HID_PROTO_PS5,         HID_FAMILY_PS5 },
@@ -210,7 +211,12 @@ static const HidProfileEntry kHidProfiles[] = {
     { 0x0E6Fu, 0x0000u, HID_BRAND_PDP,     HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC },
     { 0x0738u, 0x0000u, HID_BRAND_MADCATZ, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC },
     { 0x2563u, 0x0000u, HID_BRAND_BROOK,   HID_MODEL_ANDROID, HID_PROTO_ANDROID, HID_FAMILY_GENERIC },
-    { 0x046Du, 0x0000u, HID_BRAND_LOGITECH, HID_MODEL_DIRECTINPUT, HID_PROTO_DIRECTINPUT, HID_FAMILY_GENERIC }
+    { 0x046Du, 0x0000u, HID_BRAND_LOGITECH, HID_MODEL_DIRECTINPUT, HID_PROTO_DIRECTINPUT, HID_FAMILY_GENERIC },
+    { 0x12BAu, 0x0000u, HID_BRAND_SONY,    HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // RedOctane / Guitar Hero PS3
+    { 0x2E8Au, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // RP2040 / GP2040-CE Hitbox
+    { 0x0C12u, 0x0000u, HID_BRAND_BROOK,   HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // ZeroPlus / Brook
+    { 0x04B4u, 0x2412u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // Flydigi Vader / Apex 2.4G
+    { 0x2F24u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }  // Flydigi
 };
 
 bool Hid_IsKnownGipController(u16 vid, u16 pid) {
@@ -605,10 +611,11 @@ struct AxisCollect {
     int battMin, battMax;
 };
 
-void CollectFields(const HidDeviceInfo& info, const u8* data, u8 reportId, AxisCollect& a) {
+void CollectFields(const HidDeviceInfo& info, const u8* data, u16 dataLen, u8 reportId, AxisCollect& a) {
     memset(&a, 0, sizeof(a));
     a.hatRaw = -1;
     a.battRaw = -1;
+    const int maxBytes = (dataLen < HID_MAX_REPORT_BYTES) ? static_cast<int>(dataLen) : HID_MAX_REPORT_BYTES;
 
     for (int i = 0; i < info.fieldCount; ++i) {
         const HidField& f = info.fields[i];
@@ -617,14 +624,14 @@ void CollectFields(const HidDeviceInfo& info, const u8* data, u8 reportId, AxisC
         if (f.flags & HID_FIELD_CONSTANT) continue;
         if (f.bitSize == 0 || f.bitSize > 32) continue;
         const int byteNeeded = (f.bitOffset + f.bitSize + 7) / 8;
-        if (byteNeeded > HID_MAX_REPORT_BYTES) continue;
+        if (byteNeeded > maxBytes) continue;
 
         if (f.flags & HID_FIELD_ARRAY) {
             // Arrays de usages (botones HID, teclas): cada slot lleva un usage.
             const u8 count = (f.count == 0) ? 1u : f.count;
             for (u8 s = 0; s < count; ++s) {
                 const u16 off = static_cast<u16>(f.bitOffset + s * f.bitSize);
-                if ((off + f.bitSize + 7) / 8 > HID_MAX_REPORT_BYTES) break;
+                if ((off + f.bitSize + 7) / 8 > maxBytes) break;
                 const u32 v = GetBits(data, off, f.bitSize);
                 if (f.usagePage == 0x09u && v >= f.usageMin && v <= f.usageMax && v >= 1u && v <= 32u) {
                     a.buttons |= (1u << (v - 1u));
@@ -1626,7 +1633,7 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
     if (rid == 0xFF || !data || dataLen == 0) return false;
 
     AxisCollect a;
-    CollectFields(info, data, rid, a);
+    CollectFields(info, data, dataLen, rid, a);
 
     const int layout = DetectLayout(info);
     const u16 mapped = MapButtons(a.buttons, layout);
@@ -1707,6 +1714,7 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
 
 bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
                         HidKeyboardState& kb) {
+    if (info.fieldCount == 0) return false;
     const u8* data = NULL;
     u16 dataLen = 0;
     const u8 rid = ReportIdOf(info, report, len, data, dataLen);
@@ -1715,18 +1723,20 @@ bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
     memset(&kb, 0, sizeof(kb));
     u8 keys[6];
     int keyCount = 0;
+    const int maxBytes = (dataLen < HID_MAX_REPORT_BYTES) ? static_cast<int>(dataLen) : HID_MAX_REPORT_BYTES;
 
     for (int i = 0; i < info.fieldCount; ++i) {
         const HidField& f = info.fields[i];
         if (f.reportType != 0 || f.reportId != rid) continue;
         if (f.flags & HID_FIELD_CONSTANT) continue;
+        if (f.bitSize == 0 || f.bitSize > 32) continue;
         const int byteNeeded = (f.bitOffset + f.bitSize + 7) / 8;
-        if (byteNeeded > HID_MAX_REPORT_BYTES) continue;
+        if (byteNeeded > maxBytes) continue;
 
         if (f.flags & HID_FIELD_ARRAY) {
             for (u32 s = 0; s < 6u; ++s) {
                 const u16 off = static_cast<u16>(f.bitOffset + s * f.bitSize);
-                if ((off + f.bitSize + 7) / 8 > HID_MAX_REPORT_BYTES) break;
+                if ((off + f.bitSize + 7) / 8 > maxBytes) break;
                 const u32 key = GetBits(data, off, f.bitSize);
                 if (key >= (u32)f.usageMin && key <= (u32)f.usageMax && key != 0u) {
                     if (keyCount < 6) keys[keyCount++] = static_cast<u8>(key);
@@ -1753,18 +1763,21 @@ bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
 
 bool Hid_DecodeMouse(const HidDeviceInfo& info, const u8* report, u16 len,
                      HidMouseState& ms) {
+    if (info.fieldCount == 0) return false;
     const u8* data = NULL;
     u16 dataLen = 0;
     const u8 rid = ReportIdOf(info, report, len, data, dataLen);
     if (rid == 0xFF || !data || dataLen == 0) return false;
 
     memset(&ms, 0, sizeof(ms));
+    const int maxBytes = (dataLen < HID_MAX_REPORT_BYTES) ? static_cast<int>(dataLen) : HID_MAX_REPORT_BYTES;
     for (int i = 0; i < info.fieldCount; ++i) {
         const HidField& f = info.fields[i];
         if (f.reportType != 0 || f.reportId != rid) continue;
         if (f.flags & HID_FIELD_CONSTANT) continue;
+        if (f.bitSize == 0 || f.bitSize > 32) continue;
         const int byteNeeded = (f.bitOffset + f.bitSize + 7) / 8;
-        if (byteNeeded > HID_MAX_REPORT_BYTES) continue;
+        if (byteNeeded > maxBytes) continue;
         const u32 raw = GetBits(data, f.bitOffset, f.bitSize);
         const int val = SignExtend(raw, f.bitSize);
         if (f.usagePage == 0x01u) {
@@ -1807,7 +1820,7 @@ u8 Hid_ExtractKnownBattery(u16 vid, u16 pid, const HidDeviceInfo& info,
     // DualShock 4 y genericos en modo PS4: byte 30 del reporte completo USB (0x01) / 32 en BT (0x11).
     // d[] ya excluye el ID, por eso se resta 1.
     if (info.family == HID_FAMILY_PS4 ||
-        (vid == 0x054Cu && (pid == 0x05C4u || pid == 0x09CCu || pid == 0x0BA0u))) {
+        (vid == 0x054Cu && (pid == 0x05C4u || pid == 0x05C5u || pid == 0x09CCu || pid == 0x0BA0u))) {
         if (rid == 0x01u && dl >= 30u) {
             const u8 b = d[29];
             const u8 lvl = b & 0x0Fu;

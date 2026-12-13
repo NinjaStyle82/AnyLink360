@@ -5,6 +5,7 @@
 #include "kbm_map.h"
 #include "logger.h"
 #include "xbox_hooks.h"
+#include "ampjack_bridge.h"
 
 #include <string.h>
 
@@ -226,7 +227,8 @@ static bool GetSourcePadState(int v, HidPadState& out) {
     if (st == static_cast<LONG>(XV_SRC_USB)) return HidUsb_GetGamepadStateSlot(sl, out);
     if (st == static_cast<LONG>(XV_SRC_BT))  return BtHid_GetSlotGamepadState(sl, out);
     if (st == static_cast<LONG>(XV_SRC_BLE)) return BleHogp_GetPadState(out);
-    if (st == static_cast<LONG>(XV_SRC_KBM)) return Kbm_GetPadState(out);
+    if (st == static_cast<LONG>(XV_SRC_KBM))     return Kbm_GetPadState(out);
+    if (st == static_cast<LONG>(XV_SRC_AMPJACK)) return AmpJack_GetSlotPadState(static_cast<int>(sl), out);
     memset(&out, 0, sizeof(out));
     return false;
 }
@@ -667,6 +669,14 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
                             result = ERROR_SUCCESS;
                         }
                     }
+                } else if ((user & 3u) == 0u && result != ERROR_SUCCESS) {
+                    const int fallbackV = FindSlotByUser(0xFFu);
+                    HidPadState st;
+                    if (fallbackV >= 0 && GetSourcePadState(fallbackV, st)) {
+                        state->dwPacketNumber = static_cast<DWORD>(InterlockedIncrement(&g_vslots[fallbackV].packet));
+                        FillGamepadFromPad(state->Gamepad, st, fallbackV);
+                        result = ERROR_SUCCESS;
+                    }
                 }
             }
         }
@@ -770,18 +780,9 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
         const DWORD st = g_bind(vs.uid, vs.ctx, 0, FALSE, &assigned);
         if (st == 0 && assigned < 4u &&
             !physOccupied[assigned] && FindSlotByUser(assigned, v) < 0) {
-            if (user == 0u && assigned != 0u && g_origGetState != NULL) {
-                // XAM shifted the device to P2+ even though P1 is free; unbind
-                // safely with a valid output pointer and serve P1 via XAM hook.
-                BYTE dummy = 0xFF;
-                g_bind(vs.uid, vs.ctx, 0, TRUE, &dummy);
-                LogInfo("[XV] Slot %d: XAM assigned P%u while P1 free; serving P1 via XAM hook.",
-                        v, static_cast<unsigned>(assigned) + 1u);
-            } else {
-                finalUser = static_cast<LONG>(assigned);
-                InterlockedExchange(&vs.bound, 1);
-                bindAccepted = true;
-            }
+            finalUser = static_cast<LONG>(assigned);
+            InterlockedExchange(&vs.bound, 1);
+            bindAccepted = true;
         } else {
             LogInfo("[XV] slot %d bind unusable (st=0x%08X assigned=0x%02X); using XAM hook on P%u.",
                     v, static_cast<unsigned>(st), static_cast<unsigned>(assigned),
@@ -805,9 +806,10 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
 
     InterlockedExchange(&vs.user, finalUser);
     InterlockedExchange(&g_bindFailLogged, 0);
-    const char* srcName = (srcType == XV_SRC_BT) ? "BT"
-                        : (srcType == XV_SRC_BLE) ? "BLE"
-                        : (srcType == XV_SRC_KBM) ? "KBM" : "USB";
+    const char* srcName = (srcType == XV_SRC_BT)      ? "BT"
+                        : (srcType == XV_SRC_BLE)     ? "BLE"
+                        : (srcType == XV_SRC_KBM)     ? "KBM"
+                        : (srcType == XV_SRC_AMPJACK) ? "AJ" : "USB";
     LogInfo("[XV] Slot %d (%s #%u) active as P%d (mode %s).",
             v,
             srcName,
@@ -838,7 +840,8 @@ static void UnbindSlot(int v) {
     const u32 srcSlot = static_cast<u32>(InterlockedCompareExchange(&vs.srcSlot, 0, 0));
     if (srcType == XV_SRC_USB)     HidUsb_SetSlotRumble(srcSlot, 0u, 0u, 0u);
     else if (srcType == XV_SRC_BT) BtHid_SetSlotRumble(srcSlot, 0u, 0u, 0u);
-    else if (srcType == XV_SRC_BLE) BleHogp_SetRumble(0u, 0u);
+    else if (srcType == XV_SRC_BLE)     BleHogp_SetRumble(0u, 0u);
+    else if (srcType == XV_SRC_AMPJACK) AmpJack_OnPadUnbinding(static_cast<int>(srcSlot));
 
     InterlockedExchange(&vs.active, 0);
     const LONG u = InterlockedExchange(&vs.user, -1);
@@ -1060,9 +1063,22 @@ void Xv_Tick() {
         if (st == static_cast<LONG>(XV_SRC_USB))     alive = HidUsb_IsSlotGamepadReady(sl);
         else if (st == static_cast<LONG>(XV_SRC_BT)) alive = BtHid_IsSlotReadyWithData(sl);
         else if (st == static_cast<LONG>(XV_SRC_BLE)) alive = BleHogp_IsPadReady();
-        else if (st == static_cast<LONG>(XV_SRC_KBM)) alive = Kbm_IsReady();
+        else if (st == static_cast<LONG>(XV_SRC_KBM))     alive = Kbm_IsReady();
+        else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) alive = AmpJack_IsSlotReady(static_cast<int>(sl));
         if (!alive) {
             UnbindSlot(v);
+        }
+    }
+
+    // 2a) Vincular nuevos mandos AmpJack (GIP cable + adaptador MT76) en slots libres.
+    for (int ai = 0; ai < 4; ++ai) {
+        if (!AmpJack_IsSlotReady(ai)) continue;
+        if (FindSlotBySource(XV_SRC_AMPJACK, static_cast<u8>(ai)) >= 0) continue;
+        for (int v = 0; v < kMaxXvSlots; ++v) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+                BindSlot(v, XV_SRC_AMPJACK, static_cast<u8>(ai));
+                break;
+            }
         }
     }
 
@@ -1127,13 +1143,15 @@ void Xv_Tick() {
             const u16 right = static_cast<u16>(InterlockedCompareExchange(&vs.rightMotor, 0, 0) & 0xFFFF);
             if (st == static_cast<LONG>(XV_SRC_USB))     HidUsb_SetSlotRumble(sl, left, right, playerIdx);
             else if (st == static_cast<LONG>(XV_SRC_BT)) BtHid_SetSlotRumble(sl, left, right, playerIdx);
-            else if (st == static_cast<LONG>(XV_SRC_BLE)) BleHogp_SetRumble(left, right);
+            else if (st == static_cast<LONG>(XV_SRC_BLE))     BleHogp_SetRumble(left, right);
+            else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) AmpJack_SetSlotRumble(static_cast<int>(sl), static_cast<u8>(left >> 8), static_cast<u8>(right >> 8));
         }
 
         bool srcGuide = false;
         if (st == static_cast<LONG>(XV_SRC_USB))     srcGuide = HidUsb_ConsumeSlotGuidePressed(sl);
         else if (st == static_cast<LONG>(XV_SRC_BT)) srcGuide = BtHid_ConsumeSlotGuidePressed(sl);
         else if (st == static_cast<LONG>(XV_SRC_BLE)) srcGuide = BleHogp_ConsumeGuidePressed();
+        else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) srcGuide = AmpJack_ConsumeSlotGuide(static_cast<int>(sl));
         const bool hookGuide = (InterlockedExchange(&vs.guidePending, 0) != 0);
         if ((srcGuide || hookGuide) && g_pfnSendXenon != NULL &&
             InterlockedCompareExchange(&g_suppressGuide, 0, 0) == 0) {
@@ -1214,6 +1232,16 @@ u8 Xv_GetPlayerForSource(u8 sourceType, u8 sourceSlot) {
     return (u >= 0 && u < 4) ? static_cast<u8>(u) : 0xFF;
 }
 
+bool Xv_GetSlotUidAndCtx(u8 sourceType, u8 sourceSlot, u32* outUid, u32* outCtx) {
+    const int v = FindSlotBySource(sourceType, sourceSlot);
+    if (v < 0) return false;
+    if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) return false;
+    if (InterlockedCompareExchange(&g_vslots[v].bound, 0, 0) == 0) return false;
+    if (outUid) *outUid = static_cast<u32>(g_vslots[v].uid);
+    if (outCtx) *outCtx = static_cast<u32>(g_vslots[v].ctx);
+    return true;
+}
+
 u8 Xv_GetActiveMask() {
     u8 mask = 0u;
     for (int i = 0; i < kMaxXvSlots; ++i) {
@@ -1271,6 +1299,7 @@ bool Xv_IsEnabled() { return false; }
 void Xv_SetEnabled(bool) {}
 u8 Xv_GetUserIndex() { return 0xFF; }
 u8 Xv_GetPlayerForSource(u8, u8) { return 0xFF; }
+bool Xv_GetSlotUidAndCtx(u8, u8, u32*, u32*) { return false; }
 u8 Xv_GetActiveMask() { return 0; }
 u32 Xv_GetActiveCount() { return 0; }
 u16 Xv_GetLeftMotor() { return 0; }

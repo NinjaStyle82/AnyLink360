@@ -9,10 +9,13 @@
     <RootNamespace>AnyLink360Installer</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <AssemblyVersion>3.0.0.0</AssemblyVersion>
     <FileVersion>3.0.0.0</FileVersion>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src\AnyLink360Installer.cs" />
+    <EmbeddedResource Include="payload.zip" LogicalName="AnyLink360.payload.zip" />
   </ItemGroup>
 </Project>

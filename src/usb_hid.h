@@ -52,6 +52,8 @@ void HidUsb_TickPassive();
 // Integracion en el driver USBD existente.
 bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc);
 bool HidUsb_HasPendingMatch(u16 vid, u16 pid);
+bool HidUsb_HasPendingMatchEx(u16 vid, u16 pid, bool* outAllowComposite, bool* outIsHidOrXid);
+void HidUsb_DiscardPendingMatch(u16 vid, u16 pid);
 void HidUsb_NoteAudioDevice(u16 vid, u16 pid);
 void HidUsb_AddDevice(void* device);
 void HidUsb_RemoveDevice(void* device);

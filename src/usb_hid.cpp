@@ -133,6 +133,7 @@ struct HidUsbSlot {
     volatile LONG ready;
     volatile LONG needInit;
     volatile LONG removing;
+    volatile LONG removeRequestedByUsbd;
     volatile LONG removeCompleted;
     volatile LONG armed;
     volatile LONG inFlight;
@@ -184,6 +185,10 @@ struct HidUsbSlot {
     u8    rumblePkt;
     u8    rumbleDisabled;
     u8    rumbleFailCount;
+    u8    ps5UseVibV2;
+    u8    rumbleLogged;
+    u8    kbmLogged;
+    u16   ps5FwVersion;
     u16   lastLeftMotor;
     u16   lastRightMotor;
     DWORD lastRumbleMs;
@@ -244,6 +249,50 @@ struct HidMatchEntry {
 static HidUsbSlot g_slots[HID_USB_MAX_SLOTS];
 static HidMatchEntry g_matches[kMatchSlots];
 
+// Dispositivos cuya init fallo o cuya interfaz vendor fue ignorada: sus
+// endpoints estan cerrados y esperan a que USBD llame a RemoveDevice sin
+// enviar UsbdRemoveDeviceComplete antes de tiempo (evita double-complete).
+static const int kMaxParkedDevices = 16;
+static volatile LONG g_parkedDevices[kMaxParkedDevices];
+
+static bool ParkDevice(void* dev) {
+    if (!dev) return false;
+    const LONG key = reinterpret_cast<LONG>(dev);
+    for (int i = 0; i < kMaxParkedDevices; ++i) {
+        if (InterlockedCompareExchange(&g_parkedDevices[i], 0, 0) == key) {
+            return true;
+        }
+    }
+    for (int i = 0; i < kMaxParkedDevices; ++i) {
+        if (InterlockedCompareExchange(&g_parkedDevices[i], key, 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool HasParkedDevice(void* dev) {
+    if (!dev) return false;
+    const LONG key = reinterpret_cast<LONG>(dev);
+    for (int i = 0; i < kMaxParkedDevices; ++i) {
+        if (InterlockedCompareExchange(&g_parkedDevices[i], 0, 0) == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool TakeParkedDevice(void* dev) {
+    if (!dev) return false;
+    const LONG key = reinterpret_cast<LONG>(dev);
+    for (int i = 0; i < kMaxParkedDevices; ++i) {
+        if (InterlockedCompareExchange(&g_parkedDevices[i], 0, key) == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Registro DPC-safe de VID/PID con interfaz de Audio USB (0x01) para no
 // reclamar botones de volumen/mute de cascos o DACs USB compuestos.
 struct HidAudioNote {
@@ -256,7 +305,7 @@ static volatile LONG g_audioNoteIdx = 0;
 
 static bool IsDualShockAudioAllowed(u16 vid, u16 pid) {
     return (vid == 0x054Cu &&
-            (pid == 0x05C4u || pid == 0x09CCu || pid == 0x0BA0u ||
+            (pid == 0x05C4u || pid == 0x05C5u || pid == 0x09CCu || pid == 0x0BA0u ||
              pid == 0x0CE6u || pid == 0x0DF2u));
 }
 
@@ -358,10 +407,11 @@ static LONG OnHidOutComplete(void* trb, LONG status) {
     return 0;
 }
 
-static void OnHidCloseComplete(void* trb, LONG /*status*/) {
+static LONG OnHidCloseComplete(void* trb, LONG /*status*/) {
     HidUsbSlot* s = SlotFromTrb(trb);
-    if (!s) return;
+    if (!s) return 0;
     InterlockedExchange(&s->closeDone, 1);
+    return 0;
 }
 
 static bool CtrlTransfer(HidUsbSlot& s, u8 bmReq, u8 req, u16 wValue, u16 wIndex,
@@ -453,7 +503,12 @@ static bool SendInterruptOut(HidUsbSlot& s, const u8* payload, u16 len, DWORD ti
     while (InterlockedCompareExchange(&s.outPending, 0, 0) != 0 && elapsed < timeoutMs) {
         if (InterlockedCompareExchange(&s.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
-            if (g_api.pCancelAsync) g_api.pCancelAsync(&s.outTrb);
+            if (g_api.pCancelAsync) {
+                g_api.pCancelAsync(&s.outTrb);
+                for (int w = 0; w < 20 && InterlockedCompareExchange(&s.outPending, 0, 0) != 0; ++w) {
+                    Sleep(5);
+                }
+            }
             InterlockedExchange(&s.outPending, 0);
             return false;
         }
@@ -686,8 +741,13 @@ static bool RunInitSequence(HidUsbSlot& s) {
         return false;
     }
 
-    // 2) SET_CONFIGURATION(1) best effort.
-    CtrlTransfer(s, 0x00u, 0x09u, 0x0001u, 0u, 0u, NULL, 800);
+    // 2) SET_CONFIGURATION(1) solo si el dispositivo no esta configurado ya
+    // (evita resetear interfaces hermanas en dispositivos compuestos).
+    s.ctrlData[0] = 0u;
+    const bool gotCfg = CtrlTransfer(s, 0x80u, 0x08u, 0x0000u, 0u, 1u, s.ctrlData, 400);
+    if (!gotCfg || s.ctrlData[0] == 0u) {
+        CtrlTransfer(s, 0x00u, 0x09u, 0x0001u, 0u, 0u, NULL, 800);
+    }
 
     bool parsed = false;
     if (s.isXid != 0u) {
@@ -755,6 +815,20 @@ static bool RunInitSequence(HidUsbSlot& s) {
                 descLen = reqLen;
             }
             parsed = Hid_ParseReportDescriptor(s.repDesc, descLen, s.info);
+        }
+        if (s.subClass == 0x01u && (s.protocol == 0x01u || s.protocol == 0x02u) &&
+            (!parsed || s.reportDescLen > static_cast<u16>(sizeof(s.repDesc)) ||
+             (s.protocol == 0x01u && s.info.kind != HID_KIND_KEYBOARD && s.info.kind != HID_KIND_MULTI) ||
+             (s.protocol == 0x02u && s.info.kind != HID_KIND_MOUSE && s.info.kind != HID_KIND_MULTI))) {
+            // Usar Boot Protocol (0) para teclados/ratones boot sin descriptor usable.
+            CtrlTransfer(s, 0x21u, 0x0Bu, 0x0000u, s.ifNum, 0, NULL, 600);
+            memset(&s.info, 0, sizeof(s.info));
+            s.info.kind = (s.protocol == 0x01u) ? HID_KIND_KEYBOARD : HID_KIND_MOUSE;
+            s.info.vid  = s.vid;
+            s.info.pid  = s.pid;
+            parsed = true;
+            LogInfo("[HID-USB] slot %d: usando protocolo Boot HID (%s).",
+                    SlotIndex(&s), Hid_KindName(s.info.kind));
         }
         if (!parsed) {
             HidProfile prof;
@@ -835,6 +909,18 @@ static bool RunInitSequence(HidUsbSlot& s) {
         }
         LogInfo("[HID-USB] slot %d: handshake DS3 0xF4 %s.",
                 SlotIndex(&s), ok ? "OK" : "sin respuesta (se continua)");
+    } else if (s.info.family == HID_FAMILY_PS5) {
+        memset(s.ctrlData, 0, 64u);
+        s.ps5FwVersion = 0u;
+        s.ps5UseVibV2 = 1u;
+        if (CtrlTransfer(s, 0xA1u, 0x01u, 0x0320u, s.ifNum, 64u, s.ctrlData, 600) &&
+            s.ctrlData[0] == 0x20u) {
+            s.ps5FwVersion = ReadLe16(&s.ctrlData[44]);
+            s.ps5UseVibV2 = (s.pid == 0x0DF2u || s.ps5FwVersion >= 0x0224u) ? 1u : 0u;
+        }
+        LogInfo("[HID-USB] slot %d: DualSense USB fw=0x%04X vibV2=%u.",
+                SlotIndex(&s), static_cast<unsigned>(s.ps5FwVersion),
+                static_cast<unsigned>(s.ps5UseVibV2));
     } else if (s.info.family == HID_FAMILY_GAMECUBE) {
         static const u8 kGcInit[1] = { 0x13u };
         if (s.epOut != 0u) {
@@ -850,6 +936,10 @@ static bool RunInitSequence(HidUsbSlot& s) {
         s.pad.hat = 0xFF;
         s.pad.battery = 0xFF;
         s.pad.valid = 1;
+    }
+
+    if (s.info.kind == HID_KIND_KEYBOARD || s.info.kind == HID_KIND_MOUSE || s.info.kind == HID_KIND_MULTI) {
+        Kbm_NotifyDeviceAttached();
     }
 
     InterlockedExchange(&s.ringHead, 0);
@@ -937,22 +1027,54 @@ static void AdvanceClose(HidUsbSlot& s) {
     } else if (stage == 3) {
         if (InterlockedCompareExchange(&s.closeDone, 0, 0) == 0 && !timedOut) return;
         void* dev = s.device;
-        s.device = NULL;
         s.ep0 = 0;
         s.epIn = 0;
         s.epOut = 0;
-        if (dev && g_api.pRemoveComplete) {
-            g_api.pRemoveComplete(dev);
+        const bool usbdRemoved = (InterlockedCompareExchange(&s.removeRequestedByUsbd, 0, 0) != 0);
+        if (usbdRemoved) {
+            s.device = NULL;
+            if (dev && g_api.pRemoveComplete) {
+                g_api.pRemoveComplete(dev);
+            }
+            InterlockedExchange(&s.inFlight, 0);
+            InterlockedExchange(&s.cancelSent, 0);
+            InterlockedExchange(&s.removeCompleted, 1);
+            InterlockedExchange(&s.attached, 0);
+            InterlockedExchange(&s.ready, 0);
+            InterlockedExchange(&s.removing, 0);
+            InterlockedExchange(&s.closeStage, 0);
+            InterlockedExchange(&s.removeRequestedByUsbd, 0);
+            InterlockedExchange(&s.used, 0);
+            InterlockedIncrement(&g_generation);
+        } else {
+            const bool parked = (dev != NULL) && ParkDevice(dev);
+            if (parked) {
+                s.device = NULL;
+                if (InterlockedCompareExchange(&s.removeRequestedByUsbd, 0, 0) != 0) {
+                    if (TakeParkedDevice(dev) && g_api.pRemoveComplete) {
+                        g_api.pRemoveComplete(dev);
+                    }
+                }
+                InterlockedExchange(&s.inFlight, 0);
+                InterlockedExchange(&s.cancelSent, 0);
+                InterlockedExchange(&s.removeCompleted, 0);
+                InterlockedExchange(&s.attached, 0);
+                InterlockedExchange(&s.ready, 0);
+                InterlockedExchange(&s.removing, 0);
+                InterlockedExchange(&s.closeStage, 0);
+                InterlockedExchange(&s.removeRequestedByUsbd, 0);
+                InterlockedExchange(&s.used, 0);
+                InterlockedIncrement(&g_generation);
+            } else {
+                InterlockedExchange(&s.inFlight, 0);
+                InterlockedExchange(&s.cancelSent, 0);
+                InterlockedExchange(&s.removeCompleted, 0);
+                InterlockedExchange(&s.attached, 0);
+                InterlockedExchange(&s.ready, 0);
+                InterlockedExchange(&s.removing, 0);
+                InterlockedExchange(&s.closeStage, 0);
+            }
         }
-        InterlockedExchange(&s.inFlight, 0);
-        InterlockedExchange(&s.cancelSent, 0);
-        InterlockedExchange(&s.removeCompleted, 1);
-        InterlockedExchange(&s.attached, 0);
-        InterlockedExchange(&s.ready, 0);
-        InterlockedExchange(&s.removing, 0);
-        InterlockedExchange(&s.closeStage, 0);
-        InterlockedExchange(&s.used, 0);
-        InterlockedIncrement(&g_generation);
     }
 }
 
@@ -1033,6 +1155,13 @@ static void DecodePendingReports(HidUsbSlot& s) {
                 Hid_DecodeKeyboardBoot(data, len, kb)) {
                 memcpy(&s.keyboard, &kb, sizeof(kb));
                 Kbm_UpdateKeyboard(kb);
+                if (s.kbmLogged == 0u && (kb.keyCount > 0u || kb.modifiers != 0u)) {
+                    s.kbmLogged = 1u;
+                    LogInfo("[KBM] slot %d primer teclado: mod=0x%02X cnt=%u k0=0x%02X len=%u.",
+                            SlotIndex(&s), static_cast<unsigned>(kb.modifiers),
+                            static_cast<unsigned>(kb.keyCount),
+                            static_cast<unsigned>(kb.keys[0]), static_cast<unsigned>(len));
+                }
             }
         }
         if (s.info.kind == HID_KIND_MOUSE || s.info.kind == HID_KIND_MULTI) {
@@ -1042,6 +1171,13 @@ static void DecodePendingReports(HidUsbSlot& s) {
                 Hid_DecodeMouseBoot(data, len, ms)) {
                 memcpy(&s.mouse, &ms, sizeof(ms));
                 Kbm_UpdateMouse(ms);
+                if (s.kbmLogged == 0u && (ms.buttons != 0u || ms.deltaX != 0 || ms.deltaY != 0)) {
+                    s.kbmLogged = 1u;
+                    LogInfo("[KBM] slot %d primer raton: btn=0x%02X dx=%d dy=%d len=%u.",
+                            SlotIndex(&s), static_cast<unsigned>(ms.buttons),
+                            static_cast<int>(ms.deltaX), static_cast<int>(ms.deltaY),
+                            static_cast<unsigned>(len));
+                }
             }
         }
 
@@ -1102,12 +1238,14 @@ static void ServiceSlotNotifications(HidUsbSlot& s) {
         msg[159] = L'\0';
         ShowConsoleNotification(msg);
         LogInfo("[HID-USB] slot %d conectado: %s (VID=0x%04X PID=0x%04X if=%u sub=%u proto=%u "
-                "ep=0x%02X maxPkt=%u int=%u campos=%u reportIds=%u tipo=%s familia=%s protocolo=%s)",
+                "ep=0x%02X epOut=0x%02X(h=0x%08X) maxPkt=%u int=%u campos=%u reportIds=%u tipo=%s familia=%s protocolo=%s)",
                 idx, s.name,
                 static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid),
                 static_cast<unsigned>(s.ifNum), static_cast<unsigned>(s.subClass),
                 static_cast<unsigned>(s.protocol),
                 static_cast<unsigned>(s.epAddr),
+                static_cast<unsigned>(s.epOutAddr),
+                static_cast<unsigned>(s.epOut),
                 static_cast<unsigned>(s.maxPkt), static_cast<unsigned>(s.interval),
                 static_cast<unsigned>(s.info.fieldCount),
                 static_cast<unsigned>(s.info.hasReportIds),
@@ -1170,6 +1308,7 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
     const u8 right8 = static_cast<u8>((right >> 8) & 0xFFu);
     bool sent = false;
     bool attempted = false;
+    const char* viaStr = "none";
 
     if (s.info.family == HID_FAMILY_XINPUT) {
         if (s.epOut != 0u) {
@@ -1180,6 +1319,7 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
             }
             u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
             sent = SendInterruptOut(s, rumb, 8u, 150);
+            viaStr = "INT_OUT";
         }
     } else if (s.info.family == HID_FAMILY_PS3) {
         attempted = true;
@@ -1195,12 +1335,13 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
         memcpy(&s.ctrlData[20], kLedCfg, 5);
         memcpy(&s.ctrlData[25], kLedCfg, 5);
         sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0201u, s.ifNum, 48u, s.ctrlData, 250);
+        viaStr = "CTRL";
     } else if (s.info.family == HID_FAMILY_PS4) {
         attempted = true;
         u8 buf[32];
         memset(buf, 0, sizeof(buf));
         buf[0] = 0x05u;
-        buf[1] = 0xFFu;
+        buf[1] = 0x07u; // MOTOR (0x01) | LED (0x02) | LED_BLINK (0x04)
         buf[4] = right8;
         buf[5] = left8;
         if (pl == 0u)      { buf[6] = 0x00u; buf[7] = 0x00u; buf[8] = 0x40u; }
@@ -1209,24 +1350,38 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
         else               { buf[6] = 0x40u; buf[7] = 0x00u; buf[8] = 0x40u; }
         if (s.epOut != 0u) {
             sent = SendInterruptOut(s, buf, 32u, 150);
-        } else {
-            // DS4 por USB suele no exponer EP OUT: usar SET_REPORT(0x05).
+            viaStr = sent ? "INT_OUT" : "INT_OUT->CTRL";
+        }
+        if (!sent) {
+            // Si no hay EP OUT o falla Interrupt OUT, usar SET_REPORT(0x05).
             sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0205u, s.ifNum, 32u, buf, 250);
+            if (s.epOut == 0u) viaStr = "CTRL";
         }
     } else if (s.info.family == HID_FAMILY_PS5) {
         attempted = true;
         u8 buf[48];
         memset(buf, 0, sizeof(buf));
         buf[0] = 0x02u;
-        buf[1] = 0x03u;
-        buf[2] = 0x00u;
+        buf[1] = (s.ps5FwVersion != 0u && s.ps5UseVibV2 != 0u) ? 0x02u : 0x03u;
+        buf[2] = 0x14u; // lightbar color (0x04) | player LEDs (0x10)
         buf[3] = right8;
         buf[4] = left8;
+        buf[39] = static_cast<u8>(((s.ps5UseVibV2 != 0u || s.ps5FwVersion == 0u) ? 0x04u : 0x00u) | 0x02u);
+        buf[42] = 0x02u; // DS_OUTPUT_LIGHTBAR_SETUP_LIGHT_OUT
+        static const u8 kPs5PlayerLeds[4] = { 0x04u, 0x0Au, 0x15u, 0x1Bu };
+        buf[44] = kPs5PlayerLeds[pl & 3u];
+        if (pl == 0u)      { buf[45] = 0x00u; buf[46] = 0x00u; buf[47] = 0x40u; }
+        else if (pl == 1u) { buf[45] = 0x40u; buf[46] = 0x00u; buf[47] = 0x00u; }
+        else if (pl == 2u) { buf[45] = 0x00u; buf[46] = 0x40u; buf[47] = 0x00u; }
+        else               { buf[45] = 0x40u; buf[46] = 0x00u; buf[47] = 0x40u; }
         if (s.epOut != 0u) {
             sent = SendInterruptOut(s, buf, 48u, 150);
-        } else {
-            // DualSense por USB: Output Report 0x02 por SET_REPORT.
+            viaStr = sent ? "INT_OUT" : "INT_OUT->CTRL";
+        }
+        if (!sent) {
+            // Si no hay EP OUT o falla Interrupt OUT, usar SET_REPORT(0x02).
             sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0202u, s.ifNum, 48u, buf, 250);
+            if (s.epOut == 0u) viaStr = "CTRL";
         }
     } else if (s.info.family == HID_FAMILY_SWITCH_PRO) {
         if (s.epOut != 0u) {
@@ -1244,6 +1399,7 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
                 buf[6] = 0x28u; buf[7] = 0x88u; buf[8] = ampR; buf[9] = 0x60u;
             }
             sent = SendInterruptOut(s, buf, 10u, 150);
+            viaStr = "INT_OUT";
         }
     } else if (s.info.family == HID_FAMILY_XBOX_GIP) {
         if (s.epOut != 0u) {
@@ -1255,24 +1411,40 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
                 left100, right100, (left == 0u && right == 0u) ? 0x00u : 0xFFu, 0x00u, 0x01u
             };
             sent = SendInterruptOut(s, rumb, 13u, 150);
+            viaStr = "INT_OUT";
         }
     } else if (s.info.family == HID_FAMILY_XBOX_XID) {
         attempted = true;
         u8 rumb[6] = { 0x00u, 0x06u, 0x00u, left8, 0x00u, right8 };
         if (s.epOut != 0u) {
             sent = SendInterruptOut(s, rumb, 6u, 150);
+            viaStr = "INT_OUT";
         } else {
             sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0200u, s.ifNum, 6u, rumb, 250);
+            viaStr = "CTRL";
         }
     } else if (s.epOut != 0u) {
         // Generic / 8BitDo / DirectInput USB gamepad fallback when an Interrupt OUT
-        // endpoint is exposed. Automatically disabled after 3 failures if unsupported.
-        attempted = true;
-        u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
-        sent = SendInterruptOut(s, rumb, 8u, 120);
+        // endpoint is exposed. Guarded on nonzero target so initial bind never sends
+        // an unsolicited packet to DInput Hitbox PCBs; disabled after 3 failures.
+        if (left != 0u || right != 0u || s.lastLeftMotor != 0u || s.lastRightMotor != 0u) {
+            attempted = true;
+            u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
+            sent = SendInterruptOut(s, rumb, 8u, 120);
+            viaStr = "INT_OUT";
+        }
     }
 
     if (attempted) {
+        if ((s.info.family == HID_FAMILY_PS4 || s.info.family == HID_FAMILY_PS5) &&
+            (!sent || (s.rumbleLogged == 0u && (left > 0u || right > 0u)))) {
+            if (sent && (left > 0u || right > 0u)) s.rumbleLogged = 1u;
+            LogInfo("[HID-USB] slot %d rumble %s: via=%s ok=%d outSt=0x%08X ctrlSt=0x%08X L=%u R=%u",
+                    SlotIndex(&s), Hid_FamilyName(s.info.family), viaStr, sent ? 1 : 0,
+                    static_cast<unsigned>(InterlockedCompareExchange(&s.outStatus, 0, 0)),
+                    static_cast<unsigned>(InterlockedCompareExchange(&s.ctrlStatus, 0, 0)),
+                    static_cast<unsigned>(left8), static_cast<unsigned>(right8));
+        }
         if (sent) {
             s.rumbleFailCount = 0u;
             s.lastLeftMotor   = left;
@@ -1280,7 +1452,10 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
             s.lastPlayer      = pl;
             s.lastRumbleMs    = now;
         } else {
-            if (++s.rumbleFailCount >= 3u) {
+            const u8 maxFails = (s.info.family == HID_FAMILY_PS3 ||
+                                 s.info.family == HID_FAMILY_PS4 ||
+                                 s.info.family == HID_FAMILY_PS5) ? 10u : 3u;
+            if (++s.rumbleFailCount >= maxFails) {
                 s.rumbleDisabled = 1u;
                 LogInfo("[HID-USB] slot %d: vibracion deshabilitada tras fallos repetidos.", SlotIndex(&s));
             }
@@ -1590,6 +1765,7 @@ bool HidUsb_Initialize() {
     __try {
         memset(g_slots, 0, sizeof(g_slots));
         memset(g_matches, 0, sizeof(g_matches));
+        memset(const_cast<LONG*>(g_parkedDevices), 0, sizeof(g_parkedDevices));
         memset(g_audioNotes, 0, sizeof(g_audioNotes));
         memset(&g_api, 0, sizeof(g_api));
         g_audioNoteIdx = 0;
@@ -1668,10 +1844,16 @@ void HidUsb_Shutdown() {
                 AdvanceClose(s);
                 Sleep(10);
             }
-            if (s.device != NULL && g_api.pRemoveComplete) {
-                void* dev = s.device;
-                s.device = NULL;
-                g_api.pRemoveComplete(dev);
+            if (s.device != NULL) {
+                if (InterlockedCompareExchange(&s.removeRequestedByUsbd, 0, 0) != 0) {
+                    void* dev = s.device;
+                    s.device = NULL;
+                    if (g_api.pRemoveComplete) {
+                        g_api.pRemoveComplete(dev);
+                    }
+                } else if (ParkDevice(s.device)) {
+                    s.device = NULL;
+                }
             }
         }
         InterlockedExchange(&g_workerRunning, 0);
@@ -1720,9 +1902,7 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
         if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0) return false;
 
         const bool isXinput = (ifDesc[5] == 0xFFu && ifDesc[6] == 0x5Du && ifDesc[7] == 0x01u);
-        const bool isGip    = (ifDesc[5] == 0xFFu && ifDesc[6] == 0x47u && ifDesc[7] == 0xD0u &&
-                               ifDesc[2] == 0u &&
-                               (vid != 0x045Eu || Hid_IsKnownGipController(vid, pid)));
+        const bool isGip    = false; // Handled exclusively by AmpJack GIP driver
         const bool isXid    = (ifDesc[5] == 0x58u && ifDesc[6] == 0x42u);
 
         if (!UsbFilter_ShouldClaim(
@@ -1742,15 +1922,15 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
         const u8 sub = ifDesc[6];
         const u8 proto = ifDesc[7];
         if (!isXinput && !isGip && !isXid) {
-            const bool known = IsKnownGamepadVid(vid);
-            if (!known && InterlockedCompareExchange(&g_genericMode, 0, 0) == 0) return false;
-
-            if (sub == 0x01u && (proto == 0x01u || proto == 0x02u)) {
-                // Teclado/raton boot: solo si el usuario lo habilita, sea cual sea
-                // el VID (nunca se debe robar el teclado/raton nativo por error).
+            const bool isKbm = ((sub == 0x01u || sub == 0x00u) && (proto == 0x01u || proto == 0x02u));
+            if (isKbm) {
                 if (InterlockedCompareExchange(&g_keyboardMouse, 0, 0) == 0) return false;
-            } else if (sub != 0x00u && sub != 0x01u) {
-                if (InterlockedCompareExchange(&g_genericMode, 0, 0) == 0) return false;
+            } else {
+                const bool known = IsKnownGamepadVid(vid);
+                if (!known && InterlockedCompareExchange(&g_genericMode, 0, 0) == 0) return false;
+                if (sub != 0x00u && sub != 0x01u) {
+                    if (InterlockedCompareExchange(&g_genericMode, 0, 0) == 0) return false;
+                }
             }
         }
 
@@ -1799,16 +1979,38 @@ void HidUsb_NoteAudioDevice(u16 vid, u16 pid) {
 }
 
 bool HidUsb_HasPendingMatch(u16 vid, u16 pid) {
+    return HidUsb_HasPendingMatchEx(vid, pid, NULL, NULL);
+}
+
+bool HidUsb_HasPendingMatchEx(u16 vid, u16 pid, bool* outAllowComposite, bool* outIsHidOrXid) {
+    if (outAllowComposite) *outAllowComposite = false;
+    if (outIsHidOrXid) *outIsHidOrXid = false;
     const DWORD now = GetTickCount();
     for (int i = 0; i < kMatchSlots; ++i) {
         HidMatchEntry& m = g_matches[i];
         if (InterlockedCompareExchange(&m.state, 0, 0) != HID_MATCH_READY) continue;
         if ((now - m.ms) > 3000u) continue;
         if ((vid == 0u && pid == 0u) || (m.vid == vid && m.pid == pid)) {
+            if (outAllowComposite) {
+                *outAllowComposite = (m.isXinput != 0u || m.isGip != 0u || m.devClass == 0xEFu);
+            }
+            if (outIsHidOrXid) {
+                *outIsHidOrXid = (m.isXid != 0u || (m.isXinput == 0u && m.isGip == 0u));
+            }
             return true;
         }
     }
     return false;
+}
+
+void HidUsb_DiscardPendingMatch(u16 vid, u16 pid) {
+    for (int i = 0; i < kMatchSlots; ++i) {
+        HidMatchEntry& m = g_matches[i];
+        if (InterlockedCompareExchange(&m.state, 0, 0) != HID_MATCH_READY) continue;
+        if (m.vid == vid && m.pid == pid) {
+            InterlockedCompareExchange(&m.state, HID_MATCH_FREE, HID_MATCH_READY);
+        }
+    }
 }
 
 void HidUsb_AddDevice(void* device) {
@@ -1841,11 +2043,14 @@ void HidUsb_AddDevice(void* device) {
             vid = ReadLe16(reinterpret_cast<const u8*>(&dd->idVendor));
             pid = ReadLe16(reinterpret_cast<const u8*>(&dd->idProduct));
             const u8 cls = dd->bDeviceClass;
-            const bool hasMatch = HidUsb_HasPendingMatch(vid, pid);
-            if ((vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid) && !hasMatch) ||
+            bool allowComp = false;
+            bool isHidOrXid = false;
+            const bool hasMatch = HidUsb_HasPendingMatchEx(vid, pid, &allowComp, &isHidOrXid);
+            if ((vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid) && (!hasMatch || !isHidOrXid)) ||
                 cls == 0x08u || cls == 0x09u ||
-                cls == 0x01u || cls == 0xEFu || cls == 0xE0u) {
+                cls == 0x01u || (cls == 0xEFu && !allowComp) || cls == 0xE0u) {
                 InterlockedExchange(&slot->used, 0);
+                HidUsb_DiscardPendingMatch(vid, pid);
                 InterlockedExchange(&g_addFailVid, vid);
                 InterlockedExchange(&g_addFailPid, pid);
                 InterlockedExchange(&g_addFailReason, 4);
@@ -1870,6 +2075,7 @@ void HidUsb_AddDevice(void* device) {
         InterlockedExchange(&slot->ready, 0);
         InterlockedExchange(&slot->needInit, 0);
         InterlockedExchange(&slot->removing, 0);
+        InterlockedExchange(&slot->removeRequestedByUsbd, 0);
         InterlockedExchange(&slot->removeCompleted, 0);
         InterlockedExchange(&slot->armed, 0);
         InterlockedExchange(&slot->inFlight, 0);
@@ -1927,6 +2133,10 @@ void HidUsb_AddDevice(void* device) {
         slot->rumblePkt = 0u;
         slot->rumbleDisabled = 0u;
         slot->rumbleFailCount = 0u;
+        slot->ps5UseVibV2 = 0u;
+        slot->rumbleLogged = 0u;
+        slot->kbmLogged = 0u;
+        slot->ps5FwVersion = 0u;
         slot->lastLeftMotor = 0u;
         slot->lastRightMotor = 0u;
         slot->lastRumbleMs = 0u;
@@ -1968,6 +2178,7 @@ void HidUsb_RemoveDevice(void* device) {
     __try {
         HidUsbSlot* slot = FindSlotByDevice(device);
         if (slot) {
+            InterlockedExchange(&slot->removeRequestedByUsbd, 1);
             if (InterlockedCompareExchange(&slot->removing, 0, 0) != 0) return;
             slot->closeStartMs = GetTickCount();
             InterlockedExchange(&slot->ready, 0);
@@ -1986,6 +2197,12 @@ void HidUsb_RemoveDevice(void* device) {
             InterlockedIncrement(&g_generation);
             return;
         }
+        if (TakeParkedDevice(device)) {
+            if (g_api.pRemoveComplete) {
+                g_api.pRemoveComplete(device);
+            }
+            return;
+        }
         if (device && g_api.pRemoveComplete) {
             g_api.pRemoveComplete(device);
         }
@@ -1997,7 +2214,7 @@ void HidUsb_RemoveDevice(void* device) {
 }
 
 bool HidUsb_IsDevice(void* device) {
-    return FindSlotByDevice(device) != NULL;
+    return FindSlotByDevice(device) != NULL || HasParkedDevice(device);
 }
 
 void HidUsb_GetStatus(HidUsbStatus& out) {
@@ -2156,6 +2373,8 @@ void HidUsb_Shutdown() {}
 void HidUsb_TickPassive() {}
 bool HidUsb_MatchInterface(const u8*, const void*) { return false; }
 bool HidUsb_HasPendingMatch(u16, u16) { return false; }
+bool HidUsb_HasPendingMatchEx(u16, u16, bool*, bool*) { return false; }
+void HidUsb_DiscardPendingMatch(u16, u16) {}
 void HidUsb_NoteAudioDevice(u16, u16) {}
 void HidUsb_AddDevice(void*) {}
 void HidUsb_RemoveDevice(void*) {}
@@ -2174,6 +2393,8 @@ bool HidUsb_ConsumeSlotGuidePressed(u32) { return false; }
 void HidUsb_SetSlotRumble(u32, u16, u16, u8) {}
 void HidUsb_SetEnabled(bool) {}
 bool HidUsb_IsEnabled() { return false; }
+void HidUsb_SetDs4AudioEnabled(bool) {}
+void HidUsb_BindAudioCapture(AudioCapture*) {}
 void HidUsb_SetGenericMode(bool) {}
 bool HidUsb_GetGenericMode() { return false; }
 void HidUsb_SetKeyboardMouse(bool) {}

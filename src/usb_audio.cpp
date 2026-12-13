@@ -196,6 +196,7 @@ struct UsbAudioState {
     volatile LONG ready;
     volatile LONG streaming;
     volatile LONG removing;
+    volatile LONG removeRequestedByUsbd;
     volatile LONG removeCompleted;
     volatile LONG needInit;
     volatile LONG addCompleted;
@@ -235,6 +236,8 @@ struct UsbAudioState {
     u8    uacVersion;  // 1 o 2
     u8    subslotSize; // bytes por muestra (2/3/4)
     u8    clockId;     // UAC2 Clock Source ID
+    u8    acIfNum;     // Audio Control interface number (UAC1)
+    u8    featUnitId;  // UAC1 Feature Unit ID
     u8    ifNum;
     u8    altSetting;
     u8    epAddr;
@@ -291,6 +294,7 @@ struct UsbAudioState {
 };
 
 static UsbAudioState g_ua;
+static volatile LONG g_uaParkedDevice = 0;
 __declspec(align(128)) static u8 g_isoDma[kIsochSlots][kMaxBytesPerMs * kIsochFrames];
 __declspec(align(128)) static u8 g_micDma[kIsochSlots][kMicMaxPacket * kMicIsochFrames];
 static volatile LONG g_usbAudioEnabled = 1; // Activo por defecto; main/config lo ajustan
@@ -301,8 +305,9 @@ static LONG OnAudioCtrlComplete(void* /*trb*/, LONG status) {
     return 0;
 }
 
-static void OnAudioCloseComplete(void* /*trb*/, LONG /*status*/) {
+static LONG OnAudioCloseComplete(void* /*trb*/, LONG /*status*/) {
     InterlockedExchange(&g_ua.closeDone, 1);
+    return 0;
 }
 
 static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, void* buf, DWORD timeoutMs) {
@@ -615,6 +620,8 @@ static void ConsiderUsbCandidate(
 }
 
 static void ParseConfigurationDescriptor() {
+    g_ua.acIfNum = 0u;
+    g_ua.featUnitId = 0u;
     const u8* cfg = g_ua.cfgBuf;
     const u16 total = g_ua.cfgLen;
     if (total < 9) return;
@@ -668,6 +675,9 @@ static void ParseConfigurationDescriptor() {
             const u8 alt   = cfg[off + 3];
             const u8 ifCls = cfg[off + 5];
             const u8 ifSub = cfg[off + 6];
+            if (ifCls == 0x01u && ifSub == 0x01u) {
+                g_ua.acIfNum = ifNum;
+            }
             inAS = (ifCls == 0x01u && ifSub == 0x02u && alt > 0);
             if (inAS) {
                 candIf = ifNum; candAlt = alt; candEp = 0; candCh = 0; candDepth = 0;
@@ -676,6 +686,9 @@ static void ParseConfigurationDescriptor() {
             }
         } else if (bType == 0x24 && bLen >= 3) { // CS_INTERFACE (AC y AS)
             const u8 sub = cfg[off + 2];
+            if (!inAS && sub == 0x06u && bLen >= 6u && g_ua.featUnitId == 0u) {
+                g_ua.featUnitId = cfg[off + 3];
+            }
             if (uacVer >= 2u && inAS && sub == 0x01u && bLen >= 12u) {
                 // UAC2/3 AS_GENERAL: bTerminalLink, bDelay, wFormatTag,
                 // bmFormats(4), bNrChannels, ...
@@ -1049,6 +1062,21 @@ static bool RunInitSequence() {
             }
         }
 
+        // 4b) Desmutear y fijar ganancia 0 dB en UAC1 Feature Unit (necesario para Apple USB-C -> 3.5mm)
+        if (g_ua.uacVersion == 1u && g_ua.featUnitId != 0u) {
+            const u16 wIdx = static_cast<u16>((static_cast<u16>(g_ua.featUnitId) << 8) | g_ua.acIfNum);
+            u8 unmute = 0u;
+            const bool unmutedOk = CtrlTransfer(0x21u, 0x01u, 0x0100u, wIdx, 1u, &unmute, 400);
+            u8 volZero[2] = { 0x00u, 0x00u };
+            for (u16 ch = 0u; ch <= 2u; ++ch) {
+                CtrlTransfer(0x21u, 0x01u, static_cast<u16>(0x0200u | ch), wIdx, 2u, volZero, 300);
+            }
+            LogInfo("[USB-AUDIO] Feature Unit %u (acIf=%u) unmute=%d.",
+                    static_cast<unsigned>(g_ua.featUnitId),
+                    static_cast<unsigned>(g_ua.acIfNum),
+                    unmutedOk ? 1 : 0);
+        }
+
         // 5) Abrir endpoint isochronous OUT
         u32 handle = 0;
         const int interval = 1;
@@ -1147,20 +1175,30 @@ static void AdvanceClose() {
     } else if (stage == 3) {
         if (InterlockedCompareExchange(&g_ua.closeDone, 0, 0) == 0) return;
         void* dev = g_ua.device;
-        g_ua.device = NULL;
         g_ua.ep0 = 0;
         g_ua.isochHandle = 0;
         g_ua.micHandle = 0;
         InterlockedExchange(&g_ua.micReady, 0);
-        if (dev && g_ua.pRemoveComplete) {
-            g_ua.pRemoveComplete(dev);
+        if (dev) {
+            InterlockedExchange(&g_uaParkedDevice, reinterpret_cast<LONG>(dev));
         }
-        InterlockedExchange(&g_ua.removeCompleted, 1);
+        g_ua.device = NULL;
+        const bool usbdRemoved = (InterlockedCompareExchange(&g_ua.removeRequestedByUsbd, 0, 0) != 0);
+        if (usbdRemoved && dev &&
+            InterlockedCompareExchange(&g_uaParkedDevice, 0, reinterpret_cast<LONG>(dev)) == reinterpret_cast<LONG>(dev)) {
+            if (g_ua.pRemoveComplete) {
+                g_ua.pRemoveComplete(dev);
+            }
+            InterlockedExchange(&g_ua.removeCompleted, 1);
+            ShowConsoleNotification(LT(LT_USB_AUDIO_OFF));
+        } else {
+            InterlockedExchange(&g_ua.removeCompleted, 0);
+        }
         InterlockedExchange(&g_ua.attached, 0);
         InterlockedExchange(&g_ua.removing, 0);
         InterlockedExchange(&g_ua.closeStage, 0);
+        InterlockedExchange(&g_ua.removeRequestedByUsbd, 0);
         LogInfo("[USB-AUDIO] Dispositivo de audio USB liberado.");
-        ShowConsoleNotification(LT(LT_USB_AUDIO_OFF));
     }
 }
 
@@ -1222,12 +1260,15 @@ static void UsbAudioAddDevice(void* device) {
         InterlockedExchange(&g_ua.ready, 0);
         InterlockedExchange(&g_ua.streaming, 0);
         InterlockedExchange(&g_ua.removing, 0);
+        InterlockedExchange(&g_ua.removeRequestedByUsbd, 0);
         InterlockedExchange(&g_ua.removeCompleted, 0);
         InterlockedExchange(&g_ua.head, 0);
         InterlockedExchange(&g_ua.tail, 0);
         g_ua.ep0 = 0;
         g_ua.isochHandle = 0;
         g_ua.epAddr = 0;
+        g_ua.acIfNum = 0;
+        g_ua.featUnitId = 0;
         g_ua.ifNum = 0;
         g_ua.altSetting = 0;
         g_ua.channels = 0;
@@ -1255,9 +1296,15 @@ static void UsbAudioAddDevice(void* device) {
 static void UsbAudioRemoveDevice(void* device) {
     __try {
         if (!device || device != g_ua.device) {
+            if (device &&
+                InterlockedCompareExchange(&g_uaParkedDevice, 0, reinterpret_cast<LONG>(device)) == reinterpret_cast<LONG>(device)) {
+                if (g_ua.pRemoveComplete) g_ua.pRemoveComplete(device);
+                return;
+            }
             if (g_ua.pRemoveComplete && device) g_ua.pRemoveComplete(device);
             return;
         }
+        InterlockedExchange(&g_ua.removeRequestedByUsbd, 1);
         if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) return;
         InterlockedExchange(&g_ua.removing, 1);
         InterlockedExchange(&g_ua.ready, 0);
@@ -1296,6 +1343,7 @@ bool UsbAudio_Initialize() {
 
     __try {
         memset(&g_ua, 0, sizeof(g_ua));
+        InterlockedExchange(&g_uaParkedDevice, 0);
         g_ua.outputMode = 0;
         g_ua.volume = 100;
         g_ua.muted = 0;
@@ -1348,10 +1396,15 @@ void UsbAudio_Shutdown() {
                 AdvanceClose();
                 Sleep(10);
             }
-            if (g_ua.device != NULL && g_ua.pRemoveComplete) {
-                void* dev = g_ua.device;
-                g_ua.device = NULL;
-                g_ua.pRemoveComplete(dev);
+            if (g_ua.device != NULL) {
+                if (InterlockedCompareExchange(&g_ua.removeRequestedByUsbd, 0, 0) != 0) {
+                    void* dev = g_ua.device;
+                    g_ua.device = NULL;
+                    if (g_ua.pRemoveComplete) g_ua.pRemoveComplete(dev);
+                } else {
+                    InterlockedExchange(&g_uaParkedDevice, reinterpret_cast<LONG>(g_ua.device));
+                    g_ua.device = NULL;
+                }
             }
         }
         InterlockedExchange(&g_ua.initialized, 0);
@@ -1750,7 +1803,9 @@ void UsbAudio_RemoveDevice(void* device) {
 }
 
 bool UsbAudio_IsDevice(void* device) {
-    return device != NULL && device == g_ua.device;
+    if (!device) return false;
+    return device == g_ua.device ||
+           reinterpret_cast<LONG>(device) == InterlockedCompareExchange(&g_uaParkedDevice, 0, 0);
 }
 
 float UsbAudio_GetGain() {

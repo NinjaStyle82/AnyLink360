@@ -1,0 +1,699 @@
+#include "ampjack/aj_msvc_compat.h"
+#include <xecore/xboxkrnl.h>
+#include "ampjack/xbox360/kernel_360.h"
+
+#define BARRIER() __lwsync()
+
+typedef struct _XBOX_KRNL_VERSION_AJ {
+    WORD Major;
+    WORD Minor;
+    WORD Build;
+    WORD Qfe;
+} XBOX_KRNL_VERSION_AJ, *PXBOX_KRNL_VERSION_AJ;
+
+extern "C" {
+    extern PXBOX_KRNL_VERSION_AJ XboxKrnlVersion;
+}
+
+#include "ampjack/core/gip.h"
+#include "ampjack/core/platform.h"
+#include "ampjack/xbox360/platform_360.h"
+#include "ampjack/xbox360/detour.h"
+#include "ampjack/xbox360/xinput_360.h"
+#include "ampjack/xbox360/file_360.h"
+#include "ampjack/xbox360/eq_360.h"
+#include "ampjack/xbox360/surround_360.h"
+#include "ampjack/xbox360/settings_360.h"
+#include "ampjack/xbox360/team_360.h"
+#include "ampjack/xbox360/voice_360.h"
+#include "ampjack/xbox360/game_360.h"
+#include "ampjack/xbox360/panel_360.h"
+#include "ampjack/xbox360/hud_360.h"
+
+#include "ampjack_bridge.h"
+#include "xinput_virtual.h"
+#include "xbox_hooks.h"
+#include "hid_parse.h"
+#include "logger.h"
+
+namespace {
+
+static const int kMaxAjPads = 4;
+static const int kMaxAjDetours = 4;
+
+struct AjSlotState {
+    volatile LONG allocated;
+    volatile LONG ready;
+    volatile LONG isWireless;
+    u16 vid;
+    u16 pid;
+    volatile LONG stateSeq;
+    HidPadState pad;
+    volatile LONG guideEdge;
+    u8 lastGuide;
+    volatile LONG rumbleLeft;   // 0..100
+    volatile LONG rumbleRight;  // 0..100
+    volatile LONG rumbleDirty;
+    volatile LONG headsetPending; // 0 = none, 1 = bind, -1 = unbind
+};
+
+static AjSlotState g_ajSlots[kMaxAjPads];
+static volatile LONG g_ajInited = 0;
+static volatile LONG g_ajThreadsRunning = 0;
+static volatile LONG g_ajStopRequested = 0;
+static volatile LONG g_ajHooksEnabled = 0;
+
+static HANDLE g_ajDriverThread = NULL;
+static HANDLE g_ajXamThread = NULL;
+static KEVENT g_ajXamEvent;
+static volatile LONG g_ajNotifyMask = 0;
+
+// Pending USBD match handoff (DISPATCH_LEVEL only: single producer/consumer per USBD DPC)
+static volatile LONG g_ajPendingKind = 0; // 0 = none, 1 = wired GIP, 2 = MT76 wireless
+static u16 g_ajPendingVid = 0;
+static u16 g_ajPendingPid = 0;
+
+// Dedicated executable stubs for AmpJack detours (d_swap, d_close, d_submit, d_present)
+static TrampolineHookRecord g_ajHookRecs[kMaxAjDetours];
+static volatile LONG g_ajDetourUsed[kMaxAjDetours];
+
+static __declspec(naked) void Stub_AjDetour0() {
+    __emit(0x60000018); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
+
+static __declspec(naked) void Stub_AjDetour1() {
+    __emit(0x60000019); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
+
+static __declspec(naked) void Stub_AjDetour2() {
+    __emit(0x6000001A); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
+
+static __declspec(naked) void Stub_AjDetour3() {
+    __emit(0x6000001B); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
+
+static void* const kDetourStubs[kMaxAjDetours] = {
+    (void*)Stub_AjDetour0,
+    (void*)Stub_AjDetour1,
+    (void*)Stub_AjDetour2,
+    (void*)Stub_AjDetour3
+};
+
+// Retail 17559 XamUserBindDeviceCallback & Vibration table addresses (verified before deref)
+static const DWORD kXamBind17559 = 0x816D9060u;
+static const DWORD kXamVibTable17559 = 0x81AAC2DCu;
+typedef int (*AjXamBindFn)(DWORD uid, DWORD ctx, BYTE category, BYTE disconnect, BYTE* outUser);
+
+static bool Is17559Kernel() {
+    if (!XboxKrnlVersion) return false;
+    return XboxKrnlVersion->Build == 17559;
+}
+
+static AjXamBindFn ResolveXamBind17559() {
+    if (!Is17559Kernel()) return NULL;
+    if (!MmIsAddressValid((PVOID)kXamBind17559)) return NULL;
+    const u32* code = (const u32*)kXamBind17559;
+    if (code[0] != 0x7C8B2378u || code[1] != 0x7CA42B78u) return NULL;
+    return (AjXamBindFn)kXamBind17559;
+}
+
+static u16 MapGipButtonsToXInput(u16 gipButtons) {
+    u16 out = 0;
+    if (gipButtons & GIP_GP_BTN_MENU)     out |= XINPUT_GAMEPAD_START;
+    if (gipButtons & GIP_GP_BTN_VIEW)     out |= XINPUT_GAMEPAD_BACK;
+    if (gipButtons & GIP_GP_BTN_A)        out |= XINPUT_GAMEPAD_A;
+    if (gipButtons & GIP_GP_BTN_B)        out |= XINPUT_GAMEPAD_B;
+    if (gipButtons & GIP_GP_BTN_X)        out |= XINPUT_GAMEPAD_X;
+    if (gipButtons & GIP_GP_BTN_Y)        out |= XINPUT_GAMEPAD_Y;
+    if (gipButtons & GIP_GP_BTN_DPAD_U)   out |= XINPUT_GAMEPAD_DPAD_UP;
+    if (gipButtons & GIP_GP_BTN_DPAD_D)   out |= XINPUT_GAMEPAD_DPAD_DOWN;
+    if (gipButtons & GIP_GP_BTN_DPAD_L)   out |= XINPUT_GAMEPAD_DPAD_LEFT;
+    if (gipButtons & GIP_GP_BTN_DPAD_R)   out |= XINPUT_GAMEPAD_DPAD_RIGHT;
+    if (gipButtons & GIP_GP_BTN_BUMPER_L) out |= XINPUT_GAMEPAD_LEFT_SHOULDER;
+    if (gipButtons & GIP_GP_BTN_BUMPER_R) out |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
+    if (gipButtons & GIP_GP_BTN_STICK_L)  out |= XINPUT_GAMEPAD_LEFT_THUMB;
+    if (gipButtons & GIP_GP_BTN_STICK_R)  out |= XINPUT_GAMEPAD_RIGHT_THUMB;
+    return out;
+}
+
+static void AjLogSink(const char* line) {
+    if (line && line[0]) {
+        LogInfo("[AJ] %s", line);
+    }
+}
+
+static DWORD __stdcall AjXamThread(LPVOID param) {
+    (void)param;
+    while (!InterlockedCompareExchange(&g_ajStopRequested, 0, 0)) {
+        LONGLONG timeout = -100LL * 10000LL; // 100 ms
+        KeWaitForSingleObject(&g_ajXamEvent, 0, 0, FALSE, &timeout);
+        if (InterlockedCompareExchange(&g_ajStopRequested, 0, 0))
+            break;
+
+        AjXamBindFn pBind = ResolveXamBind17559();
+        for (int i = 0; i < kMaxAjPads; ++i) {
+            LONG op = InterlockedExchange(&g_ajSlots[i].headsetPending, 0);
+            if (op == 0 || !pBind)
+                continue;
+            bool connect = (op > 0);
+            u32 uid = 0, ctx = 0;
+            bool haveIds = Xv_GetSlotUidAndCtx(XV_SRC_AMPJACK, (u8)i, &uid, &ctx);
+            if (!haveIds && connect) {
+                for (int w = 0; w < 25 && !InterlockedCompareExchange(&g_ajStopRequested, 0, 0); ++w) {
+                    xa_sleep_ms(20);
+                    if (Xv_GetSlotUidAndCtx(XV_SRC_AMPJACK, (u8)i, &uid, &ctx)) {
+                        haveIds = true;
+                        break;
+                    }
+                }
+            }
+            if (haveIds) {
+                BYTE dummy = 0xFF;
+                int st = pBind(uid, ctx, 1 /* category 1: headset */, connect ? FALSE : TRUE, &dummy);
+                xa_log("xinput: pad %d headset %s uid=%08x ctx=%08x -> %08x\n",
+                       i, connect ? "bound" : "unbound", uid, ctx, (u32)st);
+            } else {
+                xa_log("xinput: pad %d headset %s skipped (no bound XInput slot)\n",
+                       i, connect ? "bind" : "unbind");
+            }
+        }
+    }
+    return 0;
+}
+
+static DWORD __stdcall AjBootRescanThread(LPVOID param) {
+    (void)param;
+    if (!InterlockedCompareExchange(&g_ajStopRequested, 0, 0)) {
+        xw_bridge_boot_rescan();
+    }
+    return 0;
+}
+
+static DWORD __stdcall AjDriverThread(LPVOID param) {
+    (void)param;
+    u8* kt = aj_current_kthread();
+    int curPrio = 9;
+    if (kt) {
+        KeSetBasePriorityThread(kt, (LONG)(curPrio - kt[0xC9]));
+    }
+
+    // Boot rescan in its own transient thread so hotplug works immediately while title settles
+    HANDLE hRescan = NULL;
+    DWORD rescanTid = 0;
+    if (ExCreateThread(&hRescan, 0x8000, &rescanTid, 0, (PVOID)AjBootRescanThread, NULL,
+                       0x2u | ((1u << 2) << 24)) >= 0 && hRescan) {
+        NtClose(hRescan);
+    }
+
+    while (!InterlockedCompareExchange(&g_ajStopRequested, 0, 0)) {
+        int audioLive = xw_bridge_audio_active();
+        int wantPrio = audioLive ? 20 : 9;
+        if (wantPrio != curPrio && kt) {
+            KeSetBasePriorityThread(kt, (LONG)(wantPrio - kt[0xC9]));
+            curPrio = wantPrio;
+        }
+
+        xw_bridge_tick();
+        xa_bridge_tick();
+        xv_poll();
+        panel_poll();
+        hud_poll();
+        xt_poll();
+        xq_poll();
+        xs_poll();
+
+        xa_sleep_ms(audioLive ? 1u : 2u);
+    }
+    return 0;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// AmpJack C/C++ platform/detour/XInput symbol implementations
+// ---------------------------------------------------------------------------
+
+volatile u32 xa_xinput_mute = 0;
+
+static __declspec(naked) void Stub_AjGetKthread(void) {
+    __emit(0x806D0100u); // lwz r3, 0x100(r13)
+    __emit(0x4E800020u); // blr
+}
+
+u8* aj_current_kthread(void) {
+    typedef u8* (*GetKthreadFn)(void);
+    return ((GetKthreadFn)Stub_AjGetKthread)();
+}
+
+void aj_flush_ppc_cache(void* addr, u32 size) {
+    FlushPowerPCCache(addr, size);
+}
+
+int detour_install(struct detour* d, const char* name, void* target, const void* hook) {
+    if (!d || !target || !hook) return -XA_EINVAL;
+    int idx = -1;
+    for (int i = 0; i < kMaxAjDetours; ++i) {
+        if (InterlockedCompareExchange(&g_ajDetourUsed[i], 1, 0) == 0) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx < 0) return -XA_ENOMEM;
+
+    memset(&g_ajHookRecs[idx], 0, sizeof(g_ajHookRecs[idx]));
+    void* stub = kDetourStubs[idx];
+    if (!InstallChainedTrampoline(target, (void*)hook, stub, DETOUR_TRAMPOLINE_WORDS, g_ajHookRecs[idx])) {
+        InterlockedExchange(&g_ajDetourUsed[idx], 0);
+        xa_log("detour: InstallChainedTrampoline failed for %s (%08x)\n",
+               name ? name : "?", (u32)target);
+        return -XA_EINVAL;
+    }
+    d->name = name;
+    d->target = (u32*)target;
+    d->trampoline = (u32*)stub;
+    d->slot = NULL;
+    d->prev_hook = 0;
+    d->adopted = 0;
+    d->aj_rec = &g_ajHookRecs[idx];
+    return 0;
+}
+
+void detour_remove(struct detour* d) {
+    if (!d || !d->aj_rec) return;
+    TrampolineHookRecord* rec = (TrampolineHookRecord*)d->aj_rec;
+    RestoreChainedTrampoline(*rec);
+    int idx = (int)(rec - g_ajHookRecs);
+    if (idx >= 0 && idx < kMaxAjDetours) {
+        InterlockedExchange(&g_ajDetourUsed[idx], 0);
+    }
+    d->trampoline = NULL;
+    d->aj_rec = NULL;
+}
+
+int aj_pad_alloc_slot(int is_wireless, u16 vid, u16 pid) {
+    for (int i = 0; i < kMaxAjPads; ++i) {
+        if (InterlockedCompareExchange(&g_ajSlots[i].allocated, 1, 0) == 0) {
+            InterlockedExchange(&g_ajSlots[i].ready, 0);
+            InterlockedExchange(&g_ajSlots[i].isWireless, is_wireless ? 1 : 0);
+            g_ajSlots[i].vid = vid;
+            g_ajSlots[i].pid = pid;
+            memset(&g_ajSlots[i].pad, 0, sizeof(g_ajSlots[i].pad));
+            g_ajSlots[i].lastGuide = 0;
+            InterlockedExchange(&g_ajSlots[i].guideEdge, 0);
+            InterlockedExchange(&g_ajSlots[i].rumbleLeft, 0);
+            InterlockedExchange(&g_ajSlots[i].rumbleRight, 0);
+            InterlockedExchange(&g_ajSlots[i].rumbleDirty, 0);
+            InterlockedExchange(&g_ajSlots[i].headsetPending, 0);
+            return i;
+        }
+    }
+    return -1;
+}
+
+void aj_pad_free_slot(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return;
+    InterlockedExchange(&g_ajSlots[slot].ready, 0);
+    InterlockedExchange(&g_ajSlots[slot].guideEdge, 0);
+    InterlockedExchange(&g_ajSlots[slot].headsetPending, 0);
+    memset(&g_ajSlots[slot].pad, 0, sizeof(g_ajSlots[slot].pad));
+    InterlockedExchange(&g_ajSlots[slot].allocated, 0);
+}
+
+int xa_xinput_init(void) {
+    return Is17559Kernel() ? 0 : -XA_ENODEV;
+}
+
+void xa_xinput_shutdown(void) {
+    for (int i = 0; i < kMaxAjPads; ++i) {
+        InterlockedExchange(&g_ajSlots[i].ready, 0);
+        memset(&g_ajSlots[i].pad, 0, sizeof(g_ajSlots[i].pad));
+    }
+}
+
+void xa_xinput_release(void) {
+    xa_xinput_shutdown();
+}
+
+bool xa_xinput_drain(unsigned int ms) {
+    xa_sleep_ms(ms);
+    return true;
+}
+
+bool xa_xinput_quiesce(void) {
+    return true;
+}
+
+int xa_xinput_bind(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return -1;
+    InterlockedExchange(&g_ajSlots[slot].ready, 1);
+    return 0;
+}
+
+void xa_xinput_unbind(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return;
+    InterlockedExchange(&g_ajSlots[slot].ready, 0);
+    InterlockedExchange(&g_ajSlots[slot].guideEdge, 0);
+    InterlockedExchange(&g_ajSlots[slot].headsetPending, 0);
+    memset(&g_ajSlots[slot].pad, 0, sizeof(g_ajSlots[slot].pad));
+}
+
+int xa_xinput_bind_headset(int slot, bool connect) {
+    if (slot < 0 || slot >= kMaxAjPads) return -1;
+    if (!ResolveXamBind17559()) return -1;
+    InterlockedExchange(&g_ajSlots[slot].headsetPending, connect ? 1 : -1);
+    KeSetEvent(&g_ajXamEvent, 0, FALSE);
+    return 0;
+}
+
+bool xa_xinput_active(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return false;
+    return InterlockedCompareExchange(&g_ajSlots[slot].ready, 0, 0) != 0;
+}
+
+int xa_xinput_user(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return -1;
+    u8 u = Xv_GetPlayerForSource(XV_SRC_AMPJACK, (u8)slot);
+    return (u < 4u) ? (int)u : -1;
+}
+
+void xa_xinput_update(int slot, const struct gip_gamepad_state* s) {
+    if (slot < 0 || slot >= kMaxAjPads || !s) return;
+    AjSlotState& st = g_ajSlots[slot];
+    InterlockedIncrement(&st.stateSeq);
+    BARRIER();
+    u16 btns = MapGipButtonsToXInput(s->buttons);
+    if (s->guide) {
+        btns |= HID_PAD_GUIDE_BIT;
+    }
+    st.pad.buttons = btns;
+    st.pad.rawButtons = s->buttons;
+    st.pad.leftTrigger = (u8)(s->trigger_left >> 2);
+    st.pad.rightTrigger = (u8)(s->trigger_right >> 2);
+    st.pad.leftX = s->stick_left_x;
+    st.pad.leftY = s->stick_left_y;
+    st.pad.rightX = s->stick_right_x;
+    st.pad.rightY = s->stick_right_y;
+    st.pad.hat = 0xFF;
+    st.pad.battery = 0xFF;
+    st.pad.valid = 1;
+    if (s->guide && !st.lastGuide) {
+        InterlockedExchange(&st.guideEdge, 1);
+    }
+    st.lastGuide = s->guide ? 1 : 0;
+    BARRIER();
+    InterlockedIncrement(&st.stateSeq);
+}
+
+void xa_xinput_poll(int slot) {
+    (void)slot;
+}
+
+bool xa_xinput_take_rumble(int slot, u8* left, u8* right) {
+    if (slot < 0 || slot >= kMaxAjPads || !left || !right) return false;
+    if (InterlockedExchange(&g_ajSlots[slot].rumbleDirty, 0) == 0)
+        return false;
+    *left = (u8)InterlockedCompareExchange(&g_ajSlots[slot].rumbleLeft, 0, 0);
+    *right = (u8)InterlockedCompareExchange(&g_ajSlots[slot].rumbleRight, 0, 0);
+    return true;
+}
+
+int xa_xinput_vibration(int slot) {
+    int user = xa_xinput_user(slot);
+    if (user < 0 || user > 3 || !Is17559Kernel()) return -1;
+    if (!MmIsAddressValid((PVOID)kXamVibTable17559)) return -1;
+    u8 val = ((const volatile u8*)kXamVibTable17559)[user];
+    return (val == 0) ? 0 : 1;
+}
+
+u32 xa_xinput_vibration_table(void) {
+    if (!Is17559Kernel() || !MmIsAddressValid((PVOID)kXamVibTable17559))
+        return 0;
+    const volatile u8* t = (const volatile u8*)kXamVibTable17559;
+    return ((u32)t[0] << 24) | ((u32)t[1] << 16) | ((u32)t[2] << 8) | (u32)t[3];
+}
+
+void xa_xinput_notify(int msg) {
+    if (xa_xinput_mute) return;
+    if (msg >= 0 && msg < XA_NOTIFY_COUNT) {
+        InterlockedOr(&g_ajNotifyMask, (1L << msg));
+    }
+}
+
+void xa_xinput_debug_log(void) {
+}
+
+// ---------------------------------------------------------------------------
+// AnyLink 360 Bridge Entry Points
+// ---------------------------------------------------------------------------
+
+void AmpJack_Initialize(bool safeMode) {
+    if (InterlockedCompareExchange(&g_ajInited, 1, 0) != 0)
+        return;
+
+    memset(g_ajSlots, 0, sizeof(g_ajSlots));
+    memset((void*)g_ajDetourUsed, 0, sizeof(g_ajDetourUsed));
+    g_ajStopRequested = 0;
+    g_ajNotifyMask = 0;
+    g_ajPendingKind = 0;
+    g_ajHooksEnabled = (safeMode || !Is17559Kernel()) ? 0 : 1;
+
+    KeInitializeEvent(&g_ajXamEvent, 1 /* SynchronizationEvent */, FALSE);
+
+    int xwErr = xw_bridge_init();
+    int xaErr = xa_bridge_init();
+    xf_init();
+    xq_init();
+    xsv_init();
+    xs_init();
+    xt_init();
+
+    LogInfo("[AmpJack] Initialized (safeMode=%d, krnl17559=%d, xw=%d, xa=%d).",
+            safeMode ? 1 : 0, Is17559Kernel() ? 1 : 0, xwErr, xaErr);
+    aj_log_drain(AjLogSink);
+}
+
+void AmpJack_StartHooksAndThreads() {
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
+        return;
+    if (InterlockedCompareExchange(&g_ajThreadsRunning, 1, 0) != 0)
+        return;
+
+    g_ajStopRequested = 0;
+    if (InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0) != 0) {
+        xv_init();
+        panel_init();
+        hud_init();
+    }
+
+    DWORD tid = 0;
+    ExCreateThread(&g_ajXamThread, 0x8000, &tid, 0, (PVOID)AjXamThread, NULL,
+                   0x2u | ((1u << 4) << 24));
+    ExCreateThread(&g_ajDriverThread, 0x10000, &tid, 0, (PVOID)AjDriverThread, NULL,
+                   0x2u | ((1u << 2) << 24));
+
+    LogInfo("[AmpJack] Worker & XAM headset threads started (hooks=%d).",
+            (int)InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0));
+}
+
+void AmpJack_TickPassive() {
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
+        return;
+
+    aj_log_drain(AjLogSink);
+
+    LONG mask = InterlockedExchange(&g_ajNotifyMask, 0);
+    if (mask != 0) {
+        static const wchar_t* const kMsgs[XA_NOTIFY_COUNT] = {
+            L"AnyLink 360: AmpJack GIP audio active",
+            L"AnyLink 360: Xbox Wireless Adapter ready",
+            L"AnyLink 360: Xbox Wireless Adapter firmware missing",
+            L"AnyLink 360: Copy xone_dongle_02fe.bin to Apps\\AnyLink 360\\firmware",
+            L"AnyLink 360: Copy xone_dongle_02e6.bin to Apps\\AnyLink 360\\firmware",
+            L"AnyLink 360: Xbox controller connected",
+            L"AnyLink 360: All 4 controller slots are full",
+            L"AnyLink 360: Headset microphone muted",
+            L"AnyLink 360: Headset microphone unmuted"
+        };
+        for (int i = 0; i < XA_NOTIFY_COUNT; ++i) {
+            if ((mask & (1L << i)) && kMsgs[i]) {
+                ShowConsoleNotification(kMsgs[i]);
+            }
+        }
+    }
+}
+
+void AmpJack_Shutdown() {
+    if (InterlockedExchange(&g_ajInited, 0) == 0)
+        return;
+
+    InterlockedExchange(&g_ajStopRequested, 1);
+    KeSetEvent(&g_ajXamEvent, 0, FALSE);
+
+    if (g_ajDriverThread) {
+        LONGLONG t = -500LL * 10000LL;
+        KeWaitForSingleObject(g_ajDriverThread, 0, 0, FALSE, &t);
+        NtClose(g_ajDriverThread);
+        g_ajDriverThread = NULL;
+    }
+    if (g_ajXamThread) {
+        LONGLONG t = -500LL * 10000LL;
+        KeWaitForSingleObject(g_ajXamThread, 0, 0, FALSE, &t);
+        NtClose(g_ajXamThread);
+        g_ajXamThread = NULL;
+    }
+    InterlockedExchange(&g_ajThreadsRunning, 0);
+
+    if (InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0) != 0) {
+        hud_shutdown();
+        xv_shutdown();
+    }
+    xt_shutdown();
+    xa_bridge_shutdown();
+    xw_bridge_shutdown();
+    xf_shutdown();
+    aj_log_drain(AjLogSink);
+}
+
+bool AmpJack_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDesc) {
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0) || !devDesc)
+        return false;
+
+    const u16 vid = (u16)(devDesc[8] | (devDesc[9] << 8));
+    const u16 pid = (u16)(devDesc[10] | (devDesc[11] << 8));
+
+    if (xa_bridge_match(ifDesc, devDesc)) {
+        g_ajPendingVid = vid;
+        g_ajPendingPid = pid;
+        InterlockedExchange(&g_ajPendingKind, 2);
+        return true;
+    }
+    if (xw_bridge_match(ifDesc, devDesc)) {
+        g_ajPendingVid = vid;
+        g_ajPendingPid = pid;
+        InterlockedExchange(&g_ajPendingKind, 1);
+        return true;
+    }
+    return false;
+}
+
+int AmpJack_ConsumePendingMatch(u16 vid, u16 pid) {
+    LONG kind = InterlockedCompareExchange(&g_ajPendingKind, 0, 0);
+    if (kind == 0)
+        return 0;
+    if (g_ajPendingVid != vid || g_ajPendingPid != pid)
+        return 0;
+    return (int)InterlockedExchange(&g_ajPendingKind, 0);
+}
+
+void AmpJack_AddDevice(void* deviceNode, int matchKind) {
+    if (matchKind == 2) {
+        xa_bridge_add_device(deviceNode);
+    } else if (matchKind == 1) {
+        xw_bridge_add_device(deviceNode);
+    }
+}
+
+bool AmpJack_IsDevice(void* deviceNode) {
+    return xw_bridge_is_device(deviceNode) || xa_bridge_is_device(deviceNode);
+}
+
+void AmpJack_RemoveDevice(void* deviceNode) {
+    if (xa_bridge_is_device(deviceNode)) {
+        xa_bridge_remove_device(deviceNode);
+        return;
+    }
+    if (xw_bridge_is_device(deviceNode)) {
+        xw_bridge_remove_device(deviceNode);
+    }
+}
+
+bool AmpJack_IsSlotReady(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return false;
+    return InterlockedCompareExchange(&g_ajSlots[slot].ready, 0, 0) != 0;
+}
+
+bool AmpJack_GetSlotPadState(int slot, HidPadState& out) {
+    if (slot < 0 || slot >= kMaxAjPads || !AmpJack_IsSlotReady(slot)) {
+        memset(&out, 0, sizeof(out));
+        return false;
+    }
+    AjSlotState& st = g_ajSlots[slot];
+    for (int tries = 0; tries < 4; ++tries) {
+        LONG seq1 = InterlockedCompareExchange(&st.stateSeq, 0, 0);
+        if (seq1 & 1) continue;
+        BARRIER();
+        HidPadState snap = st.pad;
+        BARRIER();
+        LONG seq2 = InterlockedCompareExchange(&st.stateSeq, 0, 0);
+        if (seq1 == seq2) {
+            out = snap;
+            return snap.valid != 0;
+        }
+    }
+    memset(&out, 0, sizeof(out));
+    return false;
+}
+
+void AmpJack_SetSlotRumble(int slot, u8 left, u8 right) {
+    if (slot < 0 || slot >= kMaxAjPads) return;
+    // Scale 0..255 XInput motor speed -> 0..100% GIP rumble level
+    u32 l100 = ((u32)left * 100u + 127u) / 255u;
+    u32 r100 = ((u32)right * 100u + 127u) / 255u;
+    InterlockedExchange(&g_ajSlots[slot].rumbleLeft, (LONG)l100);
+    InterlockedExchange(&g_ajSlots[slot].rumbleRight, (LONG)r100);
+    InterlockedExchange(&g_ajSlots[slot].rumbleDirty, 1);
+}
+
+bool AmpJack_ConsumeSlotGuide(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return false;
+    return InterlockedExchange(&g_ajSlots[slot].guideEdge, 0) != 0;
+}
+
+void AmpJack_OnPadUnbinding(int slot) {
+    if (slot < 0 || slot >= kMaxAjPads) return;
+    InterlockedExchange(&g_ajSlots[slot].rumbleLeft, 0);
+    InterlockedExchange(&g_ajSlots[slot].rumbleRight, 0);
+    InterlockedExchange(&g_ajSlots[slot].rumbleDirty, 1);
+    InterlockedExchange(&g_ajSlots[slot].headsetPending, -1);
+    KeSetEvent(&g_ajXamEvent, 0, FALSE);
+}
+
+bool AmpJack_NeedsMecAudio() {
+    if (!InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0))
+        return false;
+    return xg_needs_mec_audio() != 0;
+}
+
+void AmpJack_OnMecFrame6ch(const unsigned int* planar6chBeF32) {
+    if (!planar6chBeF32) return;
+    xg_feed_mec_frame((const u32*)planar6chBeF32);
+}

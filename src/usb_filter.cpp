@@ -5,10 +5,17 @@
 // nativo NO maneja: hay que reclamarlos para capturar su entrada. NO se incluye
 // aqui la lista general de marcas (GameSir por cable, Logitech, etc.) porque
 // esos mandos XInput SI los maneja el sistema nativo y reclamarlos los rompe.
-static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid) {
+static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid, u8 devClass) {
+    if (vid == 0x045Eu) return false; // nunca interceptar mandos Microsoft XInput oficiales
     if (vid == 0x2563u && pid == 0x0404u) return true; // shanwan iPega PG-9218 (issue #24)
     if (vid == 0x3537u && pid == 0x100Bu) return true; // GameSir Cyclone 2 (issue #25)
-    if (vid == 0x045Eu && pid == 0x028eu) return true; // GuliKit Hyperlink 2 (issue #25)
+    if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi Vader / Apex 2.4 GHz
+    if (vid == 0x2F24u) return true;                    // Flydigi 2.4 GHz / receptores
+    if (vid == 0x2DC8u &&
+        (pid == 0x3106u || pid == 0x3107u || pid == 0x3109u || pid == 0x310Au)) {
+        return true; // 8BitDo 2.4 GHz receivers
+    }
+    if (devClass == 0xEFu) return true; // dongles 2.4GHz XInput compuestos IAD (Super Nova / Vader 4 Pro)
     return false;
 }
 
@@ -38,6 +45,11 @@ bool UsbFilter_IsKnownGamepadVid(u16 vid) {
         case 0x11C0u: // Betop / generico
         case 0x12BDu: // Gembird / generico
         case 0x12BAu: // RedOctane / Harmonix (Guitar Hero / Rock Band PS3)
+        case 0x2E8Au: // RP2040 / GP2040-CE Hitbox & fightsticks
+        case 0x0C12u: // ZeroPlus / Brook fightsticks
+        case 0x16C0u: // V-USB / Teensy arcade PCBs
+        case 0x04B4u: // Flydigi / Cypress 2.4 GHz receivers
+        case 0x2E95u: // SCUF
             return true;
         default:
             return false;
@@ -53,23 +65,17 @@ bool UsbFilter_ShouldClaim(
     bool isNotedAudio,
     bool usbdSecPatchActive) {
     const bool isXinput = (ifClass == 0xFFu && ifSubClass == 0x5Du && ifProtocol == 0x01u);
-    const bool isGip = (ifClass == 0xFFu && ifSubClass == 0x47u && ifProtocol == 0xD0u &&
-                        ifNumber == 0u &&
-                        (vid != 0x045Eu || Hid_IsKnownGipController(vid, pid)));
+    const bool isGip = false; // Handled exclusively by AmpJack GIP driver
     const bool isXid = (ifClass == 0x58u && ifSubClass == 0x42u);
-    // GuliKit Hyperlink 2 (0x045e:0x028e) suplanta el ID del receptor Xbox 360
-    // pero presenta XInput (FF/5D/01). El receptor real es XID (58/42) y sigue
-    // pasando por isXid; solo se permite el PID 0x028e en modo XInput (issue #25).
-    const bool isGuliKitXinput = (vid == 0x045Eu && pid == 0x028eu && isXinput);
 
-    if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u && !isGuliKitXinput) {
-        return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID, XID y GuliKit XInput pasan
+    if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u) {
+        return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID y XID si pasan
     }
     if (vid == 0x057Eu && pid == 0x2009u && ifNumber != 0u) return false; // Switch Pro fantasma
 
     if (devClass == 0x08u || ifClass == 0x08u) return false; // almacenamiento
     if (devClass == 0x09u || ifClass == 0x09u) return false; // hub
-    if (devClass == 0xEFu && !isXinput && !isGip) return false; // composite IAD
+    if (devClass == 0xEFu && !isXinput && !isGip && ifClass != 0x03u) return false; // composite IAD
     if (devClass == 0x01u || ifClass == 0x01u) return false; // audio USB
     if (ifClass == 0xE0u) return false; // Bluetooth HCI
     if (isNotedAudio) return false;
@@ -77,20 +83,21 @@ bool UsbFilter_ShouldClaim(
     if (isXinput) {
         // UsbdSecPatch activo hace que el sistema maneje XInput NATIVO (mandos
         // por cable, dongles oficiales, etc.). Solo reclamamos los dongles 2.4GHz
-        // especificos y el GuliKit, que el sistema nativo no sabe manejar.
-        if (usbdSecPatchActive && !UsbFilter_Is24GHzDongle(vid, pid)) return false;
+        // especificos y dongles compuestos IAD que el sistema nativo no sabe manejar.
+        if (usbdSecPatchActive && !UsbFilter_Is24GHzDongle(vid, pid, devClass)) return false;
     } else if (!isGip && !isXid) {
         if (ifClass != 0x03u) return false; // solo HID
     }
 
     if (!isXinput && !isGip && !isXid) {
+        const bool isKbm = ((ifSubClass == 0x01u || ifSubClass == 0x00u) &&
+                            (ifProtocol == 0x01u || ifProtocol == 0x02u));
+        if (isKbm) {
+            return keyboardMouse;
+        }
         const bool known = UsbFilter_IsKnownGamepadVid(vid);
         if (!known && !genericMode) return false;
-
-        if (ifSubClass == 0x01u && (ifProtocol == 0x01u || ifProtocol == 0x02u)) {
-            // Teclado/raton boot: solo opt-in explicito.
-            if (!keyboardMouse) return false;
-        } else if (ifSubClass != 0x00u && ifSubClass != 0x01u) {
+        if (ifSubClass != 0x00u && ifSubClass != 0x01u) {
             if (!genericMode) return false;
         }
     }

@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace AnyLink360Installer
@@ -34,19 +38,20 @@ namespace AnyLink360Installer
         private Label lblConflictInfo;
         // Paso 4: instalacion
         private ProgressBar progress;
-        private Label lblLog;
+        private TextBox txtLog;
         // Etiquetas traducibles (para poder actualizar su texto al cambiar idioma)
         private Label lblP1Title, lblP1Hint;
         private Label lblP2Title, lblP2FtpData, lblP2Ip, lblP2User, lblP2Pass;
         private Label lblP3Title, lblP4Title;
 
         private string baseDir;
+        private string tempPayloadDir;
         private bool useFtp;
         private string driveRoot = "";
         private string ftpHost = "", ftpUser = "xbox", ftpPass = "xbox";
         private string launchRaw = "";
-        private string launchFtpPath = "";
-        private string ftpRootPath = "/Hdd1";
+        private string launchFtpPath = "/Hdd1/launch.ini";
+        private readonly string ftpRootPath = "/Hdd1";
         private List<Tuple<string, string>> conflicts = new List<Tuple<string, string>>(); // (slot, plugin)
         private int selectedSlot = -1; // -1 = auto (primer slot vacio); 1..5 = slot manual
         private ComboBox cmbLang;
@@ -66,7 +71,7 @@ namespace AnyLink360Installer
                 "Drive mounted on this PC (USB/SATA)", "Via FTP (network)",
                 "FTP data (only if you choose FTP):", "Xbox IP:", "User:", "Password:",
                 "Select the DashLaunch slot for AnyLink 360:",
-                "Remove conflicting plugins (UsbdSecPatch/hiddriver) from ALL slots",
+                "Remove conflicting plugins (UsbdSecPatch / hiddriver / AmpJack xw,xa) from ALL slots",
                 "Green = empty | Red = conflict. Choose \"Auto\" to use the first empty slot, or select a specific slot to install there (its content will be replaced).",
                 "Installation progress:", "First empty slot (recommended)", "(empty)", "[CONFLICT]",
                 "Previous configuration removed (the plugin will use defaults).",
@@ -84,7 +89,7 @@ namespace AnyLink360Installer
                 "{0} -> internal HDD detected (Fixed).\nCorrect: this is where AnyLink 360 should go.",
                 "Enter the Xbox IP.", "Choose a drive.",
                 "The destination {0} is NOT the internal HDD.\n\nInstalling to USB or external drive can CRASH the console.\n\nIf you don't have the internal HDD, you can't install safely.\n\nDo you want to continue anyway (at your own risk)?",
-                "Warning" },
+                "Warning", "Copying EQ & AmpJack presets (xw.presets)..." },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -94,7 +99,7 @@ namespace AnyLink360Installer
                 "Disco montado en este PC (USB/SATA)", "Por FTP (red)",
                 "Datos FTP (solo si eliges FTP):", "IP Xbox:", "Usuario:", "Clave:",
                 "Selecciona el slot de DashLaunch para AnyLink 360:",
-                "Quitar plugins conflictivos (UsbdSecPatch/hiddriver) de TODOS los slots",
+                "Quitar plugins conflictivos (UsbdSecPatch / hiddriver / AmpJack xw,xa) de TODOS los slots",
                 "Verde = vacio | Rojo = conflicto. Elige \"Auto\" para usar el primer slot vacio, o selecciona un slot concreto para instalarlo ahi (se reemplazara su contenido).",
                 "Progreso de la instalacion:", "Primer slot vacio (recomendado)", "(vacio)", "[CONFLICTO]",
                 "Configuracion anterior borrada (el plugin usara valores por defecto).",
@@ -112,7 +117,7 @@ namespace AnyLink360Installer
                 "{0} -> HDD interno detectado (Fixed).\nCorrecto: aqui es donde debe ir AnyLink 360.",
                 "Introduce la IP de la Xbox.", "Elige una unidad.",
                 "El destino {0} NO es el HDD interno.\n\nInstalar en USB o disco externo puede CRASHEAR la consola.\n\nSi no tienes el HDD interno, no podras instalarlo de forma segura.\n\nQuieres continuar de todos modos (bajo tu riesgo)?",
-                "Advertencia" },
+                "Advertencia", "Copiando presets de EQ y AmpJack (xw.presets)..." },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -122,7 +127,7 @@ namespace AnyLink360Installer
                 "Disco montado neste PC (USB/SATA)", "Por FTP (rede)",
                 "Dados FTP (apenas se escolher FTP):", "IP Xbox:", "Usuario:", "Senha:",
                 "Selecione o slot do DashLaunch para o AnyLink 360:",
-                "Remover plugins conflitantes (UsbdSecPatch/hiddriver) de TODOS os slots",
+                "Remover plugins conflitantes (UsbdSecPatch / hiddriver / AmpJack xw,xa) de TODOS os slots",
                 "Verde = vazio | Vermelho = conflito. Escolha \"Auto\" para usar o primeiro slot vazio, ou selecione um slot especifico.",
                 "Progresso da instalacao:", "Primeiro slot vazio (recomendado)", "(vazio)", "[CONFLITO]",
                 "Configuracao anterior removida (o plugin usara valores padrao).",
@@ -140,7 +145,7 @@ namespace AnyLink360Installer
                 "{0} -> HDD interno detectado (Fixed).\nCorreto: e aqui que o AnyLink 360 deve ficar.",
                 "Digite o IP do Xbox.", "Escolha uma unidade.",
                 "O destino {0} NAO e o HDD interno.\n\nInstalar em USB ou disco externo pode TRAVAR o console.\n\nSe voce nao tem o HDD interno, nao podera instalar com seguranca.\n\nDeseja continuar mesmo assim (por sua conta e risco)?",
-                "Aviso" },
+                "Aviso", "Copiando predefinicoes EQ e AmpJack (xw.presets)..." },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -150,7 +155,7 @@ namespace AnyLink360Installer
                 "Disque monte sur ce PC (USB/SATA)", "Par FTP (reseau)",
                 "Donnees FTP (uniquement si vous choisissez FTP) :", "IP Xbox :", "Utilisateur :", "Mot de passe :",
                 "Selectionnez le slot DashLaunch pour AnyLink 360 :",
-                "Supprimer les plugins conflictuels (UsbdSecPatch/hiddriver) de TOUS les slots",
+                "Supprimer les plugins conflictuels (UsbdSecPatch / hiddriver / AmpJack xw,xa) de TOUS les slots",
                 "Vert = vide | Rouge = conflit. Choisissez \"Auto\" pour utiliser le premier slot vide, ou selectionnez un slot precis.",
                 "Progression de l'installation :", "Premier slot vide (recommande)", "(vide)", "[CONFLIT]",
                 "Configuration precedente supprimee (le plugin utilisera les valeurs par defaut).",
@@ -168,7 +173,7 @@ namespace AnyLink360Installer
                 "{0} -> HDD interne detecte (Fixed).\nCorrect : c'est ici que AnyLink 360 doit aller.",
                 "Entrez l'IP de la Xbox.", "Choisissez un lecteur.",
                 "La destination {0} n'est PAS le HDD interne.\n\nInstaller sur USB ou disque externe peut PLANTER la console.\n\nSi vous n'avez pas le HDD interne, vous ne pouvez pas installer en securite.\n\nVoulez-vous continuer quand meme (a vos risques) ?",
-                "Avertissement" },
+                "Avertissement", "Copie des presets EQ et AmpJack (xw.presets)..." },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -178,7 +183,7 @@ namespace AnyLink360Installer
                 "Disk, smontirovannyy na etom PK (USB/SATA)", "Cherez FTP (set)",
                 "Dannye FTP (tolko esli vy vybrali FTP):", "IP Xbox:", "Polzovatel:", "Parol:",
                 "Vyberite slot DashLaunch dlya AnyLink 360:",
-                "Udalit konfliktnyye plaginy (UsbdSecPatch/hiddriver) iz VSEKH slotov",
+                "Udalit konfliktnyye plaginy (UsbdSecPatch / hiddriver / AmpJack xw,xa) iz VSEKH slotov",
                 "Zelenyy = pustoy | Krasnyy = konflikt. Vyberite \"Auto\" dlya pervogo pustogo slota.",
                 "Progress ustanovki:", "Pervyy pustoy slot (rekomenduyetsya)", "(pustoy)", "[KONFLIKT]",
                 "Predydushchaya konfiguratsiya udalena (plugin budet ispolzovat znacheniya po umolchaniyu).",
@@ -196,7 +201,7 @@ namespace AnyLink360Installer
                 "{0} -> obnaruzhen vnutrenniy HDD (Fixed).\nVerno: syuda dolzhen ustanavlivatsya AnyLink 360.",
                 "Vvedite IP Xbox.", "Vyberite disk.",
                 "Naznacheniye {0} ne yavlyayetsya vnutrennim HDD.\n\nUstanovka na USB ili vneshniy disk mozhet zavisnut konsol.\n\nYesli u vas net vnutrennego HDD, vy ne smozhete ustanovit bezopasno.\n\nProdolzhit v lyubom sluchaye (na svoy risk)?",
-                "Preduprezhdeniye" },
+                "Preduprezhdeniye", "Kopirovanie presetov EQ i AmpJack (xw.presets)..." },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -206,7 +211,7 @@ namespace AnyLink360Installer
                 "Dysk zamontowany na tym komputerze (USB/SATA)", "Przez FTP (sieć)",
                 "Dane FTP (tylko jeśli wybierzesz FTP):", "IP Xbox:", "Użytkownik:", "Hasło:",
                 "Wybierz slot DashLaunch dla AnyLink 360:",
-                "Usuń konfliktujące pluginy (UsbdSecPatch/hiddriver) ze WSZYSTKICH slotów",
+                "Usuń konfliktujące pluginy (UsbdSecPatch / hiddriver / AmpJack xw,xa) ze WSZYSTKICH slotów",
                 "Zielony = pusty | Czerwony = konflikt. Wybierz \"Auto\" dla pierwszego pustego slotu.",
                 "Postęp instalacji:", "Pierwszy pusty slot (zalecane)", "(pusty)", "[KONFLIKT]",
                 "Poprzednia konfiguracja usunięta (plugin użyje wartości domyślnych).",
@@ -224,7 +229,7 @@ namespace AnyLink360Installer
                 "{0} -> wykryto wewnętrzny HDD (Fixed).\nPoprawnie: tutaj powinien być AnyLink 360.",
                 "Wpisz IP Xbox.", "Wybierz dysk.",
                 "Miejsce docelowe {0} nie jest wewnętrznym HDD.\n\nInstalacja na USB lub dysku zewnętrznym może zawiesić konsolę.\n\nJeśli nie masz wewnętrznego HDD, nie możesz zainstalować bezpiecznie.\n\nCzy chcesz kontynuować mimo to (na własne ryzyko)?",
-                "Ostrzeżenie" },
+                "Ostrzeżenie", "Kopiowanie presetów EQ i AmpJack (xw.presets)..." },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -234,7 +239,7 @@ namespace AnyLink360Installer
                 "Laufwerk an diesem PC gemountet (USB/SATA)", "Über FTP (Netzwerk)",
                 "FTP-Daten (nur bei FTP):", "Xbox-IP:", "Benutzer:", "Passwort:",
                 "Wählen Sie den DashLaunch-Slot für AnyLink 360:",
-                "Konflikt-Plugins (UsbdSecPatch/hiddriver) aus ALLEN Slots entfernen",
+                "Konflikt-Plugins (UsbdSecPatch / hiddriver / AmpJack xw,xa) aus ALLEN Slots entfernen",
                 "Grün = leer | Rot = Konflikt. Wählen Sie \"Auto\" für den ersten leeren Slot.",
                 "Installationsfortschritt:", "Erster leerer Slot (empfohlen)", "(leer)", "[KONFLIKT]",
                 "Vorherige Konfiguration entfernt (das Plugin verwendet Standardwerte).",
@@ -252,7 +257,7 @@ namespace AnyLink360Installer
                 "{0} -> interne HDD erkannt (Fixed).\nKorrekt: Hier sollte AnyLink 360 installiert werden.",
                 "Geben Sie die Xbox-IP ein.", "Wählen Sie ein Laufwerk.",
                 "Das Ziel {0} ist nicht die interne HDD.\n\nDie Installation auf USB oder externem Laufwerk kann die Konsole abstürzen lassen.\n\nWenn Sie keine interne HDD haben, können Sie nicht sicher installieren.\n\nMöchten Sie trotzdem fortfahren (auf eigenes Risiko)?",
-                "Warnung" }
+                "Warnung", "Kopiere EQ- & AmpJack-Presets (xw.presets)..." }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
@@ -268,7 +273,7 @@ namespace AnyLink360Installer
             BackColor = Bg;
             ForeColor = Color.White;
             Font = new Font("Segoe UI", 9.5f);
-            baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
+            baseDir = ResolvePayloadDir();
 
             BuildShell();
             BuildWelcomePage();
@@ -276,6 +281,56 @@ namespace AnyLink360Installer
             BuildConflictPage();
             BuildInstallPage();
             ShowPage(0);
+        }
+
+        private string ResolvePayloadDir()
+        {
+            string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
+            if (File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) ||
+                File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex")))
+            {
+                return exeDir;
+            }
+
+            try
+            {
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AnyLink360.payload.zip"))
+                {
+                    if (stream != null)
+                    {
+                        string tmp = Path.Combine(Path.GetTempPath(), "AnyLink360_Setup_" + Process.GetCurrentProcess().Id);
+                        if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                        Directory.CreateDirectory(tmp);
+                        string fullTmp = Path.GetFullPath(tmp) + Path.DirectorySeparatorChar;
+                        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                        {
+                            foreach (var entry in zip.Entries)
+                            {
+                                if (string.IsNullOrEmpty(entry.Name)) continue;
+                                string dst = Path.GetFullPath(Path.Combine(tmp, entry.FullName));
+                                if (!dst.StartsWith(fullTmp, StringComparison.OrdinalIgnoreCase)) continue;
+                                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                                using (var es = entry.Open())
+                                using (var fs = File.Create(dst))
+                                    es.CopyTo(fs);
+                            }
+                        }
+                        tempPayloadDir = tmp;
+                        return tmp;
+                    }
+                }
+            }
+            catch { }
+            return exeDir;
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            if (!string.IsNullOrEmpty(tempPayloadDir))
+            {
+                try { if (Directory.Exists(tempPayloadDir)) Directory.Delete(tempPayloadDir, true); } catch { }
+            }
         }
 
         // ----------------------------------------------------------------
@@ -587,6 +642,21 @@ namespace AnyLink360Installer
                         slotConflict[slotNum] = true;
                         conflicts.Add(Tuple.Create(slotName, "hiddriver360"));
                     }
+                    else if (Regex.IsMatch(path, @"(?:^|[\\/])xw\.xex(?:\s|$)", RegexOptions.IgnoreCase))
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "xw.xex (AmpJack)"));
+                    }
+                    else if (Regex.IsMatch(path, @"(?:^|[\\/])xa\.xex(?:\s|$)", RegexOptions.IgnoreCase))
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "xa.xex (AmpJack)"));
+                    }
+                    else if (path.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "BT360.xex (legacy)"));
+                    }
                 }
             }
 
@@ -622,13 +692,20 @@ namespace AnyLink360Installer
         private void BuildInstallPage()
         {
             lblP4Title = new Label { Text = T(19), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
-            progress = new ProgressBar { Location = new Point(8, 45), Width = 600, Height = 26, Style = ProgressBarStyle.Continuous };
-            lblLog = new Label
+            progress = new ProgressBar { Location = new Point(8, 45), Width = 600, Height = 26, Minimum = 0, Maximum = 100, Style = ProgressBarStyle.Continuous };
+            txtLog = new TextBox
             {
-                Location = new Point(8, 90), Size = new Size(600, 210), ForeColor = Color.LightGray,
-                AutoSize = false
+                Location = new Point(8, 86),
+                Size = new Size(600, 218),
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = Card,
+                ForeColor = Color.LightGray,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 9f)
             };
-            pages[3] = WrapPage(new Control[] { lblP4Title, progress, lblLog });
+            pages[3] = WrapPage(new Control[] { lblP4Title, progress, txtLog });
         }
 
         // ----------------------------------------------------------------
@@ -669,11 +746,17 @@ namespace AnyLink360Installer
                 return;
             }
             if (currentPage == 2) { ShowPage(3); RunInstall(); return; }
+            if (currentPage == 3)
+            {
+                if (progress.Value >= 100) Close();
+                else RunInstall();
+            }
         }
 
         private void ReadLaunchIni()
         {
             launchRaw = "";
+            launchFtpPath = "/Hdd1/launch.ini";
             if (useFtp)
             {
                 foreach (var root in new[] { "/Hdd1", "/Usb0", "/Usb1", "/IntMu" })
@@ -684,7 +767,6 @@ namespace AnyLink360Installer
                         launchRaw = System.Text.Encoding.UTF8.GetString(data);
                         if (launchRaw.StartsWith("\uFEFF")) launchRaw = launchRaw.Substring(1);
                         launchFtpPath = root + "/launch.ini";
-                        ftpRootPath = root;
                         break;
                     }
                     catch { }
@@ -702,6 +784,11 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void RunInstall()
         {
+            btnBack.Enabled = false;
+            btnNext.Enabled = false;
+            btnCancel.Enabled = false;
+            progress.Value = 0;
+            if (txtLog != null) txtLog.Clear();
             try
             {
                 // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
@@ -710,6 +797,7 @@ namespace AnyLink360Installer
                 // Sin pedir confirmacion.
                 CleanOldInstallation();
                 Log(T(23));
+                SetProgress(10);
 
                 Log(T(24));
                 string xex = rbRgh.Checked
@@ -717,13 +805,13 @@ namespace AnyLink360Installer
                     : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex");
                 if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
 
-                // Carpetas
+                // Carpetas base (incluye nxeart + aurora_assets dentro del Manager para cualquier dash)
                 string[] dirs = {
-                    "Apps", "Apps/AnyLink 360 Manager", "Apps/AnyLink 360", "Apps/AnyLink 360/firmware",
-                    "Aurora", "Aurora/Data", "Aurora/Data/GameData",
-                    "Aurora/Data/GameData/FFFF3601_00000000", "Aurora/Data/GameData/FFFF3601_00000189"
+                    "Apps", "Apps/AnyLink 360 Manager", "Apps/AnyLink 360 Manager/aurora_assets",
+                    "Apps/AnyLink 360", "Apps/AnyLink 360/firmware"
                 };
                 foreach (var d in dirs) { EnsureDir(d); }
+                SetProgress(18);
 
                 // Quitar conflictos
                 if (chkRemove.Checked && conflicts.Count > 0)
@@ -735,15 +823,22 @@ namespace AnyLink360Installer
                 // Plugin
                 Log(T(27));
                 PutFile(xex, "AnyLink360.xex");
+                SetProgress(30);
 
-                // Manager
-                string mgr = Path.Combine(baseDir, "Apps", "AnyLink 360 Manager", "default.xex");
+                // Manager (default.xex + nxeart universal + aurora_assets locales)
+                string mgrDirLocal = Path.Combine(baseDir, "Apps", "AnyLink 360 Manager");
+                string mgr = Path.Combine(mgrDirLocal, "default.xex");
                 if (File.Exists(mgr))
                 {
                     Log(T(28));
                     try
                     {
                         PutFile(mgr, "Apps/AnyLink 360 Manager/default.xex");
+                        string nxeartSrc = Path.Combine(mgrDirLocal, "nxeart");
+                        if (!File.Exists(nxeartSrc))
+                            nxeartSrc = Path.Combine(baseDir, "aurora_assets", "nxeart");
+                        if (File.Exists(nxeartSrc))
+                            PutFile(nxeartSrc, "Apps/AnyLink 360 Manager/nxeart");
                         Log(T(29));
                     }
                     catch (Exception ex)
@@ -755,18 +850,44 @@ namespace AnyLink360Installer
                 {
                     Log(T(31));
                 }
+                SetProgress(45);
 
-                // Aurora assets
-                string aurora = Path.Combine(baseDir, "Aurora");
-                if (Directory.Exists(aurora))
+                // Aurora assets dentro del Manager + carpetas existentes FFFF3601_* de Aurora
+                string assetSrcDir = null;
+                string[] assetCandidates = {
+                    Path.Combine(mgrDirLocal, "aurora_assets"),
+                    Path.Combine(baseDir, "aurora_assets"),
+                    Path.Combine(baseDir, "Aurora", "Data", "GameData", "FFFF3601_00000000")
+                };
+                foreach (var cand in assetCandidates)
                 {
-                    Log(T(32));
-                    foreach (var f in Directory.GetFiles(aurora, "*", SearchOption.AllDirectories))
+                    if (File.Exists(Path.Combine(cand, "GCFFFF3601.asset")))
                     {
-                        string rel = f.Substring(aurora.Length + 1).Replace('\\', '/');
-                        PutFile(f, "Aurora/" + rel);
+                        assetSrcDir = cand;
+                        break;
                     }
                 }
+                if (assetSrcDir != null)
+                {
+                    Log(T(32));
+                    foreach (var fn in new[] { "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset" })
+                    {
+                        string fp = Path.Combine(assetSrcDir, fn);
+                        if (File.Exists(fp))
+                            PutFile(fp, "Apps/AnyLink 360 Manager/aurora_assets/" + fn);
+                    }
+                    InstallAuroraGameDataAssets(assetSrcDir);
+                }
+                SetProgress(60);
+
+                // Presets EQ & AmpJack (xw.presets)
+                string presets = Path.Combine(baseDir, "Apps", "AnyLink 360", "xw.presets");
+                if (File.Exists(presets))
+                {
+                    Log(T(45));
+                    PutFile(presets, "Apps/AnyLink 360/xw.presets");
+                }
+                SetProgress(72);
 
                 // Firmware
                 string fw = Path.Combine(baseDir, "firmware");
@@ -778,15 +899,23 @@ namespace AnyLink360Installer
                         PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
                     }
                 }
+                SetProgress(90);
 
                 // launch.ini
                 RegisterPlugin();
                 Log(T(34));
-                progress.Value = 100;
+                SetProgress(100);
+                btnNext.Text = T(4);
             }
             catch (Exception ex)
             {
                 Log(Tf(35, ex.Message));
+            }
+            finally
+            {
+                btnBack.Enabled = true;
+                btnNext.Enabled = true;
+                btnCancel.Enabled = true;
             }
         }
 
@@ -797,7 +926,10 @@ namespace AnyLink360Installer
             {
                 string l = line.TrimEnd('\r');
                 if (l.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    Regex.IsMatch(l, @"(?:^|[\\/= \t])xw\.xex(?:\s|$)", RegexOptions.IgnoreCase) ||
+                    Regex.IsMatch(l, @"(?:^|[\\/= \t])xa\.xex(?:\s|$)", RegexOptions.IgnoreCase)) continue;
                 keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
@@ -805,13 +937,14 @@ namespace AnyLink360Installer
 
         private void RegisterPlugin()
         {
-            // 1. Quitar CUALQUIER entrada existente de AnyLink360.xex (en cualquier
-            //    slot) para evitar duplicados al reinstalar/actualizar.
+            // 1. Quitar CUALQUIER entrada existente de AnyLink360 o BT360.xex (en
+            //    cualquier slot o ruta) para evitar duplicados al reinstalar.
             var keep = new List<string>();
             foreach (var line in launchRaw.Split('\n'))
             {
                 string l = line.TrimEnd('\r');
-                if (l.IndexOf("AnyLink360.xex", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (l.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                 keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
@@ -828,7 +961,7 @@ namespace AnyLink360Installer
             if (target <= 0 || target > 5)
             {
                 Log(T(36));
-                PutText("launch.ini", launchRaw);
+                PutLaunchIni(launchRaw);
                 return;
             }
 
@@ -857,7 +990,7 @@ namespace AnyLink360Installer
                 launchRaw = "[Plugins]\r\n" + newLine + "\r\n" + launchRaw;
             }
             Log(Tf(37, target));
-            PutText("launch.ini", launchRaw);
+            PutLaunchIni(launchRaw);
         }
 
         // ----------------------------------------------------------------
@@ -887,27 +1020,56 @@ namespace AnyLink360Installer
 
         private void CleanOldInstallation()
         {
-            // Borra SIEMPRE la configuracion anterior (config/remap/kbm/log) para
-            // que el plugin arranque limpio con valores por defecto. Funciona en
-            // disco montado Y por FTP.
-            string[] cfgFiles = { "config.ini", "remap.ini", "kbm.ini", "AnyLink360.log" };
+            // Limpieza completa de cualquier rastro de versiones anteriores (v1.x, v2.x, BT360)
+            // para asegurar una instalacion limpia y compatibilidad total en disco o FTP.
+            string[] oldPlugins = {
+                "AnyLink360.xex", "Plugins/AnyLink360.xex",
+                "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex",
+                "Plugins/AnyLink360_RGH.xex", "Plugins/AnyLink360_RGH_JTAG.xex", "Plugins/AnyLink360_XeUnshackle.xex",
+                "BT360.xex", "Plugins/BT360.xex"
+            };
+            string[] cfgFiles = {
+                "config.ini", "remap.ini", "kbm.ini", "title_gate.ini", "title_seen.ini",
+                "xw.ini", "xw.presets", "AnyLink360.log", "manager.log", "bt360.ini", "bt360.log"
+            };
+            string[] mgrFiles = {
+                "default.xex", "nxeart", "manager.log",
+                "aurora_assets/GCFFFF3601.asset", "aurora_assets/BKFFFF3601.asset", "aurora_assets/GLFFFF3601.asset"
+            };
+
             if (useFtp)
             {
-                foreach (var f in cfgFiles)
-                {
-                    try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360/" + f); } catch { }
-                }
+                foreach (var p in oldPlugins) { try { FtpDeleteFile(ftpRootPath + "/" + p); } catch { } }
+                foreach (var f in cfgFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360/" + f); } catch { } }
+                foreach (var m in mgrFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360 Manager/" + m); } catch { } }
+                try { FtpDeleteFile(ftpRootPath + "/Apps/BT360 Manager/default.xex"); } catch { }
+                try { FtpDeleteFile(ftpRootPath + "/Apps/BT360/bt360.ini"); } catch { }
+                try { FtpDeleteFile(ftpRootPath + "/Apps/BT360/bt360.log"); } catch { }
             }
             else
             {
+                foreach (var p in oldPlugins)
+                {
+                    string fp = Path.Combine(driveRoot, p.Replace('/', '\\'));
+                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                }
                 string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
                 foreach (var f in cfgFiles)
                 {
-                    string p = Path.Combine(cfgDir, f);
-                    try { if (File.Exists(p)) File.Delete(p); } catch { }
+                    string fp = Path.Combine(cfgDir, f);
+                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
                 }
-                // Nota: NO se borran los assets de Aurora; el instalador los
-                // sobrescribe/copia (ambas carpetas 00000000 y 00000189).
+                string mgrDir = Path.Combine(driveRoot, "Apps", "AnyLink 360 Manager");
+                foreach (var m in mgrFiles)
+                {
+                    string fp = Path.Combine(mgrDir, m.Replace('/', '\\'));
+                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                }
+                foreach (var legacyDir in new[] { "BT360", "BT360 Manager" })
+                {
+                    string dp = Path.Combine(driveRoot, "Apps", legacyDir);
+                    try { if (Directory.Exists(dp)) Directory.Delete(dp, true); } catch { }
+                }
             }
         }
 
@@ -959,14 +1121,37 @@ namespace AnyLink360Installer
             }
         }
 
-        private void FtpUpload(string path, byte[] data)
+        private void PutLaunchIni(string text)
         {
+            if (useFtp)
+            {
+                FtpUpload(launchFtpPath, new System.Text.UTF8Encoding(false).GetBytes(text));
+            }
+            else
+            {
+                File.WriteAllText(Path.Combine(driveRoot, "launch.ini"), text, new System.Text.UTF8Encoding(false));
+            }
+        }
+
+        private FtpWebRequest MakeFtp(string path, string method)
+        {
+#pragma warning disable SYSLIB0014
             var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
+#pragma warning restore SYSLIB0014
             req.Credentials = new NetworkCredential(ftpUser, ftpPass);
-            req.Method = WebRequestMethods.Ftp.UploadFile;
+            req.Method = method;
             req.UseBinary = true;
             req.UsePassive = true;
             req.KeepAlive = false;
+            req.Proxy = null;
+            req.Timeout = 15000;
+            req.ReadWriteTimeout = 15000;
+            return req;
+        }
+
+        private void FtpUpload(string path, byte[] data)
+        {
+            var req = MakeFtp(path, WebRequestMethods.Ftp.UploadFile);
             req.ContentLength = data.Length;
             using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
             using (var r = (FtpWebResponse)req.GetResponse()) { }
@@ -974,12 +1159,7 @@ namespace AnyLink360Installer
 
         private byte[] FtpDownload(string path)
         {
-            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
-            req.Credentials = new NetworkCredential(ftpUser, ftpPass);
-            req.Method = WebRequestMethods.Ftp.DownloadFile;
-            req.UseBinary = true;
-            req.UsePassive = true;
-            req.KeepAlive = false;
+            var req = MakeFtp(path, WebRequestMethods.Ftp.DownloadFile);
             using (var resp = (FtpWebResponse)req.GetResponse())
             using (var ms = new MemoryStream())
             {
@@ -988,32 +1168,127 @@ namespace AnyLink360Installer
             }
         }
 
+        private void InstallAuroraGameDataAssets(string assetSrcDir)
+        {
+            var roots = new List<string>();
+            Action<string> addRoot = (cand) =>
+            {
+                if (string.IsNullOrWhiteSpace(cand)) return;
+                string n = cand.Trim().Replace('\\', '/').Trim('/');
+                if (n.Length == 0) return;
+                if (!roots.Any(x => string.Equals(x, n, StringComparison.OrdinalIgnoreCase)))
+                    roots.Add(n);
+            };
+
+            if (!string.IsNullOrEmpty(launchRaw))
+            {
+                foreach (var rawLine in launchRaw.Split('\n'))
+                {
+                    var m = Regex.Match(rawLine.TrimEnd('\r'), @"^\s*(?:Default|BUT_[A-Za-z0-9_]+)\s*=\s*(.+)$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string val = m.Groups[1].Value.Trim();
+                    int idx = val.IndexOf("Aurora.xex", StringComparison.OrdinalIgnoreCase);
+                    if (idx < 0) continue;
+                    string prefix = val.Substring(0, idx).Replace('\\', '/');
+                    if (prefix.IndexOf(':') >= 0 &&
+                        !prefix.StartsWith("Hdd:", StringComparison.OrdinalIgnoreCase) &&
+                        !prefix.StartsWith("Hdd1:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    prefix = Regex.Replace(prefix, @"^(?:Hdd1?:)", "", RegexOptions.IgnoreCase).Trim('/');
+                    addRoot(prefix);
+                }
+            }
+
+            foreach (var fb in new[] { "AuroraLaunch", "Aurora", "Apps/Aurora", "Dashboard/Aurora", "Aurora 0.7b", "Aurora 0.7b.2" })
+                addRoot(fb);
+
+            string[] assets = { "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset" };
+            foreach (var auroraRel in roots)
+            {
+                string gdRel = auroraRel + "/Data/GameData";
+                if (useFtp)
+                {
+                    foreach (var entry in FtpListNames(ftpRootPath + "/" + gdRel + "/"))
+                    {
+                        if (!entry.StartsWith("FFFF3601_", StringComparison.OrdinalIgnoreCase)) continue;
+                        foreach (var fn in assets)
+                        {
+                            string fp = Path.Combine(assetSrcDir, fn);
+                            if (File.Exists(fp))
+                                PutFile(fp, gdRel + "/" + entry + "/" + fn);
+                        }
+                    }
+                }
+                else
+                {
+                    string gdDir = Path.Combine(driveRoot, gdRel.Replace('/', '\\'));
+                    if (!Directory.Exists(gdDir)) continue;
+                    foreach (var sub in Directory.GetDirectories(gdDir, "FFFF3601_*"))
+                    {
+                        string folderName = Path.GetFileName(sub);
+                        foreach (var fn in assets)
+                        {
+                            string fp = Path.Combine(assetSrcDir, fn);
+                            if (File.Exists(fp))
+                                PutFile(fp, gdRel + "/" + folderName + "/" + fn);
+                        }
+                    }
+                }
+            }
+        }
+
+        private List<string> FtpListNames(string dirPath)
+        {
+            var names = new List<string>();
+            try
+            {
+                var req = MakeFtp(dirPath, WebRequestMethods.Ftp.ListDirectory);
+                using (var resp = (FtpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream()))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        string clean = line.Trim().TrimEnd('/').Replace('\\', '/');
+                        int slash = clean.LastIndexOf('/');
+                        if (slash >= 0) clean = clean.Substring(slash + 1);
+                        if (clean.Length == 0 || clean == "." || clean == "..") continue;
+                        names.Add(clean);
+                    }
+                }
+            }
+            catch { }
+            return names;
+        }
+
         private void FtpCommand(string path, string method)
         {
-            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
-            req.Credentials = new NetworkCredential(ftpUser, ftpPass);
-            req.Method = method;
-            req.UseBinary = true;
-            req.UsePassive = true;
-            req.KeepAlive = false;
+            var req = MakeFtp(path, method);
             using (var r = (FtpWebResponse)req.GetResponse()) { }
         }
 
         private void FtpDeleteFile(string path)
         {
-            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
-            req.Credentials = new NetworkCredential(ftpUser, ftpPass);
-            req.Method = WebRequestMethods.Ftp.DeleteFile;
-            req.UseBinary = true;
-            req.UsePassive = true;
-            req.KeepAlive = false;
+            var req = MakeFtp(path, WebRequestMethods.Ftp.DeleteFile);
             try { using (var r = (FtpWebResponse)req.GetResponse()) { } } catch { }
+        }
+
+        private void SetProgress(int value)
+        {
+            if (progress == null) return;
+            progress.Value = Math.Max(0, Math.Min(100, value));
+            Application.DoEvents();
         }
 
         private void Log(string text)
         {
-            lblLog.Text = (lblLog.Text + "\r\n" + text).TrimStart('\r', '\n');
-            if (progress.Value < 95) progress.Value += 10;
+            if (txtLog != null)
+            {
+                if (txtLog.TextLength > 0) txtLog.AppendText("\r\n");
+                txtLog.AppendText(text);
+            }
             Application.DoEvents();
         }
 

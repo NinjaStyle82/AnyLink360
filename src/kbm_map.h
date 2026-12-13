@@ -70,6 +70,7 @@ void Kbm_Reset();
 
 void Kbm_UpdateKeyboard(const HidKeyboardState& kb);
 void Kbm_UpdateMouse(const HidMouseState& ms);
+void Kbm_NotifyDeviceAttached();
 void Kbm_Tick(float dtMs);
 bool Kbm_GetPadState(HidPadState& out);
 bool Kbm_IsActive(); // teclado/raton vistos recientemente

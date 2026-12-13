@@ -24,6 +24,7 @@
 #include "overlay.h"
 #include "xbox_hooks.h"
 #include "title_gate.h"
+#include "ampjack_bridge.h"
 
 #ifdef _XBOX
 typedef LONG NTSTATUS;
@@ -406,7 +407,9 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // RGH/JTAG sin parche se aplica aqui. NUNCA en modo seguro (safe_mode=1),
     // que es el escape hatch para consolas con cuelgues de kernel/E71.
     if (!initCfg.safeMode) {
-        UsbdSec_EnsurePatch();
+        if (UsbdSec_EnsurePatch()) {
+            Compat_SetUsbdSecPatchActive(true);
+        }
         // XInputCapsPatch (dispew): mandos XInput de clase 2 reportan GAMEPAD
         // en vez de Unknown (arregla sticks/triggers en Aurora y rechazos de
         // apps). Solo build 17559 y con verificacion de opcode (fail-closed).
@@ -472,9 +475,16 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // dispositivo presente en el arranque nunca se reclama si esta desactivada.
     HidUsb_SetEnabled(initCfg.hidEnabled);
     HidUsb_SetGenericMode(initCfg.hidGeneric);
-    HidUsb_SetKeyboardMouse(initCfg.hidKeyboardMouse);
+    {
+        const bool kbmOn = initCfg.hidKeyboardMouse || Kbm_IsEnabled();
+        HidUsb_SetKeyboardMouse(kbmOn);
+        if (kbmOn && !Kbm_IsEnabled()) Kbm_SetEnabled(true);
+    }
     HidUsb_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
     BtHid_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
+
+    // 2b. Inicializar modulo AmpJack (GIP cableado/MT76 + audio de auriculares)
+    AmpJack_Initialize(initCfg.safeMode);
 
     // 3. Registrar driver USBD Bluetooth en kernel
     if (!btDriver.Initialize()) {
@@ -543,6 +553,9 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         LogInfo("[SAFE] Captura MEC omitida (audio del juego por HDMI/AV intacto).");
     } else if (!audioCapture.Initialize()) {
         LogInfo("Captura de audio del sistema no instalada (audio HDMI/AV intacto).");
+    }
+    if (!initCfg.safeMode) {
+        AmpJack_StartHooksAndThreads();
     }
 
     InterlockedExchange(&g_ipcReady, 1);
@@ -804,6 +817,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         }
         UsbAudio_TickPassive();
         HidUsb_TickPassive();
+        AmpJack_TickPassive();
         UpdateTitleGate();
         if (!initCfg.safeMode) {
             Xv_Tick();
@@ -814,6 +828,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
 
     InterlockedExchange(&g_ipcReady, 0);
+    AmpJack_Shutdown();
     Overlay_Shutdown();
     Xv_Shutdown();
     audioCapture.Shutdown();
@@ -1037,6 +1052,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetHidOptions(unsigned long
         HidUsb_SetEnabled((mask & 1u) != 0u);
         HidUsb_SetGenericMode((mask & 2u) != 0u);
         HidUsb_SetKeyboardMouse((mask & 4u) != 0u);
+        Kbm_SetEnabled((mask & 4u) != 0u);
         Xv_SetEnabled((mask & 8u) != 0u);
         if (g_cfgLockInit) {
             EnterCriticalSection(&g_cfgLock);

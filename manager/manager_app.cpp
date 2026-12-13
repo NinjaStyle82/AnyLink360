@@ -15,6 +15,17 @@
 #include <stdlib.h>
 #include <stdarg.h>
 
+typedef struct _ANSI_STRING_MGR {
+    USHORT Length;
+    USHORT MaximumLength;
+    PCHAR  Buffer;
+} ANSI_STRING_MGR, *PANSI_STRING_MGR;
+
+extern "C" HRESULT __stdcall ObCreateSymbolicLink(
+    PANSI_STRING_MGR SymbolicLinkName,
+    PANSI_STRING_MGR DeviceName
+);
+
 void ManagerLog(const char* fmt, ...) {
     static FILE* s_log = NULL;
     static bool s_tried = false;
@@ -143,7 +154,9 @@ static bool CheckPluginFileOnDisk() {
         "Usb0:\\AnyLink360.xex",
         "Usb1:\\AnyLink360.xex",
         "Usb2:\\AnyLink360.xex",
-        "Usb3:\\AnyLink360.xex"
+        "Usb3:\\AnyLink360.xex",
+        "IntMu:\\Plugins\\AnyLink360.xex",
+        "IntMu:\\AnyLink360.xex"
     };
     for (int i = 0; i < (int)(sizeof(kPaths) / sizeof(kPaths[0])); ++i) {
         DWORD attrs = GetFileAttributesA(kPaths[i]);
@@ -152,6 +165,233 @@ static bool CheckPluginFileOnDisk() {
         }
     }
     return false;
+}
+
+static bool EnsureDriveLink(const char* driveName, const char* devPath) {
+    char rootTest[32];
+    _snprintf(rootTest, sizeof(rootTest) - 1, "%s\\", driveName);
+    rootTest[sizeof(rootTest) - 1] = '\0';
+    DWORD attrs = GetFileAttributesA(rootTest);
+    if (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        return true;
+    }
+    char linkBuf[32];
+    char devBuf[64];
+    _snprintf(linkBuf, sizeof(linkBuf) - 1, "\\??\\%s", driveName);
+    linkBuf[sizeof(linkBuf) - 1] = '\0';
+    _snprintf(devBuf, sizeof(devBuf) - 1, "%s", devPath);
+    devBuf[sizeof(devBuf) - 1] = '\0';
+    ANSI_STRING_MGR linkStr = { (USHORT)strlen(linkBuf), (USHORT)(strlen(linkBuf) + 1), linkBuf };
+    ANSI_STRING_MGR devStr  = { (USHORT)strlen(devBuf),  (USHORT)(strlen(devBuf) + 1),  devBuf };
+    ObCreateSymbolicLink(&linkStr, &devStr);
+    attrs = GetFileAttributesA(rootTest);
+    return (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u);
+}
+
+static bool StrContainsNoCase(const char* hay, const char* needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    const size_t n = strlen(needle);
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < n && p[i]) {
+            char a = p[i];
+            char b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) break;
+            ++i;
+        }
+        if (i == n) return true;
+    }
+    return false;
+}
+
+static void AddUniqueAuroraRoot(char roots[24][128], int& count, const char* candidate) {
+    if (!candidate || !candidate[0] || count >= 24) return;
+    char norm[128];
+    _snprintf(norm, sizeof(norm) - 1, "%s", candidate);
+    norm[sizeof(norm) - 1] = '\0';
+    size_t len = strlen(norm);
+    while (len > 0 && (norm[len - 1] == '\\' || norm[len - 1] == '/' || norm[len - 1] == ' ' || norm[len - 1] == '\t')) {
+        norm[--len] = '\0';
+    }
+    if (len == 0) return;
+    for (int i = 0; i < count; ++i) {
+        if (_stricmp(roots[i], norm) == 0) return;
+    }
+    _snprintf(roots[count], 127, "%s", norm);
+    roots[count][127] = '\0';
+    ++count;
+}
+
+static bool CopyAssetFileIfNeeded(const char* srcPath, const char* dstPath) {
+    WIN32_FILE_ATTRIBUTE_DATA srcAttr;
+    if (!GetFileAttributesExA(srcPath, GetFileExInfoStandard, &srcAttr) ||
+        (srcAttr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ||
+        srcAttr.nFileSizeLow == 0u) {
+        return false;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA dstAttr;
+    if (GetFileAttributesExA(dstPath, GetFileExInfoStandard, &dstAttr) &&
+        (dstAttr.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u &&
+        dstAttr.nFileSizeLow > 4096u &&
+        dstAttr.nFileSizeLow == srcAttr.nFileSizeLow) {
+        return false;
+    }
+
+    DWORD attrs = GetFileAttributesA(dstPath);
+    if (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_READONLY) != 0u) {
+        SetFileAttributesA(dstPath, attrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+
+    FILE* in = fopen(srcPath, "rb");
+    if (!in) return false;
+    FILE* out = fopen(dstPath, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+
+    static unsigned char s_copyBuf[32768];
+    bool ok = true;
+    size_t total = 0;
+    for (;;) {
+        size_t rd = fread(s_copyBuf, 1, sizeof(s_copyBuf), in);
+        if (rd == 0) break;
+        if (fwrite(s_copyBuf, 1, rd, out) != rd) {
+            ok = false;
+            break;
+        }
+        total += rd;
+    }
+    fclose(in);
+    fclose(out);
+    return ok && total == srcAttr.nFileSizeLow;
+}
+
+static void SyncAuroraAssetsToConsole() {
+    EnsureDriveLink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
+    EnsureDriveLink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
+    EnsureDriveLink("Usb0:", "\\Device\\Mass0");
+    EnsureDriveLink("Usb1:", "\\Device\\Mass1");
+    if (!EnsureDriveLink("IntMu:", "\\Device\\BuiltInMuSfc")) {
+        EnsureDriveLink("IntMu:", "\\Device\\BuiltInMuMmcStorage");
+    }
+
+    static const char* kAssetSrcDirs[] = {
+        "game:\\aurora_assets",
+        "Hdd1:\\Apps\\AnyLink 360 Manager\\aurora_assets",
+        "Hdd:\\Apps\\AnyLink 360 Manager\\aurora_assets",
+        "Usb0:\\Apps\\AnyLink 360 Manager\\aurora_assets",
+        "Hdd1:\\Apps\\AnyLink 360\\aurora_assets",
+        "Hdd:\\Apps\\AnyLink 360\\aurora_assets"
+    };
+    const char* srcDir = NULL;
+    for (int i = 0; i < (int)(sizeof(kAssetSrcDirs) / sizeof(kAssetSrcDirs[0])); ++i) {
+        char probe[260];
+        _snprintf(probe, sizeof(probe) - 1, "%s\\GCFFFF3601.asset", kAssetSrcDirs[i]);
+        probe[sizeof(probe) - 1] = '\0';
+        DWORD a = GetFileAttributesA(probe);
+        if (a != 0xFFFFFFFFu && (a & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+            srcDir = kAssetSrcDirs[i];
+            break;
+        }
+    }
+    if (!srcDir) return;
+
+    char roots[24][128];
+    int rootCount = 0;
+    static const char* kIniPaths[] = {
+        "Hdd1:\\launch.ini", "Hdd:\\launch.ini", "Usb0:\\launch.ini", "Usb1:\\launch.ini"
+    };
+    for (int i = 0; i < (int)(sizeof(kIniPaths) / sizeof(kIniPaths[0])); ++i) {
+        FILE* f = fopen(kIniPaths[i], "r");
+        if (!f) continue;
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            char* s = line;
+            while (*s == ' ' || *s == '\t') ++s;
+            if (*s == '\0' || *s == ';' || *s == '#' || *s == '\r' || *s == '\n') continue;
+            bool isTarget = (_strnicmp(s, "Default", 7) == 0) || (_strnicmp(s, "BUT_", 4) == 0);
+            if (!isTarget) continue;
+            char* eq = strchr(s, '=');
+            if (!eq) continue;
+            char* val = eq + 1;
+            while (*val == ' ' || *val == '\t') ++val;
+            size_t vlen = strlen(val);
+            while (vlen > 0 && (val[vlen - 1] == '\r' || val[vlen - 1] == '\n' || val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) {
+                val[--vlen] = '\0';
+            }
+            if (!StrContainsNoCase(val, "aurora") || !StrContainsNoCase(val, ".xex")) continue;
+            char* lastSep = strrchr(val, '\\');
+            if (!lastSep) lastSep = strrchr(val, '/');
+            if (!lastSep) continue;
+            *lastSep = '\0';
+            char mapped[128];
+            if (_strnicmp(val, "Hdd:\\", 5) == 0 || _strnicmp(val, "Hdd:/", 5) == 0) {
+                _snprintf(mapped, sizeof(mapped) - 1, "Hdd1:\\%s", val + 5);
+            } else if (_strnicmp(val, "Usb:\\", 5) == 0 || _strnicmp(val, "Usb:/", 5) == 0) {
+                _snprintf(mapped, sizeof(mapped) - 1, "Usb0:\\%s", val + 5);
+            } else {
+                _snprintf(mapped, sizeof(mapped) - 1, "%s", val);
+            }
+            mapped[sizeof(mapped) - 1] = '\0';
+            AddUniqueAuroraRoot(roots, rootCount, mapped);
+        }
+        fclose(f);
+    }
+
+    static const char* kDrives[] = { "Hdd1:", "Usb0:", "Usb1:" };
+    static const char* kSubDirs[] = {
+        "AuroraLaunch", "Aurora", "Apps\\Aurora", "Dashboard\\Aurora", "Aurora 0.7b", "Aurora 0.7b.2"
+    };
+    for (int d = 0; d < 3; ++d) {
+        for (int s = 0; s < 6; ++s) {
+            char cand[128];
+            _snprintf(cand, sizeof(cand) - 1, "%s\\%s", kDrives[d], kSubDirs[s]);
+            cand[sizeof(cand) - 1] = '\0';
+            AddUniqueAuroraRoot(roots, rootCount, cand);
+        }
+    }
+
+    static const char* kAssetNames[3] = {
+        "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset"
+    };
+
+    for (int r = 0; r < rootCount; ++r) {
+        char gdPath[260];
+        _snprintf(gdPath, sizeof(gdPath) - 1, "%s\\Data\\GameData", roots[r]);
+        gdPath[sizeof(gdPath) - 1] = '\0';
+        DWORD gdAttr = GetFileAttributesA(gdPath);
+        if (gdAttr == 0xFFFFFFFFu || (gdAttr & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+            continue;
+        }
+        char pattern[260];
+        _snprintf(pattern, sizeof(pattern) - 1, "%s\\FFFF3601_*", gdPath);
+        pattern[sizeof(pattern) - 1] = '\0';
+        WIN32_FIND_DATAA fd;
+        HANDLE hFind = FindFirstFileA(pattern, &fd);
+        if (hFind == INVALID_HANDLE_VALUE) continue;
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            int updated = 0;
+            for (int a = 0; a < 3; ++a) {
+                char srcFile[260], dstFile[260];
+                _snprintf(srcFile, sizeof(srcFile) - 1, "%s\\%s", srcDir, kAssetNames[a]);
+                _snprintf(dstFile, sizeof(dstFile) - 1, "%s\\%s\\%s", gdPath, fd.cFileName, kAssetNames[a]);
+                srcFile[sizeof(srcFile) - 1] = '\0';
+                dstFile[sizeof(dstFile) - 1] = '\0';
+                if (CopyAssetFileIfNeeded(srcFile, dstFile)) {
+                    ++updated;
+                }
+            }
+            if (updated > 0) {
+                ManagerLog("[MANAGER] Synced Aurora assets to %s\\%s (%d files)", gdPath, fd.cFileName, updated);
+            }
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
 }
 
 struct InputState {
@@ -423,6 +663,10 @@ public:
 
     void Run() {
         ManagerLog("[MANAGER] Run enter");
+        __try {
+            SyncAuroraAssetsToConsole();
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
         if (!m_renderer.Initialize()) {
             ManagerLog("[MANAGER] renderer init FAILED; returning");
             return;
@@ -1065,8 +1309,12 @@ private:
             // Sin plugin el Manager sigue siendo usable para reintentar o
             // salir; antes B no hacia nada y parecia colgado.
             if (in.pressB) {
-                ManagerLog("[MANAGER] exit requested without plugin");
-                m_running = false;
+                if (m_screen != SCREEN_HUB) {
+                    m_screen = SCREEN_HUB;
+                } else {
+                    ManagerLog("[MANAGER] exit requested without plugin");
+                    m_running = false;
+                }
                 return;
             }
             if (in.pressA) {

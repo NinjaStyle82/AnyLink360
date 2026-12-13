@@ -1,27 +1,30 @@
-AnyLink 360 - Aurora Assets (Title ID: FFFF3601)
-=====================================================
+AnyLink 360 - Dashboard & Aurora Cover Art (Title ID: FFFF3601)
+================================================================
 
-Included RXEA .asset files (DXT5, native Xbox 360 format):
-- GCFFFF3601.asset : Full Box Cover (900x600)
-- BKFFFF3601.asset : Full Background Wallpaper (1280x720)
-- GLFFFF3601.asset : Game Icon (128x128) + Banner (512x128)
+1) Universal Dashboard Package (inside Manager folder — ALL Dashboards):
+   nxeart  (STFS LIVE package for Title ID FFFF3601)
+   Contains:
+   - nxebanner.png (420x95)
+   - nxebg.jpg     (1280x720 background)
+   - nxeboxart.jpg (219x300 front box art)
+   - nxecover.png  (900x600 full cover)
+   - nxeslot.jpg   (420x320 slot banner)
+   - Embedded 64x64 title icon
 
-Source PNG artwork:
-- cover_full_900x600.png
-- background_1280x720.png
-- banner_512x128.png
-- icon_128x128.png
+   Place `nxeart` directly inside `Apps\AnyLink 360 Manager\nxeart` next to
+   `default.xex`. Compatible with Aurora, Freestyle Dash 3 (FSD3), NXE,
+   Series360, XeXMenu, and any dashboard supporting Xbox 360 NXE art.
 
-Installation for Aurora Dashboard:
-Copy the folder:
-  GameData\
-into your Aurora Data directory:
-  <AuroraPath>\Data\GameData\
+2) Native Aurora RXEA .asset files (placed in `Apps\AnyLink 360 Manager\aurora_assets\`):
+   - GCFFFF3601.asset : Full Box Cover (900x600)
+   - BKFFFF3601.asset : Full Background Wallpaper (1280x720)
+   - GLFFFF3601.asset : Game Icon (128x128) + Banner (512x128)
 
-Both database-version folders are included so Aurora detects the assets on any
-Xbox (Aurora uses <TitleID>_<Version> and the version can be 00000000 or 00000189):
-  GameData\FFFF3601_00000000\   (version from the XEX header)
-  GameData\FFFF3601_00000189\   (legacy/backward-compatible)
+   The Windows Setup (`AnyLink360_Installer.exe`) AND AnyLink 360 Manager itself
+   automatically detect your real Aurora path from `launch.ini` (such as
+   `AuroraLaunch\`, `Aurora\`, `Apps\Aurora\`, etc.) and replace any 2 KB
+   stub `.asset` files inside `<AuroraDir>\Data\GameData\FFFF3601_*\`.
 
-Aurora detects all cover, background, icon, and banner assets automatically
-for AnyLink 360 Manager (Title ID FFFF3601).
+Manual Aurora Copy (only if needed):
+   Find the `FFFF3601_<DbId>` folder inside `<AuroraPath>\Data\GameData\`
+   and copy `GCFFFF3601.asset`, `BKFFFF3601.asset`, `GLFFFF3601.asset` into it.

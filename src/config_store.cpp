@@ -53,7 +53,8 @@ const StorageCandidate kStorageCandidates[] = {
     { "Usb1:",  "\\Device\\Mass1" },
     { "Usb2:",  "\\Device\\Mass2" },
     { "Usb3:",  "\\Device\\Mass3" },
-    { "IntMu:", "\\Device\\BuiltInMuSfc" }
+    { "IntMu:", "\\Device\\BuiltInMuSfc" },
+    { "IntMu:", "\\Device\\BuiltInMuMmcStorage" }
 };
 
 void SetDefaultConfig(AnyLinkConfig& cfg) {
@@ -82,7 +83,7 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.btOhciRescan = false; // seguridad: no resetear puertos OHCI ajenos
     cfg.btLastCtrl = 0xFF;
     cfg.btLastPort = 0xFF;
-    cfg.btBleEnabled = true; // BLE/HOGP: Xbox Series X|S y mandos LE (escaneo de bajo duty)
+    cfg.btBleEnabled = false; // BLE/HOGP opt-in: evita saturar dongles CSR/antiguos en el arranque
     // Los mandos HID conocidos se capturan por defecto para que funcionen sin
     // tener que activar nada en el Manager. Teclado/raton y HID desconocido
     // siguen siendo opt-in para no quitar la entrada nativa.
@@ -223,6 +224,11 @@ bool ExtractPluginLoadDrive(void* pluginModuleHandle, char* outDrive, int outDri
         } else if (wcsstr(wbuf, L"Harddisk0") != NULL || wcsstr(wbuf, L"Hdd:") != NULL) {
             if (EnsureSymbolicLinkMounted("Hdd:", "\\Device\\Harddisk0\\Partition1")) {
                 _snprintf(outDrive, outDriveSize, "Hdd:");
+                return true;
+            }
+        } else if (wcsstr(wbuf, L"BuiltInMuMmc") != NULL) {
+            if (EnsureSymbolicLinkMounted("IntMu:", "\\Device\\BuiltInMuMmcStorage")) {
+                _snprintf(outDrive, outDriveSize, "IntMu:");
                 return true;
             }
         } else if (wcsstr(wbuf, L"BuiltInMuSfc") != NULL || wcsstr(wbuf, L"IntMu:") != NULL) {

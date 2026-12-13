@@ -1,0 +1,157 @@
+========================================================================
+ANYLINK 360 — VERSIÓN 3.0
+LISTA COMPLETA DE BUGS CORREGIDOS Y NUEVAS FUNCIONES
+========================================================================
+
+------------------------------------------------------------------------
+1. BUGS CORREGIDOS EN v3.0
+------------------------------------------------------------------------
+
+[CRÍTICO] Congelamiento total (hard freeze) al conectar o cambiar mandos terceros sin dongle Bluetooth
+  - Archivo: src/usb_bt_driver.cpp
+  - Problema: Cuando no había adaptador Bluetooth conectado, el sondeo en frío (ProbeAndAttachColdBootDongle / IsColdBootBtCandidate) abría EP0 sobre dispositivos ajenos ya activos (mandos GameSir, PS3, PS4, PS5, Switch, 8BitDo, genéricos) y encolaba UsbdQueueCloseDefaultEndpoint pasando una variable local de pila (Use-After-Return en DPC) tanto en ColdBootReadConfigDescriptor como en ResetRootHubPortUsbd.
+  - Solución: Eliminado el sondeo EP0 sobre mandos y dispositivos de HidUsb/UsbAudio (solo se lee EP0 en adaptadores Bluetooth conocidos o clase 0xE0/0x01/0x01), y sustituidos los TRB de pila por buffers estáticos alineados con espera de cancelación y cierre completo antes de retornar.
+
+[CRÍTICO] Congelamiento y corrupción USBD por llamada no solicitada y doble UsbdRemoveDeviceComplete
+  - Archivos: src/usb_hid.cpp, src/usb_hid.h, src/usb_audio.cpp
+  - Problema: Al fallar la inicialización de un dispositivo HID/Audio o al ignorar una interfaz vendor sin controles (ej. dongle GameSir 0x3537:0x2106 if=0), AdvanceClose invocaba UsbdRemoveDeviceComplete antes de que el kernel/USBD llamara a RemoveDevice, dejando el slot sin dueño y disparando un segundo UsbdRemoveDeviceComplete al desconectar o cambiar de modo el mando.
+  - Solución: Añadido seguimiento atómico removeRequestedByUsbd y tabla/estacionamiento seguro (g_parkedDevices / g_uaParkedDevice) con endpoints cerrados; UsbdRemoveDeviceComplete solo se invoca cuando USBD solicita realmente RemoveDevice.
+
+[CRÍTICO] Secuestro indebido de mandos XInput terceros en consolas RGH/JTAG y filtro 0x045E:0x028E
+  - Archivos: src/compat.h, src/compat.cpp, src/main.cpp, src/usb_filter.cpp
+  - Problema: Compat_Scan() se ejecutaba antes de UsbdSec_EnsurePatch(), dejando Compat_IsUsbdSecPatchActive() en false en RGH/JTAG, por lo que UsbFilter_ShouldClaim reclamaba todos los mandos XInput (FF/5D/01) quitándoselos al driver nativo. Además, 0x045E:0x028E estaba añadido en Is24GHzDongle/isGuliKitXinput, interceptando el PID estándar de mandos Xbox 360 cableados oficiales.
+  - Solución: Sincronizado Compat_SetUsbdSecPatchActive(true) justo tras UsbdSec_EnsurePatch() y eliminado 0x045E:0x028E de UsbFilter_Is24GHzDongle/isGuliKitXinput para respetar el driver XInput nativo (mandos Xbox 360 oficiales, GameSir Nova Lite / G4 Pro y GuliKit Hyperlink 2 en modo XInput).
+
+Rechazo de dispositivos compuestos IAD (0xEF) y reseteo de interfaces hermanas en USB compuesto
+  - Archivos: src/usb_hid.cpp, src/usb_bt_driver.cpp
+  - Problema: IsSafeForHidOrAudio y HidUsb_AddDevice rechazaban bDeviceClass=0xEF aunque UsbFilter_ShouldClaim los aceptara para XInput/GIP; además, RunInitSequence emitía SET_CONFIGURATION(1) incondicionalmente, reseteando data toggles e interfaces hermanas (ej. GameSir o DualSense UAC1+HID).
+  - Solución: Consistencia vía HidUsb_HasPendingMatchEx y HidUsb_DiscardPendingMatch entre MatchDevice y AddDevice, y verificación de GET_CONFIGURATION antes de enviar SET_CONFIGURATION(1).
+
+Regresión con dongles 2.4 GHz frente a BT360 (issues #24 y #25)
+  - Archivos: src/usb_filter.cpp, src/hid_parse.cpp
+  - Problema: Con UsbdSecPatch activo, ciertos dongles 2.4 GHz que el driver nativo no maneja dejaron de reclamarse.
+  - Solución: Añadida UsbFilter_Is24GHzDongle para reclamar específicamente 0x2563:0x0404 (iPega PG-9218 / shanwan, issue #24) y 0x3537:0x100B (GameSir Cyclone 2, issue #25) junto con sus perfiles en kHidProfiles.
+
+Protocolo patchram de firmware Realtek (0xFC20) y pérdida de *_config.bin
+  - Archivo: src/usb_bt_driver.cpp
+  - Problema: El envío Realtek requería índice de 7 bits con flag 0x80 en el último fragmento y concatenación del archivo *_config.bin; además, cuando fwSize % 252 != 0 (ej. rtl8761b_fw.bin, rtl8761bu_fw.bin, rtl8761cu_fw.bin), el último bloque entraba solo a lectura de firmware y descartaba *_config.bin.
+  - Solución: Implementado índice cíclico de 7 bits + bit 0x80 final, buffer cfg ampliado a 256 bytes y concatenación continua [firmware | config] incluso a través de la frontera de 252 bytes.
+
+Seguridad de memoria en parser HID y buffers USB
+  - Archivos: src/hid_parse.cpp, src/usb_hid.cpp
+  - Problema: CollectFields, Hid_DecodeKeyboard y Hid_DecodeMouse validaban contra HID_MAX_REPORT_BYTES (64) en lugar de dataLen, permitiendo lecturas fuera de límites en reportes cortos; los buffers ctrlData y outBuf de 64 B eran insuficientes para informes DS4 de 78 B; OnHidCloseComplete y la cancelación en SendInterruptOut carecían de retorno/espera completa.
+  - Solución: Límites acotados a min(dataLen, HID_MAX_REPORT_BYTES), ctrlData/outBuf ampliados a 128 B, firma LONG en OnHidCloseComplete, espera tras pCancelAsync y stubs !_XBOX completos.
+
+Vibración (rumble) de DualShock 4 (PS4) y DualSense (PS5) por cable USB y BT
+  - Archivos: src/hid_parse.cpp, src/usb_hid.cpp, src/bt_hid.cpp
+  - Problema: Mandos PS4 PID 0x054C:0x05C5 caían en familia HID genérica; informe USB PS4 0x05 usaba valid_flag0=0xFF; DualSense USB 0x02 / BT 0x31 carecían de valid_flag2=0x04 (COMPATIBLE_VIBRATION2 exigido en firmware >= 0x0224) y no había fallback de Interrupt OUT a Control SET_REPORT.
+  - Solución: Añadido perfil PS4 para 0x054C:0x05C5; corregido valid_flag0=0x07 en DS4 USB; consulta Feature Report 0x20 y envío de valid_flag2 (0x04|0x02) + Player LEDs/RGB en DualSense USB y BT; añadido fallback automático Interrupt OUT -> Control SET_REPORT(0x05 / 0x02).
+
+Teclado y ratón USB (KBM) en Aurora y juegos
+  - Archivos: src/usb_bt_driver.cpp, src/usb_filter.cpp, src/usb_hid.cpp, src/hid_parse.cpp, src/kbm_map.h, src/kbm_map.cpp, src/main.cpp
+  - Problema: El driver nativo de teclado de Xbox 360 precedía a AnyLink 360 en K_DRIVER_LIST (limitando teclados a Guía/DashLaunch); el filtro VID bloqueaba marcas no-mando si hid_generic=0; Hid_DecodeKeyboard/Mouse devolvían true con fieldCount=0 impidiendo Boot Protocol y Kbm_IsReady() esperaba la primera pulsación.
+  - Solución: Promoción de AnyLink 360 a la cabeza de K_DRIVER_LIST vía DPC en USBD; aceptación de interfaces KBM de cualquier marca cuando hid_keyboard_mouse=1; fallback SET_PROTOCOL(0) Boot HID + ajuste Y invertido en Hid_DecodeMouseBoot y vinculación inmediata con Kbm_NotifyDeviceAttached() + sincronización bidireccional config.ini/kbm.ini.
+
+Idiomas Polaco (PL) y Alemán (DE) en plugin y Manager
+  - Archivos: src/anylink_ipc.h, src/lang.h, src/lang.cpp, src/config_store.h, src/config_store.cpp, src/main.cpp, manager/i18n.h, manager/i18n.cpp, manager/manager_app.cpp
+  - Problema: Límites fijos antiguos (4 o 5) impedían seleccionar, sincronizar, guardar o recibir por IPC los nuevos idiomas 5 (PL) y 6 (DE).
+  - Solución: Actualizados a LANG_COUNT=7, ML_COUNT=7 y rango config <= 6 en todos los módulos.
+
+Carátulas universales (cualquier dashboard) y empaquetado del ZIP
+  - Archivos: aurora_assets/nxeart, Apps/AnyLink 360 Manager/nxeart, Apps/AnyLink 360 Manager/aurora_assets/*.asset, manager/manager_app.cpp, AnyLink360_Manager_v3.0.zip
+  - Problema: Los assets anteriores estaban en rutas fijas Hdd1:\Aurora\Data\GameData\FFFF3601_00000000 y 00000189; si Aurora estaba en otra carpeta (ej. AuroraLaunch) con otro Id de content.db (ej. FFFF3601_0000018C), o si se usaba Freestyle Dash/NXE/Series360, las carátulas no aparecían.
+  - Solución: Generado paquete STFS LIVE `nxeart` para TitleID 0xFFFF3601 colocado directamente en `Apps\AnyLink 360 Manager\` (compatible con Aurora, FSD3, NXE, Series360 y XeXMenu sin depender del dashboard), junto con `aurora_assets\*.asset` en la misma carpeta del Manager y auto-sincronización en `SyncAuroraAssetsToConsole()` + instalador leyendo la ruta real de Aurora desde `launch.ini`; ZIP con rutas en barra normal (/) para evitar fallos en ZArchiver (issue #24).
+
+Instalador de Windows (AnyLink360_Installer.cs / .ps1)
+  - Solución: Corregido encoding UTF-8 en subida FTP de launch.ini (antes ASCII corrompía BOM), bug off-by-one en selección de slot (elegir plugin5 escribía plugin4), prevención de entradas duplicadas de AnyLink360.xex en launch.ini, saltos CRLF en limpieza de conflictos y salto de línea correcto tras [Plugins].
+
+------------------------------------------------------------------------
+2. NUEVAS FUNCIONES EN v3.0
+------------------------------------------------------------------------
+
+Carga automática de firmware Bluetooth (BT 4.0 a 5.3 / 6.0)
+  - Archivos: src/bt_chipset_db.cpp, src/usb_bt_driver.cpp, firmware/*
+  - Descripción: Carga automática de parches al inicializar adaptadores Realtek (vía HCI 0xFC20 + *_config.bin) y Broadcom (.hcd mediante comandos HCI), incluyendo 36 archivos en firmware\ (RTL8723A/B/D, RTL8761A/B/BU/CU, RTL8821A/C, RTL8822B/C, RTL8851B, RTL8852A/B/C, RTL8922A, BCM20702A1 0a5c:21e6/21e8 y BCM43142A0 0a5c:21d7).
+
+Compatibilidad ampliada de mandos y dongles
+  - RedOctane / Harmonix (VID 0x12BA): soporte para guitarras y baterías Guitar Hero / Rock Band PS3 (pedido de Reddit).
+  - Dongles 2.4 GHz específicos: iPega PG-9218 / shanwan (0x2563:0x0404) y GameSir Cyclone 2 (0x3537:0x100B).
+  - Bluetooth Broadcom ampliado en tabla de chipsets (0x0A5C:0x21E8, 0x21E6 y 0x21D7).
+
+7 idiomas completos
+  - Plugin, notificaciones en consola, Manager e instalador de Windows disponibles en: Inglés (por defecto), Español, Portugués, Francés, Ruso, Polaco y Alemán.
+
+Instalador GUI Setup standalone para Windows (AnyLink360_Installer.exe)
+  - Fuente: installer/src/AnyLink360Installer.cs (.NET 9 WinForms single-file + payload.zip embebido)
+  - Funciones:
+    * Ejecutable Setup único y autónomo (~3.5 MB) con payload embebido (AnyLink360_RGH.xex, AnyLink360_XeUnshackle.xex, Manager default.xex, nxeart universal, 3 archivos aurora_assets/*.asset, Apps/AnyLink 360/xw.presets y los 36 firmwares Bluetooth), también compatible con archivos sueltos junto al .exe.
+    * Asistente visual traducido a 7 idiomas (EN por defecto) con registro desplazable y barra de progreso real por etapas.
+    * Detección/elección del tipo de exploit (RGH/JTAG vs ABadAvatar+XeUnshackle).
+    * Instalación directa en HDD montado o por FTP, bloqueando discos USB/externos para evitar cuelgues (fuerza destino /Hdd1 aunque launch.ini resida en /Usb0 en consolas ABadAvatar+XeUnshackle).
+    * Visualización de las 5 ranuras de DashLaunch (plugin1..plugin5) marcando conflictos en rojo y huecos libres en verde, con asignación automática o manual.
+    * Detección y limpieza de plugins conflictivos (UsbdSecPatch, hiddriver360 y AmpJack xw.xex/xa.xex) y eliminación previa de config.ini/remap.ini/kbm.ini/AnyLink360.log para arranque limpio.
+    * Copia automática del plugin correcto, Manager, presets EQ/AmpJack (xw.presets), carátulas de Aurora y carpeta firmware\.
+
+Audio por jack de 3.5 mm en mandos PS4 / PS5 (EXPERIMENTAL)
+  - Archivos: src/usb_hid.cpp, src/bt_hid.cpp, src/usb_audio.cpp, src/main.cpp, src/anylink_ipc.h, manager/manager_app.cpp
+  - Descripción: Toggle "DS4 AUDIO" en Configuración avanzada del Manager (ds4_audio_enabled=1 en config.ini, ordinal IPC 49):
+    * DualShock 4 por USB: envío por informe 0x11 (78 bytes) de PCM real 48 kHz mono (o tono 440 Hz si no hay captura activa).
+    * DualShock 4 por Bluetooth: codificación SBC 32 kHz (16 bloques, 8 subbandas, bitpool 8) empaquetada en informe 0x11 con CRC32.
+    * DualSense (PS5) por USB: permitido el reclamo de su interfaz UAC1 real (4 canales 48 kHz: speaker L/R + haptic L/R) sin bloquear su HID.
+
+Documentación y requisitos actualizados
+  - Archivos: README.md, RELEASE_NOTES_v3.0.md
+  - Descripción: Aclaración explícita de que se requiere adaptador Bluetooth USB para controles/audio BT, instalación limpia recomendada y obligación de instalar plugin y Manager en el HDD interno (Hdd1:).
+
+------------------------------------------------------------------------
+3. ISSUES DE GITHUB Y REDDIT ATENDIDOS
+------------------------------------------------------------------------
+
+- GitHub #18: Realtek 2550:8761 no escanea en Trinity -> carga de firmware rtl8761b_fw.bin + rtl8761b_config.bin.
+- GitHub #23: TP-Link UB500 (RTL8761B) -> firmware RTL8761B incluido y concatenación 0xFC20 corregida.
+- GitHub #24: iPega PG-9218 (0x2563:0x0404) y error ZIP en Android -> dongle 2.4 GHz reclamado + perfil HID Android + ZIP con "/".
+- GitHub #25: GameSir Cyclone 2 (0x3537:0x100B) y GuliKit Hyperlink 2 (0x045E:0x028E XInput) -> Cyclone 2 reclamado y GuliKit respetado en driver nativo sin secuestro ni congelamiento.
+- Reddit: TP-Link UB600 (RTL8761BUV -> firmware rtl8761bu), RedOctane 0x12BA (Guitar Hero/Rock Band), vibración DS4 USB (bytes 4-5), análisis de consolas Trinity, instalador GUI para Windows y nota de adaptador Bluetooth en README.
+
+------------------------------------------------------------------------
+4. INTEGRACIÓN COMPLETA DE AMPJACK EN v3.0 (COMPILADO)
+------------------------------------------------------------------------
+
+Se integró la suite completa de Roasted-Codes/AmpJack en el mismo binario de AnyLink 360 (variantes RGH/JTAG y ABadAvatar+XeUnshackle) compartiendo un único driver USBD, virtualizador XInput y captura de audio MEC:
+
+- Mandos Xbox One / Series X|S por cable GIP (FF/47/D0) + audio jack 3.5 mm:
+  * Autenticación ECDH P-256 (micro-ecc), soporte completo P1-P4 sin duplicidad con HidUsb y vibración gobernada por la configuración por perfil de XAM.
+  * Audio bidireccional isócrono para auriculares y micrófono conectados al jack de 3.5 mm del mando (XVoiced + categoría 1 en XAM).
+- Adaptador Inalámbrico Xbox para Windows (MT76, 045E:02FE y 045E:02E6):
+  * Integrado para emparejar hasta 4 mandos inalámbricos Xbox One / Series X|S (requiere copiar xone_dongle_02fe.bin / xone_dongle_02e6.bin en Hdd1:\Apps\AnyLink 360\firmware\ usando el script incluido get-firmware-xbox-wireless.ps1).
+- Procesamiento DSP, Ecualizador, Surround 5.1, HUD en juego y Team Voice:
+  * Balance Juego/Chat estilo MixAmp, volumen maestro, sidetone con guarda anti-acoplamiento, puerta de ruido AUTO y AGC de micrófono, prueba de micrófono/grabación y ajustes persistentes por perfil (XUID).
+  * Ecualizador de 5 bandas + CUSTOM de 3 bandas leyendo xw.presets (presets ZaliaS / The ZEFERENCE incluidos en Apps\AnyLink 360\xw.presets).
+  * Surround Virtual 5.1 (HRTF SADIE II) alimentado desde el tap 6ch planar de AudioCapture (MecAudioCallback).
+  * Panel HUD renderizado sobre VdSwap mediante el botón Share + cruceta/bumpers.
+  * Chat de voz por red local UDP (Team Voice) compartido entre consolas/puente PC.
+- Verificación técnica de compilación:
+  * Imports estáticos: exclusivamente xboxkrnl.exe en RGH/JTAG y XeUnshackle.
+  * Imagen XEX2: LoadAddr 0x91D00000, ImageSize 0xF3000 (RGH/JTAG) / 0xF2000 (XeUnshackle), ambos < 0xF8000.
+
+------------------------------------------------------------------------
+5. CORRECCIONES DE FEEDBACK REDDIT v2.0 APLICADAS EN v3.0
+------------------------------------------------------------------------
+
+- Parser EPATCH v1 Realtek (src/usb_bt_driver.cpp, src/bt_chipset_db.cpp): consulta 0xFC6D (ROM_VERSION + 1), selecciona el parche exacto, sustituye fw_version y concatena rtl8761bu_config.bin USB por defecto; autodeteccion universal para dongles Realtek (mfgId 0x005D) incluidos TP-Link UB600, UB500 y ASUS USB-BT500.
+- Estabilidad de escaneo Bluetooth y BLE opt-in (src/config_store.cpp, src/usb_bt_driver.cpp): btBleEnabled=false por defecto, bloqueo BLE en CSR clones / HCI < 4.0, parada BLE antes de Inquiry, tope de 32 eventos HCI por tick y limite de nombres remotos (1500 ms, max 6).
+- Cuelgue a los 1-2 min en ABadAvatar + Corona y conflictos AmpJack (src/ampjack/xbox360/xw_plugin.c, src/compat.cpp): xw_bridge_boot_rescan desactivado en XeUnshackle (ANYLINK_INCLUDE_USBDSEC=0), find_unrecognized_device filtrado solo a GIP/MT76 y deteccion de xw.xex/xa.xex en launch.ini.
+- Xbox Series USB-C y boton Guia sin perdida de entrada (src/xinput_virtual.cpp): BindSlot conserva el enlace de XamUserBindDeviceCallback y Hook_XamInputGetState añade fallback a P1 cuando el juego consulta jugador 0.
+- Hitbox DInput sin reinicios + dongles compuestos 2.4 GHz + RedOctane (src/usb_filter.cpp, src/usb_hid.cpp, src/hid_parse.cpp): soporte IAD 0xEF para HID y dongles XInput 2.4G compuestos (Super Nova / Vader 4 Pro / 8BitDo / Cyclone 2), guarda contra paquetes genericos de rumble con motor 0 al conectar y perfiles GP2040-CE / Brook / RedOctane 0x12BA.
+- Adaptador Apple USB-C a 3.5 mm (src/usb_audio.cpp): unmute automatico y ganancia 0 dB en Feature Unit UAC1.
+- Consolas 4 GB Corona/Slim E IntMu: y Manager (src/config_store.cpp, manager/ipc_client.cpp, manager/manager_app.cpp): soporte para \Device\BuiltInMuMmcStorage, deteccion de plugins renombrados y salida segura con B solo desde HUB.
+
+------------------------------------------------------------------------
+5. NOTAS Y ESTADO
+------------------------------------------------------------------------
+
+- La función experimental de audio por jack 3.5 mm para DualShock 4 y DualSense (ds4_audio_enabled=1) se mantiene activa junto a la suite completa de AmpJack para mandos Xbox GIP/MT76.
+- Los archivos binarios propietarios de firmware del adaptador inalámbrico MT76 (02FE/02E6) no se distribuyen en el paquete: ejecuta get-firmware-xbox-wireless.ps1 en Windows para descargarlos e instalarlos en Hdd1:\Apps\AnyLink 360\firmware\.
+- Créditos y licencias de terceros (GPL-3.0, SADIE II Apache-2.0, ZEFERENCE presets, micro-ecc BSD-2-Clause, xone GPL-2.0+) documentados en AMPJACK_NOTICE.txt.
+- Restricción confirmada: el plugin y el Manager deben residir siempre en el disco duro interno (Hdd1:), nunca en la unidad USB de arranque de ABadAvatar/XeUnshackle.
+========================================================================

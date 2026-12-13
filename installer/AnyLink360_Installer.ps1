@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 #  AnyLink 360 v3.0 — Windows Installer
 # ----------------------------------------------------------------------------
 #  Installs the AnyLink 360 plugin + Manager onto an Xbox 360 internal HDD,
@@ -66,8 +66,11 @@ $pluginSrc = if ($variant -eq "1") {
 }
 if (-not (Test-Path $pluginSrc)) { Write-Err "Missing plugin file: $pluginSrc"; exit 1 }
 
-$managerSrc = Join-Path $ScriptDir "Apps\AnyLink 360 Manager\default.xex"
-$auroraSrc  = Join-Path $ScriptDir "Aurora"
+$managerSrc   = Join-Path $ScriptDir "Apps\AnyLink 360 Manager\default.xex"
+$nxeartSrc    = Join-Path $ScriptDir "Apps\AnyLink 360 Manager\nxeart"
+if (-not (Test-Path $nxeartSrc)) { $nxeartSrc = Join-Path $ScriptDir "aurora_assets\nxeart" }
+$assetDirSrc  = Join-Path $ScriptDir "Apps\AnyLink 360 Manager\aurora_assets"
+if (-not (Test-Path $assetDirSrc)) { $assetDirSrc = Join-Path $ScriptDir "aurora_assets" }
 
 # ---------------------------------------------------------------------------
 # 2. Determine the destination (mounted drive or FTP)
@@ -219,6 +222,23 @@ function Test-XboxInternalHdd {
     }
 }
 
+function Remove-XboxFile {
+    param([string]$RelPath)
+    $rel = $RelPath -replace '\\','/'
+    if ($mode -eq "drive") {
+        $p = Join-Path $destRoot ($rel -replace '/','\')
+        if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
+    } else {
+        try {
+            $ftp = [System.Net.FtpWebRequest]::Create("ftp://$FtpHost/$rel")
+            $ftp.Method = [System.Net.WebRequestMethods+Ftp]::DeleteFile
+            $ftp.Credentials = New-Object System.Net.NetworkCredential($FtpUser, $FtpPass)
+            $ftp.UseBinary = $true
+            $r = $ftp.GetResponse(); $r.Close()
+        } catch { }
+    }
+}
+
 # ---------------------------------------------------------------------------
 # 3. Detect conflicts BEFORE copying anything
 # ---------------------------------------------------------------------------
@@ -237,6 +257,10 @@ if ($launchRaw) {
                 $conflicts += [PSCustomObject]@{ Slot = $slot; Name = "UsbdSecPatch.xex" }
             } elseif ($path -match '(?i)hiddriver') {
                 $conflicts += [PSCustomObject]@{ Slot = $slot; Name = "hiddriver360" }
+            } elseif ($path -match '(?i)BT360\.xex') {
+                $conflicts += [PSCustomObject]@{ Slot = $slot; Name = "BT360.xex (legacy)" }
+            } elseif ($path -match '(?i)(?:^|[\\/])(xw|xa)\.xex\b') {
+                $conflicts += [PSCustomObject]@{ Slot = $slot; Name = $Matches[1] + ".xex (AmpJack)" }
             }
         }
     }
@@ -253,7 +277,7 @@ if ($conflicts.Count -gt 0) {
     if ($ans -match '(?i)^s') {
         $kept = @()
         foreach ($line in ($launchRaw -split "`r?`n")) {
-            if ($line -match '(?i)UsbdSecPatch\.xex|hiddriver') {
+            if ($line -match '(?i)UsbdSecPatch\.xex|hiddriver|BT360\.xex|(?:^|[\\/])(xw|xa)\.xex\b') {
                 # omitir linea conflictiva
             } else {
                 $kept += $line
@@ -269,6 +293,32 @@ if ($conflicts.Count -gt 0) {
 }
 
 # ---------------------------------------------------------------------------
+# 3a. Clean any previous AnyLink 360 / BT360 installation files
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Step "Cleaning old installation files (clean install)..."
+foreach ($op in @("AnyLink360.xex", "Plugins/AnyLink360.xex", "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex", "BT360.xex", "Plugins/BT360.xex")) {
+    Remove-XboxFile $op
+}
+foreach ($cf in @("config.ini", "remap.ini", "kbm.ini", "title_gate.ini", "title_seen.ini", "xw.ini", "xw.presets", "AnyLink360.log", "manager.log", "bt360.ini", "bt360.log")) {
+    Remove-XboxFile ("Apps/AnyLink 360/" + $cf)
+}
+foreach ($mf in @("default.xex", "nxeart", "manager.log", "aurora_assets/GCFFFF3601.asset", "aurora_assets/BKFFFF3601.asset", "aurora_assets/GLFFFF3601.asset")) {
+    Remove-XboxFile ("Apps/AnyLink 360 Manager/" + $mf)
+}
+if ($mode -eq "drive") {
+    foreach ($ld in @("BT360", "BT360 Manager")) {
+        $dp = Join-Path $destRoot "Apps\$ld"
+        if (Test-Path $dp) { Remove-Item $dp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+} else {
+    Remove-XboxFile "Apps/BT360 Manager/default.xex"
+    Remove-XboxFile "Apps/BT360/bt360.ini"
+    Remove-XboxFile "Apps/BT360/bt360.log"
+}
+Write-Ok "Clean-install cleanup complete."
+
+# ---------------------------------------------------------------------------
 # 3b. Create the required folder structure (avoid path errors on FTP/HDD)
 # ---------------------------------------------------------------------------
 Write-Host ""
@@ -276,13 +326,9 @@ Write-Step "Creating required folders..."
 $folders = @(
     "Apps",
     "Apps/AnyLink 360 Manager",
+    "Apps/AnyLink 360 Manager/aurora_assets",
     "Apps/AnyLink 360",
-    "Apps/AnyLink 360/firmware",
-    "Aurora",
-    "Aurora/Data",
-    "Aurora/Data/GameData",
-    "Aurora/Data/GameData/FFFF3601_00000000",
-    "Aurora/Data/GameData/FFFF3601_00000189"
+    "Apps/AnyLink 360/firmware"
 )
 foreach ($f in $folders) {
     Ensure-XboxDir $f
@@ -298,23 +344,100 @@ Copy-ToXbox $pluginSrc "AnyLink360.xex"
 Write-Ok "Plugin installed."
 
 # ---------------------------------------------------------------------------
-# 5. Copy the Manager app + Aurora assets
+# 5. Copy the Manager app + universal nxeart + Aurora assets
 # ---------------------------------------------------------------------------
 if (Test-Path $managerSrc) {
     Write-Step "Installing Manager app ..."
     Copy-ToXbox $managerSrc "Apps/AnyLink 360 Manager/default.xex"
+    if (Test-Path $nxeartSrc) {
+        Copy-ToXbox $nxeartSrc "Apps/AnyLink 360 Manager/nxeart"
+    }
     Write-Ok "Manager installed."
 } else {
     Write-Warn "Manager app not found next to this script (Apps\AnyLink 360 Manager\default.xex). Skipping."
 }
 
-if (Test-Path $auroraSrc) {
-    Write-Step "Installing Aurora cover art ..."
-    Get-ChildItem $auroraSrc -Recurse -File | ForEach-Object {
-        $rel = $_.FullName.Substring($auroraSrc.Length + 1)
-        Copy-ToXbox $_.FullName ("Aurora/" + $rel)
+$presetsSrc = Join-Path $ScriptDir "Apps\AnyLink 360\xw.presets"
+if (-not (Test-Path $presetsSrc)) { $presetsSrc = Join-Path $ScriptDir "xw.presets" }
+if (Test-Path $presetsSrc) {
+    Write-Step "Installing EQ & AmpJack presets (xw.presets) ..."
+    Copy-ToXbox $presetsSrc "Apps/AnyLink 360/xw.presets"
+    Write-Ok "xw.presets installed."
+}
+
+if (Test-Path $assetDirSrc) {
+    Write-Step "Installing dashboard cover art (nxeart + Aurora assets) ..."
+    $assetFiles = @("GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset")
+    foreach ($fn in $assetFiles) {
+        $fp = Join-Path $assetDirSrc $fn
+        if (Test-Path $fp) {
+            Copy-ToXbox $fp ("Apps/AnyLink 360 Manager/aurora_assets/" + $fn)
+        }
     }
-    Write-Ok "Aurora cover art installed."
+
+    # Dynamically detect Aurora directory from launch.ini + common fallbacks and populate any existing FFFF3601_* entries
+    $auroraRoots = New-Object System.Collections.Generic.List[string]
+    $addRoot = {
+        param([string]$r)
+        if (-not $r) { return }
+        $norm = ($r -replace '\\','/').Trim().Trim('/')
+        if ($norm -and -not ($auroraRoots | Where-Object { $_ -ieq $norm })) {
+            $auroraRoots.Add($norm)
+        }
+    }
+    if ($launchRaw) {
+        foreach ($ln in ($launchRaw -split "`r?`n")) {
+            if ($ln -match '(?i)^\s*(?:Default|BUT_[A-Za-z0-9_]+)\s*=\s*(.+)$') {
+                $val = $Matches[1].Trim()
+                $idx = $val.IndexOf("Aurora.xex", [System.StringComparison]::OrdinalIgnoreCase)
+                if ($idx -ge 0) {
+                    $prefix = $val.Substring(0, $idx) -replace '\\','/'
+                    if ($prefix -notmatch ':' -or $prefix -match '(?i)^Hdd1?:') {
+                        $prefix = ($prefix -replace '(?i)^Hdd1?:','').Trim('/')
+                        & $addRoot $prefix
+                    }
+                }
+            }
+        }
+    }
+    foreach ($fb in @("AuroraLaunch", "Aurora", "Apps/Aurora", "Dashboard/Aurora", "Aurora 0.7b", "Aurora 0.7b.2")) {
+        & $addRoot $fb
+    }
+
+    foreach ($ar in $auroraRoots) {
+        $gdRel = "$ar/Data/GameData"
+        if ($mode -eq "drive") {
+            $gdLocal = Join-Path $destRoot ($gdRel -replace '/','\')
+            if (Test-Path $gdLocal) {
+                Get-ChildItem $gdLocal -Directory -Filter "FFFF3601_*" | ForEach-Object {
+                    foreach ($fn in $assetFiles) {
+                        $fp = Join-Path $assetDirSrc $fn
+                        if (Test-Path $fp) { Copy-ToXbox $fp ("$gdRel/$($_.Name)/$fn") }
+                    }
+                }
+            }
+        } else {
+            try {
+                $ftp = [System.Net.FtpWebRequest]::Create("ftp://$FtpHost/$gdRel/")
+                $ftp.Method = [System.Net.WebRequestMethods+Ftp]::ListDirectory
+                $ftp.Credentials = New-Object System.Net.NetworkCredential($FtpUser, $FtpPass)
+                $ftp.UseBinary = $true
+                $resp = $ftp.GetResponse()
+                $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                while (($line = $sr.ReadLine()) -ne $null) {
+                    $clean = (($line.Trim().TrimEnd('/')) -replace '\\','/').Split('/')[-1]
+                    if ($clean -match '(?i)^FFFF3601_') {
+                        foreach ($fn in $assetFiles) {
+                            $fp = Join-Path $assetDirSrc $fn
+                            if (Test-Path $fp) { Copy-ToXbox $fp ("$gdRel/$clean/$fn") }
+                        }
+                    }
+                }
+                $sr.Close(); $resp.Close()
+            } catch { }
+        }
+    }
+    Write-Ok "Dashboard cover art installed."
 }
 
 # ---------------------------------------------------------------------------
@@ -330,16 +453,21 @@ if (-not $launch) {
 plugin1 = Hdd:\AnyLink360.xex
 "@
     Write-Warn "No launch.ini found; created a minimal one with AnyLink360.xex in slot 1."
-} elseif ($launch -match '(?i)AnyLink360\.xex') {
-    Write-Ok "AnyLink360.xex is already registered in launch.ini."
 } else {
+    # Strip any old AnyLink360 or BT360.xex entries so there are no stale/duplicate slots
+    $cleanedLines = @()
+    foreach ($ln in ($launch -split "`r?`n")) {
+        if ($ln -match '(?i)AnyLink360|BT360\.xex') { continue }
+        $cleanedLines += $ln
+    }
+    $launch = ($cleanedLines -join "`r`n")
     # Find a free plugin slot (plugin1..plugin5)
     $freeSlot = $null
     for ($i = 1; $i -le 5; $i++) {
-        if ($launch -notmatch "(?i)plugin$i\s*=") { $freeSlot = $i; break }
+        if ($launch -notmatch "(?im)^\s*plugin$i\s*=") { $freeSlot = $i; break }
     }
     if ($freeSlot) {
-        if ($launch -match '(?m)\[Plugins\]') {
+        if ($launch -match '(?m)^\[Plugins\]') {
             $launch = $launch -replace '(?m)(^\[Plugins\])', "`$1`r`nplugin$freeSlot = Hdd:\AnyLink360.xex"
         } else {
             $launch = $launch + "`r`n[Plugins]`r`nplugin$freeSlot = Hdd:\AnyLink360.xex`r`n"
@@ -377,9 +505,9 @@ if ($launch) {
 Write-Host ""
 $fwDir = Join-Path $ScriptDir "firmware"
 if (Test-Path $fwDir) {
-    $fwFiles = Get-ChildItem $fwDir -Filter "*.bin" -File
+    $fwFiles = Get-ChildItem $fwDir -File
     if ($fwFiles.Count -gt 0) {
-        Write-Step "Installing Bluetooth firmware (Realtek RTL8761B/BU) ..."
+        Write-Step "Installing Bluetooth firmware ..."
         foreach ($f in $fwFiles) {
             Copy-ToXbox $f.FullName ("Apps/AnyLink 360/firmware/" + $f.Name)
         }

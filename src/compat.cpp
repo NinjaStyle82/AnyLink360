@@ -7,6 +7,7 @@
 #include <string.h>
 
 #ifdef _XBOX
+#include <xtl.h>
 extern "C" {
     BOOLEAN __stdcall MmIsAddressValid(PVOID VirtualAddress);
 }
@@ -16,7 +17,11 @@ namespace {
 
 char g_text[192] = "";
 bool g_hasConflict = false;
+#ifdef _XBOX
+volatile LONG g_usbdSecActive = 0;
+#else
 bool g_usbdSecActive = false;
+#endif
 bool g_foreignHid = false;
 bool g_scanned = false;
 volatile bool g_notified = false;
@@ -39,8 +44,36 @@ bool ContainsNoCase(const char* haystack, const char* needle) {
     return false;
 }
 
+static bool ContainsPluginFileNoCase(const char* line, const char* filename) {
+    if (!line || !filename || !filename[0]) return false;
+    const size_t n = strlen(filename);
+    for (const char* p = line; *p; ++p) {
+        if (p != line) {
+            const char prev = p[-1];
+            if (prev != '\\' && prev != '/' && prev != '=' && prev != ' ' && prev != '\t')
+                continue;
+        }
+        size_t i = 0;
+        while (i < n && p[i]) {
+            char a = p[i];
+            char b = filename[i];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+            if (a != b) break;
+            ++i;
+        }
+        if (i == n) {
+            const char next = p[n];
+            if (next == '\0' || next == '\r' || next == '\n' || next == ' ' || next == '\t')
+                return true;
+        }
+    }
+    return false;
+}
+
 // Un driver HID ajeno compite de verdad por las interfaces. UsbdSecPatch no:
-// es un parche de autenticacion del kernel. hiddriver360 es el caso real.
+// es un parche de autenticacion del kernel. hiddriver360 y los plugins
+// standalone de AmpJack (xw.xex / xa.xex) compiten por GIP/MT76/XInput.
 bool IsForeignHidToken(const char* line) {
     // NOTA: "bt360" era el nombre previo del propio plugin AnyLink360, por lo
     // que NO debe marcarse como driver HID ajeno (causaba un falso conflicto al
@@ -49,7 +82,9 @@ bool IsForeignHidToken(const char* line) {
            ContainsNoCase(line, "hid_filter") ||
            ContainsNoCase(line, "hidfilter") ||
            ContainsNoCase(line, "usbhid") ||
-           ContainsNoCase(line, "xboxhid");
+           ContainsNoCase(line, "xboxhid") ||
+           ContainsPluginFileNoCase(line, "xw.xex") ||
+           ContainsPluginFileNoCase(line, "xa.xex");
 }
 
 bool ScanLaunchIni(const char* path, char* otherPlugin, int otherSize) {
@@ -109,10 +144,11 @@ bool Compat_Scan() {
     g_text[0] = '\0';
     g_hasConflict = false;
     g_foreignHid = false;
-    g_usbdSecActive = false;
+    Compat_SetUsbdSecPatchActive(false);
 
     // 1) Parche integrado de XeUnshackle: informativo, compatible.
-    g_usbdSecActive = UsbdSecPatchActive();
+    const bool secActive = UsbdSecPatchActive();
+    Compat_SetUsbdSecPatchActive(secActive);
 
     // 2) Driver HID ajeno declarado en launch.ini (se comprueba SIEMPRE,
     //    aunque el parche integrado este activo: antes se saltaba por error).
@@ -139,7 +175,7 @@ bool Compat_Scan() {
         _snprintf(g_text, sizeof(g_text) - 1,
                   "Conflicting HID driver active: %s. Remove it from launch.ini and reboot.", iniPlugin);
         g_text[sizeof(g_text) - 1] = '\0';
-    } else if (g_usbdSecActive) {
+    } else if (secActive) {
         _snprintf(g_text, sizeof(g_text) - 1,
                   "XeUnshackle: built-in UsbdSecPatch active (compatible).");
         g_text[sizeof(g_text) - 1] = '\0';
@@ -149,11 +185,11 @@ bool Compat_Scan() {
     }
 
     LogInfo("[COMPAT] authPatch=%d foreignHid=%d ini=%s",
-            g_usbdSecActive ? 1 : 0, g_foreignHid ? 1 : 0,
+            secActive ? 1 : 0, g_foreignHid ? 1 : 0,
             iniFound ? iniPlugin : "-");
     if (g_hasConflict) {
         LogInfo("[COMPAT] %s", g_text);
-    } else if (g_usbdSecActive) {
+    } else if (secActive) {
         LogInfo("[COMPAT] XeUnshackle/UsbdSecPatch integrado: compatible "
                 "(XInput nativo para mandos Xbox; HID/BT para el resto).");
     } else {
@@ -171,7 +207,19 @@ bool Compat_HasForeignHidDriver() {
 }
 
 bool Compat_IsUsbdSecPatchActive() {
+#ifdef _XBOX
+    return InterlockedCompareExchange(&g_usbdSecActive, 0, 0) != 0;
+#else
     return g_usbdSecActive;
+#endif
+}
+
+void Compat_SetUsbdSecPatchActive(bool active) {
+#ifdef _XBOX
+    InterlockedExchange(&g_usbdSecActive, active ? 1 : 0);
+#else
+    g_usbdSecActive = active;
+#endif
 }
 
 const char* Compat_GetText() {

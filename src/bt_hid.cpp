@@ -702,10 +702,18 @@ static void SendSlotRumbleNow(BtHidSlot& s, u16 left, u16 right, u8 playerIdx) {
         buf[0] = 0xA2u;
         buf[1] = 0x31u;
         buf[2] = 0x02u;
-        buf[3] = 0x03u;
-        buf[4] = 0x00u;
+        buf[3] = 0x03u; // COMPATIBLE_VIBRATION | HAPTICS_SELECT
+        buf[4] = 0x14u; // lightbar color (0x04) | player LEDs (0x10)
         buf[5] = right8;
         buf[6] = left8;
+        buf[41] = 0x06u; // COMPATIBLE_VIBRATION2 (0x04) | LIGHTBAR_SETUP_CONTROL_ENABLE (0x02)
+        buf[44] = 0x02u; // LIGHTBAR_SETUP_LIGHT_OUT
+        static const u8 kPs5PlayerLedsBt[4] = { 0x04u, 0x0Au, 0x15u, 0x1Bu };
+        buf[46] = kPs5PlayerLedsBt[playerIdx & 3u];
+        if ((playerIdx & 3u) == 0u)      { buf[47] = 0x00u; buf[48] = 0x00u; buf[49] = 0x40u; }
+        else if ((playerIdx & 3u) == 1u) { buf[47] = 0x40u; buf[48] = 0x00u; buf[49] = 0x00u; }
+        else if ((playerIdx & 3u) == 2u) { buf[47] = 0x00u; buf[48] = 0x40u; buf[49] = 0x00u; }
+        else                             { buf[47] = 0x40u; buf[48] = 0x00u; buf[49] = 0x40u; }
         const u32 crc = BtHidCrc32(buf, 75u);
         buf[75] = static_cast<u8>(crc & 0xFFu);
         buf[76] = static_cast<u8>((crc >> 8) & 0xFFu);

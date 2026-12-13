@@ -2,6 +2,7 @@
 #include "logger.h"
 #include "xbox_hooks.h"
 #include "usb_audio.h"
+#include "ampjack_bridge.h"
 
 #ifdef _XBOX
 #include <xtl.h>
@@ -132,6 +133,9 @@ static void MecAudioCallback(PVOID /*pContext*/) {
     }
     if (fnCapture(hClient, g_mecFrame) < 0) {
         return;
+    }
+    if (AmpJack_NeedsMecAudio()) {
+        AmpJack_OnMecFrame6ch(reinterpret_cast<const unsigned int*>(g_mecFrame));
     }
 
     const LONG n = InterlockedIncrement(&g_audio.capturedFrames);

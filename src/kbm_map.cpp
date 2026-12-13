@@ -382,6 +382,14 @@ void Kbm_UpdateMouse(const HidMouseState& ms) {
     KbmUnlock();
 }
 
+void Kbm_NotifyDeviceAttached() {
+    KbmLock();
+    g_seenDevice = 1;
+    g_pad.valid = 1;
+    ++g_generation;
+    KbmUnlock();
+}
+
 void Kbm_Tick(float dtMs) {
     KbmLock();
     if (!g_cfg.enabled) {
@@ -536,7 +544,7 @@ bool Hid_DecodeMouseBoot(const u8* report, u16 len, HidMouseState& ms) {
     memset(&ms, 0, sizeof(ms));
     ms.buttons = report[0];
     ms.deltaX = (short)(signed char)report[1];
-    ms.deltaY = (short)(signed char)report[2];
+    ms.deltaY = (short)(-(int)(signed char)report[2]);
     ms.wheel = (len >= 4u) ? (short)(signed char)report[3] : 0;
     ms.valid = 1;
     return true;

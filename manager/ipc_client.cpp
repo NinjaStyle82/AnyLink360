@@ -235,7 +235,11 @@ bool AnyLinkIpcClient::TryAttach() {
             "AnyLink360.xex",
             "AnyLink360_RGH.xex",
             "AnyLink360_RGH_JTAG.xex",
-            "AnyLink360_XeUnshackle.xex"
+            "AnyLink360_XeUnshackle.xex",
+            "bt360.xex",
+            "AnyLink.xex",
+            "AnyLink360_v3.xex",
+            "AnyLink360_v2.xex"
         };
         for (int i = 0; i < (int)(sizeof(kModuleNames) / sizeof(kModuleNames[0])); ++i) {
             if (XexGetModuleHandle(kModuleNames[i], &hMod) == STATUS_SUCCESS && hMod != NULL) {
@@ -610,7 +614,9 @@ bool AnyLinkIpcClient::ReadLogTail(char lines[10][120], int& outLineCount) {
             "\\Device\\Mass0\\Apps\\AnyLink 360\\AnyLink360.log",
             "\\Device\\Mass1\\Apps\\AnyLink 360\\AnyLink360.log",
             "\\Device\\Mass2\\Apps\\AnyLink 360\\AnyLink360.log",
-            "\\Device\\Mass3\\Apps\\AnyLink 360\\AnyLink360.log"
+            "\\Device\\Mass3\\Apps\\AnyLink 360\\AnyLink360.log",
+            "\\Device\\BuiltInMuSfc\\Apps\\AnyLink 360\\AnyLink360.log",
+            "\\Device\\BuiltInMuMmcStorage\\Apps\\AnyLink 360\\AnyLink360.log"
         };
         for (int p = 0; p < (int)(sizeof(kPaths) / sizeof(kPaths[0])); ++p) {
             if (ReadTailFromDevicePath(kPaths[p], lines, outLineCount)) {

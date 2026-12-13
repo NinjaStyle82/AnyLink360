@@ -1,0 +1,47 @@
+AnyLink 360 v3.0 — Integrated AmpJack Notice & Third-Party Credits
+=====================================================================
+
+AnyLink 360 integrates the Xbox One / Series X|S GIP controller,
+headset jack audio/mic, DSP MixAmp, 5-band EQ, 5.1 HRTF surround,
+in-game HUD overlay, Xbox Wireless Adapter (MT76), and LAN Team Voice
+modules from AmpJack (https://github.com/Roasted-Codes/AmpJack), used
+with permission of the author and redistributed under GPL-3.0-or-later.
+
+1. AmpJack (Copyright (C) Roasted-Codes)
+   - License: GNU General Public License v3.0 or later (GPL-3.0-or-later).
+   - Ported components integrated into src\ampjack\* & src\ampjack_bridge.cpp:
+     GIP wired & wireless protocol, ECDH P-256 handshake, isochronous 3.5 mm
+     headset audio/mic capture, XVoiced category-1 voice hooks, MixAmp game/chat
+     balance, 5-band biquad EQ + CUSTOM 3-band EQ, SADIE II 5.1 virtual
+     surround, VdSwap overlay HUD panel, per-XUID settings persistence, MT76
+     wireless dongle support, and LAN UDP Team Voice.
+
+2. SADIE II Database (University of York)
+   - Derived HRTF filter tables in src\ampjack\xbox360\surround_tab.h
+     (subject D1, Neumann KU100 dummy head; 5 directions: 0, +/-30, +/-110 deg).
+   - Copyright 2018 University of York, AudioLab, Department of Electronic
+     Engineering. Licensed under the Apache License, Version 2.0
+     (http://www.apache.org/licenses/LICENSE-2.0).
+   - Citation: C. Armstrong, L. Thresh, D. Murphy, G. Kearney, "A Perceptual
+     Evaluation of Individual and Non-Individual HRTFs: A Case Study of the
+     SADIE II Database", Applied Sciences 8(11):2029, 2018.
+
+3. The ZEFERENCE Astro EQ Presets
+   - Author: ZaliaS (The ZEFERENCE)
+   - Repository: https://github.com/XxUnkn0wnxX/TheZEFERENCE
+   - Bundled preset file: xw.presets (converted to 48 kHz integer biquad filters).
+
+4. micro-ecc (ECDH P-256 cryptography for GIP controller authentication)
+   - Copyright 2014-2015, Kenneth MacKay.
+   - Licensed under the BSD 2-Clause License.
+
+5. xone MT76 / GIP / Dongle driver foundations
+   - Ported parts Copyright (C) 2021 Severin von Wnuck-Lipinski
+     (GNU General Public License v2.0 or later).
+
+6. Xbox Wireless Adapter Firmware Notice
+   - Proprietary Microsoft / MediaTek MT76 firmware binaries
+     (xone_dongle_02fe.bin / xone_dongle_02e6.bin) are NOT bundled in this
+     release. Run get-firmware-xbox-wireless.ps1 on Windows to download them
+     directly from Microsoft Update Catalog and copy them to:
+       Hdd1:\Apps\AnyLink 360\firmware\

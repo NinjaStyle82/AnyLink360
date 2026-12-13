@@ -7,9 +7,12 @@
 #include "sbc_encoder.h"
 #include "usb_audio.h"
 #include "usb_hid.h"
+#include "usb_filter.h"
 #include "hid_parse.h"
 #include "ble_hogp.h"
+#include "ble_link.h"
 #include "xbox_hooks.h"
+#include "ampjack_bridge.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -59,6 +62,8 @@ static const u32 ORD_USBD_RESET_DEVICE             = 758u;
 static const u32 ORD_USBD_GET_DEVICE_DESCRIPTOR    = 759u;
 static const u32 ORD_USBD_GET_ROOT_HUB_DEVICE_NODE = 880u;
 static const u32 ORD_USBD_GET_PORT_DEVICE_NODE     = 881u;
+static const u32 ORD_KE_INIT_DPC                   = 0x6Fu;
+static const u32 ORD_KE_INSERT_DPC                 = 0x7Bu;
 
 // Clases y tipos USB
 static const u8  USB_CLASS_MASS_STORAGE            = 0x08u;
@@ -79,6 +84,7 @@ static const u16 HCI_OP_SET_EVENT_FILTER           = 0x0C05u;
 static const u16 HCI_OP_WRITE_INQUIRY_MODE         = 0x0C45u;
 static const u16 HCI_OP_READ_LOCAL_VER             = 0x1001u;
 static const u16 HCI_OP_READ_BD_ADDR_CTRL          = 0x1009u;
+static const u16 HCI_OP_RTL_READ_ROM_VER           = 0xFC6Du;
 
 // Eventos HCI
 static const u8  HCI_EVT_INQUIRY_COMPLETE          = 0x01u;
@@ -942,6 +948,86 @@ static bool ConsumeAudioPendingMatch(u16 vid, u16 pid) {
     return false;
 }
 
+struct Kdpc360Local {
+    u16 type;
+    u8  inserted;
+    u8  target_processor;
+    void* flink;
+    void* blink;
+    void (*routine)(void*, void*, void*, void*);
+    void* context;
+    void* arg1;
+    void* arg2;
+};
+
+static void OnPromoteDriverDpc(void* /*dpc*/, void* /*ctx*/, void* arg1, void* arg2) {
+    u32* head = reinterpret_cast<u32*>(0x801A8048u);
+    u32* node = reinterpret_cast<u32*>(arg1);
+    volatile LONG* result = reinterpret_cast<volatile LONG*>(arg2);
+    if (!node || !result) return;
+
+    u32 cur = head[0];
+    bool found = false;
+    for (int i = 0; i < 32 && cur != 0u && cur != 0x801A8048u; ++i) {
+        if (cur == reinterpret_cast<u32>(node)) {
+            found = true;
+            break;
+        }
+        cur = *reinterpret_cast<u32*>(cur);
+    }
+    if (!found) {
+        InterlockedExchange(result, -1);
+        return;
+    }
+    if (head[0] == reinterpret_cast<u32>(node)) {
+        InterlockedExchange(result, 2);
+        return;
+    }
+
+    u32 next = node[0];
+    u32 prev = node[1];
+    *reinterpret_cast<u32*>(prev) = next;
+    *reinterpret_cast<u32*>(next + 4u) = prev;
+
+    u32 first = head[0];
+    node[0] = first;
+    node[1] = 0x801A8048u;
+    *reinterpret_cast<u32*>(first + 4u) = reinterpret_cast<u32>(node);
+    head[0] = reinterpret_cast<u32>(node);
+    __lwsync();
+    InterlockedExchange(result, 1);
+}
+
+static void PromoteDriverToListHead(UsbDriverObject17559* drv) {
+    if (!drv) return;
+    __try {
+        if (*(volatile u32*)0x800D6184u != 0x3D60801Bu ||
+            *(volatile u32*)0x800D618Cu != 0x3BCB8048u ||
+            *(volatile u16*)0x801721D0u != 0x0013u) {
+            return;
+        }
+        typedef void (*KeInitDpc_fn)(Kdpc360Local*, void (*)(void*, void*, void*, void*), void*);
+        typedef u32  (*KeInsertDpc_fn)(Kdpc360Local*, void*, void*);
+        KeInitDpc_fn pInitDpc = reinterpret_cast<KeInitDpc_fn>(ResolveModuleExport("xboxkrnl.exe", ORD_KE_INIT_DPC));
+        KeInsertDpc_fn pInsertDpc = reinterpret_cast<KeInsertDpc_fn>(ResolveModuleExport("xboxkrnl.exe", ORD_KE_INSERT_DPC));
+        if (!pInitDpc || !pInsertDpc) return;
+
+        static Kdpc360Local s_promoteDpc;
+        static volatile LONG s_promoteRes = 0;
+        memset(&s_promoteDpc, 0, sizeof(s_promoteDpc));
+        InterlockedExchange(&s_promoteRes, 0);
+        pInitDpc(&s_promoteDpc, OnPromoteDriverDpc, NULL);
+        s_promoteDpc.target_processor = *(volatile u8*)(0x801721D0u + 3u);
+        pInsertDpc(&s_promoteDpc, drv, const_cast<LONG*>(&s_promoteRes));
+        for (int w = 0; w < 100 && InterlockedCompareExchange(&s_promoteRes, 0, 0) == 0; ++w) {
+            Sleep(5);
+        }
+        LogInfo("[BT] Driver USBD promovido al inicio de K_DRIVER_LIST (res=%d).",
+                static_cast<int>(InterlockedCompareExchange(&s_promoteRes, 0, 0)));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 // - Rechaza inmediatamente clase 0x08 (Mass Storage: pendrives / juegos / ABadAvatar+XeUnshackle/BadUpdate)
 // - Acepta ÚNICAMENTE interfaz Bluetooth HCI estándar 0xE0/0x01/0x01 en interfaz 0
 static u32 UsbdMatchDeviceCb(
@@ -974,6 +1060,11 @@ static u32 UsbdMatchDeviceCb(
             (candidateDesc[5] == 0xFFu && candidateDesc[6] == 0x47u &&
              candidateDesc[7] == 0xD0u && candidateDesc[2] == 0u &&
              Hid_IsKnownGipController(vid, pid));
+        const bool ajGipIf =
+            (candidateDesc[5] == 0xFFu && candidateDesc[6] == 0x47u &&
+             candidateDesc[7] == 0xD0u && candidateDesc[2] == 0u);
+        const bool ajMt76 =
+            (vid == 0x045Eu && (pid == 0x02FEu || pid == 0x02E6u));
         // Adaptadores Xbox Classic -> USB que enumeran como HID estandar
         // (no son XID nativo). Se dejan pasar al driver HID.
         const bool hidIf = (candidateDesc[5] == 0x03u);
@@ -981,8 +1072,8 @@ static u32 UsbdMatchDeviceCb(
         const bool xidIf = (candidateDesc[5] == 0x58u && candidateDesc[6] == 0x42u);
 
         // 1. RECHAZO: Microsoft 0x045E (Wi-Fi, Kinect, mandos 360, XID)
-        // SALVO GIP, adaptadores HID o XID soportado.
-        if (vid == 0x045Eu && !gipIf && !hidIf && !xidIf) {
+        // SALVO GIP (cable/adaptador MT76), adaptadores HID o XID soportado.
+        if (vid == 0x045Eu && !gipIf && !ajGipIf && !ajMt76 && !hidIf && !xidIf) {
             // Anti-spam: MatchDevice se llama por interfaz; solo se anota cuando
             // cambia la firma VID/PID (asi el Wi-Fi no llena el log cada arranque).
             const u32 sig = (static_cast<u32>(vid) << 16) | pid;
@@ -1003,6 +1094,12 @@ static u32 UsbdMatchDeviceCb(
         if (devDesc->bDeviceClass == USB_CLASS_MASS_STORAGE || candidateDesc[5] == USB_CLASS_MASS_STORAGE) {
             InterlockedIncrement(&g_drv.rejectedMsOrStorageCount);
             return 0;
+        }
+
+        // 2a. AmpJack: mandos GIP FF/47/D0 (por cable + jack de auriculares) y adaptador inalambrico MT76
+        if (candidateDesc[5] != 0x09u &&
+            AmpJack_MatchDevice(candidateDesc, reinterpret_cast<const unsigned char*>(devDesc))) {
+            return 1;
         }
 
         // (Diagnostico de audio eliminado: NO se puede hacer I/O/CRT en MatchDevice,
@@ -1228,7 +1325,7 @@ static bool AttachUsbDeviceInternal(void* device, bool fromUsbdAddDevice) {
 // Defensa final antes de reclamar un dispositivo como HID/audio:
 // nunca Wi-Fi/Kinect (0x045E), Mass Storage (0x08), hubs (0x09), composite IAD
 // (0xEF) ni HCI (0xE0). Para HID tampoco dispositivos de clase audio (0x01).
-static bool IsSafeForHidOrAudio(void* device, bool allowAudioClass) {
+static bool IsSafeForHidOrAudio(void* device, bool allowAudioClass, bool allowComposite, bool allowMicrosoftHidOrXid) {
     __try {
         if (!device || !g_drv.p_GetDeviceDescriptor) return false;
         const UsbDeviceDescriptor* dd = g_drv.p_GetDeviceDescriptor(device);
@@ -1237,10 +1334,10 @@ static bool IsSafeForHidOrAudio(void* device, bool allowAudioClass) {
         }
         const u16 vid = BT_LE16(dd->idVendor);
         const u16 pid = BT_LE16(dd->idProduct);
-        if (vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid)) return false;
+        if (vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid) && !allowMicrosoftHidOrXid) return false;
         const u8 cls = dd->bDeviceClass;
         if (cls == 0x08u || cls == 0x09u || cls == 0xE0u) return false;
-        if (!allowAudioClass && (cls == 0x01u || cls == 0xEFu)) return false;
+        if (!allowAudioClass && (cls == 0x01u || (cls == 0xEFu && !allowComposite))) return false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -1263,8 +1360,17 @@ static void UsbdAddDeviceCb(void* device) {
         pid = 0;
     }
 
-    if (HidUsb_HasPendingMatch(vid, pid)) {
-        if (!IsSafeForHidOrAudio(device, false)) {
+    const int ajKind = AmpJack_ConsumePendingMatch(vid, pid);
+    if (ajKind != 0) {
+        AmpJack_AddDevice(device, ajKind);
+        return;
+    }
+
+    bool allowComp = false;
+    bool isHidOrXid = false;
+    if (HidUsb_HasPendingMatchEx(vid, pid, &allowComp, &isHidOrXid)) {
+        if (!IsSafeForHidOrAudio(device, false, allowComp, isHidOrXid)) {
+            HidUsb_DiscardPendingMatch(vid, pid);
             InterlockedIncrement(&g_drv.rejectedMsOrStorageCount);
             if (g_drv.p_AddDeviceComplete) {
                 g_drv.p_AddDeviceComplete(device, STATUS_UNSUCCESSFUL);
@@ -1275,7 +1381,7 @@ static void UsbdAddDeviceCb(void* device) {
         return;
     }
     if (ConsumeAudioPendingMatch(vid, pid)) {
-        if (!IsSafeForHidOrAudio(device, true)) {
+        if (!IsSafeForHidOrAudio(device, true, true, false)) {
             InterlockedIncrement(&g_drv.rejectedMsOrStorageCount);
             if (g_drv.p_AddDeviceComplete) {
                 g_drv.p_AddDeviceComplete(device, STATUS_UNSUCCESSFUL);
@@ -1307,6 +1413,14 @@ static bool ColdBootHasInterruptIn(void* devNode) {
            intr->bLength >= sizeof(UsbEndpointDescriptor) &&
            intr->bDescriptorType == 5u &&
            (intr->bEndpointAddress & 0x80u) != 0u;
+}
+
+__declspec(align(128)) static UsbTrb g_coldCloseTrb;
+static volatile LONG g_coldCloseDone = 0;
+
+static LONG OnColdCloseCompleteCb(void* /*trb*/, LONG /*status*/) {
+    InterlockedExchange(&g_coldCloseDone, 1);
+    return 0;
 }
 
 // Lectura EP0 de solo lectura para comprobar la interfaz HCI en dispositivos
@@ -1347,12 +1461,30 @@ static bool ColdBootReadConfigDescriptor(void* devNode, u8* out, u16 cap) {
         elapsed += 5u;
     }
     const bool completed = (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) == 0);
-    if (!completed && g_drv.p_CancelAsyncTransfer) {
-        g_drv.p_CancelAsyncTransfer(&g_drv.ctrlTrb.trb);
+    if (!completed) {
+        if (g_drv.p_CancelAsyncTransfer) {
+            g_drv.p_CancelAsyncTransfer(&g_drv.ctrlTrb.trb);
+        }
+        DWORD cancelWait = 0;
+        while (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0 && cancelWait < 200u) {
+            Sleep(5);
+            cancelWait += 5u;
+        }
+        InterlockedExchange(&g_drv.ctrlPending, 0);
     }
     if (g_drv.p_CloseDefaultEndpoint) {
-        UsbTrb closeTrb = g_drv.ctrlTrb.trb;
-        g_drv.p_CloseDefaultEndpoint(devNode, &closeTrb);
+        memset(&g_coldCloseTrb, 0, sizeof(g_coldCloseTrb));
+        g_coldCloseTrb.endpoint      = ep;
+        g_coldCloseTrb.savedEndpoint = ep;
+        g_coldCloseTrb.flags         = 1;
+        g_coldCloseTrb.callback      = reinterpret_cast<u32>(OnColdCloseCompleteCb);
+        InterlockedExchange(&g_coldCloseDone, 0);
+        g_drv.p_CloseDefaultEndpoint(devNode, &g_coldCloseTrb);
+        DWORD closeWait = 0;
+        while (InterlockedCompareExchange(&g_coldCloseDone, 0, 0) == 0 && closeWait < 400u) {
+            Sleep(5);
+            closeWait += 5u;
+        }
     }
     return completed && InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0) == 0 &&
            out[0] >= 9u && out[1] == 0x02u;
@@ -1361,7 +1493,11 @@ static bool ColdBootReadConfigDescriptor(void* devNode, u8* out, u16 cap) {
 static bool IsColdBootBtCandidate(void* devNode, const UsbDeviceDescriptor* dd) {
     if (!devNode || !dd) return false;
     const u16 vid = BT_LE16(dd->idVendor);
+    const u16 pid = BT_LE16(dd->idProduct);
     if (vid == 0x045Eu || dd->bDeviceClass == USB_CLASS_MASS_STORAGE) {
+        return false;
+    }
+    if (HidUsb_IsDevice(devNode) || UsbAudio_IsDevice(devNode) || UsbFilter_IsKnownGamepadVid(vid)) {
         return false;
     }
 
@@ -1371,8 +1507,12 @@ static bool IsColdBootBtCandidate(void* devNode, const UsbDeviceDescriptor* dd) 
         return ColdBootHasInterruptIn(devNode);
     }
 
-    // bDeviceClass=0x00 / composite: la HCI puede estar solo en la interfaz.
-    // Sin esto, un dongle ya conectado al encender quedaba invisible en frio.
+    // bDeviceClass=0x00 / composite: solo consultar EP0 para adaptadores BT
+    // conocidos; nunca abrir EP0 sobre mandos ni dispositivos activos.
+    if (!IsKnownBtAdapter(vid, pid)) {
+        return false;
+    }
+
     __declspec(align(128)) static u8 cfg[256];
     if (!ColdBootReadConfigDescriptor(devNode, cfg, sizeof(cfg))) {
         return false;
@@ -1567,6 +1707,7 @@ static void ResetColdPortOnce() {
 // Reset de puerto del ROOT HUB por peticion estandar USB (SET_FEATURE PORT_RESET
 // al hub), no por registros OHCI. Fuerza re-enumeracion del dongle sin tocar
 // otros puertos (Wi-Fi/unidad USB).
+__declspec(align(128)) static UsbControlTrb s_hubResetTrb;
 static volatile LONG g_hubPortResetDone = 0;
 static LONG OnHubPortResetCompleteCb(void* /*trb*/, LONG status) {
     InterlockedExchange(&g_hubPortResetDone, (status == 0) ? 1 : -1);
@@ -1576,29 +1717,34 @@ static LONG OnHubPortResetCompleteCb(void* /*trb*/, LONG status) {
 static bool ResetRootHubPortUsbd(void* rootHub, u32 port) {
 #ifdef _XBOX
     if (!rootHub || !g_drv.p_OpenDefaultEndpoint || !g_drv.p_QueueAsyncTransfer) return false;
-    UsbControlTrb trb;
-    memset(&trb, 0, sizeof(trb));
-    NTSTATUS st = g_drv.p_OpenDefaultEndpoint(rootHub, &trb.trb.endpoint);
-    if (!NT_SUCCESS(st) || trb.trb.endpoint == 0) {
+    memset(&s_hubResetTrb, 0, sizeof(s_hubResetTrb));
+    NTSTATUS st = g_drv.p_OpenDefaultEndpoint(rootHub, &s_hubResetTrb.trb.endpoint);
+    if (!NT_SUCCESS(st) || s_hubResetTrb.trb.endpoint == 0) {
         LogInfo("[BT-COLD] Root hub EP0 no disponible (st=0x%08X).", static_cast<unsigned>(st));
         return false;
     }
-    trb.packet.bmRequestType = 0x23u; // class, other, host->device
-    trb.packet.bRequest      = 0x03u; // SET_FEATURE
-    trb.packet.wValue        = BT_LE16(0x0004u); // PORT_RESET
-    trb.packet.wIndex        = BT_LE16(static_cast<u16>(port + 1u));
-    trb.packet.wLength       = 0u;
-    trb.trb.buffer        = NULL;
-    trb.trb.length        = 0;
-    trb.trb.flags         = 1;
-    trb.trb.callback      = reinterpret_cast<u32>(OnHubPortResetCompleteCb);
-    trb.trb.savedEndpoint = trb.trb.endpoint;
+    s_hubResetTrb.packet.bmRequestType = 0x23u; // class, other, host->device
+    s_hubResetTrb.packet.bRequest      = 0x03u; // SET_FEATURE
+    s_hubResetTrb.packet.wValue        = BT_LE16(0x0004u); // PORT_RESET
+    s_hubResetTrb.packet.wIndex        = BT_LE16(static_cast<u16>(port + 1u));
+    s_hubResetTrb.packet.wLength       = 0u;
+    s_hubResetTrb.trb.buffer        = NULL;
+    s_hubResetTrb.trb.length        = 0;
+    s_hubResetTrb.trb.flags         = 1;
+    s_hubResetTrb.trb.callback      = reinterpret_cast<u32>(OnHubPortResetCompleteCb);
+    s_hubResetTrb.trb.savedEndpoint = s_hubResetTrb.trb.endpoint;
     InterlockedExchange(&g_hubPortResetDone, 0);
-    g_drv.p_QueueAsyncTransfer(rootHub, &trb);
+    g_drv.p_QueueAsyncTransfer(rootHub, &s_hubResetTrb);
     const DWORD t0 = GetTickCount();
     while (InterlockedCompareExchange(&g_hubPortResetDone, 0, 0) == 0 &&
            (GetTickCount() - t0) < 800u) {
         Sleep(10);
+    }
+    if (InterlockedCompareExchange(&g_hubPortResetDone, 0, 0) == 0 && g_drv.p_CancelAsyncTransfer) {
+        g_drv.p_CancelAsyncTransfer(&s_hubResetTrb.trb);
+        for (int w = 0; w < 20 && InterlockedCompareExchange(&g_hubPortResetDone, 0, 0) == 0; ++w) {
+            Sleep(5);
+        }
     }
     return InterlockedCompareExchange(&g_hubPortResetDone, 0, 0) > 0;
 #else
@@ -1756,6 +1902,10 @@ static bool ProbeAndAttachColdBootDongle() {
 
 static void UsbdRemoveDeviceCb(void* device) {
     __try {
+        if (AmpJack_IsDevice(device)) {
+            AmpJack_RemoveDevice(device);
+            return;
+        }
         if (HidUsb_IsDevice(device)) {
             HidUsb_RemoveDevice(device);
             return;
@@ -2316,7 +2466,8 @@ static bool WaitHciCommandEvent(
         }
         u8 evt[kHciEvtMaxBytes];
         u16 len = 0;
-        while (PopHciEvent(evt, len, sizeof(evt))) {
+        int evBudget = 32;
+        while (evBudget-- > 0 && PopHciEvent(evt, len, sizeof(evt))) {
             if (len >= 5 && evt[0] == HCI_EVT_COMMAND_COMPLETE) {
                 u16 op = BT_READ_LE16(&evt[3]);
                 if (op == expectedOpcode) {
@@ -2404,19 +2555,52 @@ static bool SendHciCommandAndWaitStatus(
     return false;
 }
 
+static inline u32 BtReadLe32(const u8* p) {
+    return static_cast<u32>(p[0]) |
+           (static_cast<u32>(p[1]) << 8) |
+           (static_cast<u32>(p[2]) << 16) |
+           (static_cast<u32>(p[3]) << 24);
+}
+
+static const char* ResolveRealtekFirmwareByVersion(u16 lmpSub, u16 hciRev) {
+    switch (lmpSub) {
+        case 0x8761u:
+            if (hciRev == 0x000Au) return "rtl8761a_fw.bin";
+            if (hciRev == 0x000Cu) return "rtl8761cu_fw.bin";
+            return "rtl8761bu_fw.bin";
+        case 0x1200u:
+            return "rtl8723a_fw.bin";
+        case 0x8723u:
+            return (hciRev == 0x000Du) ? "rtl8723d_fw.bin" : "rtl8723b_fw.bin";
+        case 0x8821u:
+            return (hciRev == 0x000Au) ? "rtl8821a_fw.bin" : "rtl8821c_fw.bin";
+        case 0x8822u:
+            return (hciRev == 0x000Bu) ? "rtl8822b_fw.bin" : "rtl8822cu_fw.bin";
+        case 0x8851u:
+            return "rtl8851bu_fw.bin";
+        case 0x8852u:
+            if (hciRev == 0x000Au) return "rtl8852au_fw.bin";
+            if (hciRev == 0x000Bu) return "rtl8852bu_fw.bin";
+            return "rtl8852cu_fw.bin";
+        case 0x8922u:
+            return "rtl8922au_fw.bin";
+        default:
+            return NULL;
+    }
+}
+
 // Carga de firmware externo (Realtek RTL8761B/BU, Broadcom BCM20702, etc.)
-// EXPERIMENTAL: envía el .bin por el comando vendor 0xFC20 en fragmentos de
-// 252 bytes con índice de 1 byte. Si el archivo no existe, se omite (el dongle
-// queda en modo ROM y no escaneará). Requiere el archivo en firmware\.
-static bool TryLoadFirmware() {
-    const BtAdapterProfile& prof = g_drv.adapterInfo.profile;
-    if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) == 0) return true;
-    if (g_drv.appsDir[0] == '\0' || !prof.firmwareFilename || prof.firmwareFilename[0] == '\0') {
+// En Realtek se envian fragmentos HCI 0xFC20 de hasta 252 bytes con indice de
+// 7 bits (flag 0x80 en el ultimo). Soporta contenedores EPATCH v1 ("Realtech")
+// seleccionando el bloque segun ROM_VERSION + 1 y sustituyendo los 4 bytes
+// finales con fw_version antes de concatenar *_config.bin.
+static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom) {
+    if (g_drv.appsDir[0] == '\0' || !fwFilename || fwFilename[0] == '\0') {
         LogError("[BT-FW] Firmware requerido pero sin ruta/nombre; omitido.");
         return false;
     }
     char path[260];
-    _snprintf(path, sizeof(path), "%s\\firmware\\%s", g_drv.appsDir, prof.firmwareFilename);
+    _snprintf(path, sizeof(path), "%s\\firmware\\%s", g_drv.appsDir, fwFilename);
     path[sizeof(path) - 1] = '\0';
 
     FILE* f = fopen(path, "rb");
@@ -2429,13 +2613,13 @@ static bool TryLoadFirmware() {
     u8 evt[kHciEvtMaxBytes]; u16 evtLen = 0;
     bool ok = true;
 
-    if (prof.family == CHIPSET_BROADCOM) {
+    if (isBroadcom) {
         // .hcd Broadcom: secuencia de comandos HCI (opcode LE + len + params).
-        LogInfo("[BT-FW] Cargando %s (Broadcom .hcd)...", prof.firmwareFilename);
-        u8 hdr[3];
-        while (fread(hdr, 1, 3, f) == 3) {
-            const u16 op = static_cast<u16>(hdr[0]) | (static_cast<u16>(hdr[1]) << 8);
-            const u8 plen = hdr[2];
+        LogInfo("[BT-FW] Cargando %s (Broadcom .hcd)...", fwFilename);
+        u8 bcmHdr[3];
+        while (fread(bcmHdr, 1, 3, f) == 3) {
+            const u16 op = static_cast<u16>(bcmHdr[0]) | (static_cast<u16>(bcmHdr[1]) << 8);
+            const u8 plen = bcmHdr[2];
             u8 params[255];
             if (plen > 0u && fread(params, 1, plen, f) != plen) { ok = false; break; }
             if (!SendHciCommandAndWaitComplete(op, plen > 0u ? params : NULL, plen, evt, evtLen, 1500)) {
@@ -2445,24 +2629,19 @@ static bool TryLoadFirmware() {
             }
         }
     } else {
-        // Realtek patchram (Linux btrtl.c): el primer byte de 0xFC20 es un
-        // indice de 7 bits (cicla 0..126) y el ULTIMO fragmento lleva el bit
-        // 0x80 como senal de "fin de datos". El config *_config.bin se CONCATENA
-        // al firmware y se envia como fragmento(s) de continuacion (no como un
-        // 0xFC20 independiente).
         fseek(f, 0, SEEK_END);
         const long fwSize = ftell(f);
         fseek(f, 0, SEEK_SET);
         if (fwSize <= 0) {
             ok = false;
         } else {
-            u8 cfg[64];
+            u8 cfg[256];
             size_t cfgLen = 0u;
             char cfgName[64] = "";
-            const char* fwDot = strstr(prof.firmwareFilename, "_fw.");
+            const char* fwDot = strstr(fwFilename, "_fw.");
             if (fwDot) {
-                const size_t prefix = static_cast<size_t>(fwDot - prof.firmwareFilename);
-                _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), prof.firmwareFilename);
+                const size_t prefix = static_cast<size_t>(fwDot - fwFilename);
+                _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), fwFilename);
                 cfgName[sizeof(cfgName) - 1] = '\0';
                 char cfgPath[260];
                 _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", g_drv.appsDir, cfgName);
@@ -2471,41 +2650,145 @@ static bool TryLoadFirmware() {
                 if (cf) { cfgLen = fread(cfg, 1, sizeof(cfg), cf); fclose(cf); }
             }
 
-            const long total = fwSize + static_cast<long>(cfgLen);
-            const long totalFrags = (total + 251L) / 252L;
-            u16 idx = 0u;
-            u8 chunk[252];
-            LogInfo("[BT-FW] Cargando %s (%ld bytes) + %s (%u bytes) via 0xFC20, %ld fragmentos...",
-                    prof.firmwareFilename, fwSize,
-                    cfgLen ? cfgName : "(sin config)", static_cast<unsigned>(cfgLen), totalFrags);
-            for (long i = 0; i < totalFrags; ++i) {
-                const long off = i * 252L;
-                size_t n = 0u;
-                if (off < fwSize) {
-                    fseek(f, off, SEEK_SET);
-                    const size_t want = static_cast<size_t>((fwSize - off) >= 252L ? 252L : (fwSize - off));
-                    n = fread(chunk, 1, want, f);
-                } else if (cfgLen > 0u) {
-                    const size_t cfgOff = static_cast<size_t>(off - fwSize);
-                    if (cfgOff < cfgLen) {
-                        const size_t take = (cfgLen - cfgOff) >= 252u ? 252u : (cfgLen - cfgOff);
-                        memcpy(chunk, cfg + cfgOff, take);
-                        n = take;
+            u8 hdr[14];
+            memset(hdr, 0, sizeof(hdr));
+            const size_t hdrGot = fread(hdr, 1, sizeof(hdr), f);
+
+            if (fwSize >= 8 && hdrGot >= 8 && memcmp(hdr, "RTBTCore", 8) == 0) {
+                LogInfo("[BT-FW] Contenedor RTBTCore v2 (%s) no soportado aun; continuando con ROM.",
+                        fwFilename);
+                fclose(f);
+                return false;
+            } else if (fwSize >= 14 && hdrGot == 14 && memcmp(hdr, "Realtech", 8) == 0) {
+                u8 romVer = 1u;
+                if (SendHciCommandAndWaitComplete(HCI_OP_RTL_READ_ROM_VER, NULL, 0, evt, evtLen, 1200) &&
+                    evtLen >= 7u && evt[5] == 0x00u) {
+                    romVer = evt[6];
+                }
+                const u16 targetChipId = static_cast<u16>(romVer + 1u);
+                const u16 numPatches = BT_READ_LE16(&hdr[12]);
+                if (numPatches == 0u || numPatches > 32u) {
+                    LogError("[BT-FW] EPATCH numPatches invalido (%u) en %s.",
+                             static_cast<unsigned>(numPatches), fwFilename);
+                    ok = false;
+                } else {
+                    u8 tbl[32 * 8];
+                    const size_t tblBytes = static_cast<size_t>(numPatches) * 8u;
+                    if (fread(tbl, 1, tblBytes, f) != tblBytes) {
+                        ok = false;
+                    } else {
+                        int chosen = static_cast<int>(numPatches) - 1;
+                        for (int p = 0; p < static_cast<int>(numPatches); ++p) {
+                            const u16 cid = BT_READ_LE16(&tbl[p * 2]);
+                            if (cid == targetChipId) {
+                                chosen = p;
+                                break;
+                            }
+                        }
+                        const u32 patchLen = BT_READ_LE16(&tbl[numPatches * 2 + chosen * 2]);
+                        const u32 patchOff = BtReadLe32(&tbl[numPatches * 4 + chosen * 4]);
+                        if (patchLen < 4u || patchOff >= static_cast<u32>(fwSize) ||
+                            patchLen > static_cast<u32>(fwSize) - patchOff) {
+                            LogError("[BT-FW] Bloque EPATCH invalido off=%u len=%u en %s.",
+                                     static_cast<unsigned>(patchOff), static_cast<unsigned>(patchLen), fwFilename);
+                            ok = false;
+                        } else {
+                            const u32 totalPayload = patchLen + static_cast<u32>(cfgLen);
+                            const u32 totalFrags = (totalPayload + 251u) / 252u;
+                            u16 idx = 0u;
+                            u8 chunk[252];
+                            LogInfo("[BT-FW] EPATCH %s (rom=%u id=%u off=%u len=%u) + %s (%u B) -> %u frags...",
+                                    fwFilename, static_cast<unsigned>(romVer), static_cast<unsigned>(targetChipId),
+                                    static_cast<unsigned>(patchOff), static_cast<unsigned>(patchLen),
+                                    cfgLen ? cfgName : "(sin config)", static_cast<unsigned>(cfgLen),
+                                    static_cast<unsigned>(totalFrags));
+                            for (u32 pos = 0u; pos < totalPayload && ok; ) {
+                                const size_t n = (totalPayload - pos >= 252u)
+                                    ? 252u
+                                    : static_cast<size_t>(totalPayload - pos);
+                                for (size_t k = 0u; k < n; ) {
+                                    const u32 cur = pos + static_cast<u32>(k);
+                                    if (cur < patchLen - 4u) {
+                                        const size_t avail = static_cast<size_t>((patchLen - 4u) - cur);
+                                        const size_t take = (avail < (n - k)) ? avail : (n - k);
+                                        fseek(f, static_cast<long>(patchOff + cur), SEEK_SET);
+                                        if (fread(chunk + k, 1, take, f) != take) {
+                                            ok = false;
+                                            break;
+                                        }
+                                        k += take;
+                                    } else if (cur < patchLen) {
+                                        const size_t vOff = static_cast<size_t>(cur - (patchLen - 4u));
+                                        chunk[k++] = hdr[8u + vOff];
+                                    } else {
+                                        const size_t cOff = static_cast<size_t>(cur - patchLen);
+                                        const size_t avail = cfgLen - cOff;
+                                        const size_t take = (avail < (n - k)) ? avail : (n - k);
+                                        memcpy(chunk + k, cfg + cOff, take);
+                                        k += take;
+                                    }
+                                }
+                                if (!ok) break;
+                                u8 params[253];
+                                u8 indexByte = static_cast<u8>(idx & 0x7Fu);
+                                if (pos + static_cast<u32>(n) >= totalPayload) indexByte |= 0x80u;
+                                params[0] = indexByte;
+                                memcpy(params + 1, chunk, n);
+                                if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1u), evt, evtLen, 3000)) {
+                                    LogError("[BT-FW] Fallo en fragmento EPATCH idx=%u.", static_cast<unsigned>(idx));
+                                    ok = false;
+                                    break;
+                                }
+                                ++idx;
+                                if (idx == 0x7Fu) idx = 1u;
+                                pos += static_cast<u32>(n);
+                            }
+                        }
                     }
                 }
-                if (n == 0u) break;
-                u8 params[253];
-                u8 indexByte = static_cast<u8>(idx & 0x7Fu);
-                if (i == totalFrags - 1) indexByte |= 0x80u;
-                params[0] = indexByte;
-                memcpy(params + 1, chunk, n);
-                if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1), evt, evtLen, 3000)) {
-                    LogError("[BT-FW] Fallo en el fragmento %u.", static_cast<unsigned>(i));
-                    ok = false;
-                    break;
+            } else {
+                const long total = fwSize + static_cast<long>(cfgLen);
+                const long totalFrags = (total + 251L) / 252L;
+                u16 idx = 0u;
+                u8 chunk[252];
+                LogInfo("[BT-FW] Cargando %s (%ld bytes) + %s (%u bytes) via 0xFC20, %ld fragmentos...",
+                        fwFilename, fwSize,
+                        cfgLen ? cfgName : "(sin config)", static_cast<unsigned>(cfgLen), totalFrags);
+                for (long i = 0; i < totalFrags; ++i) {
+                    const long off = i * 252L;
+                    size_t n = 0u;
+                    if (off < fwSize) {
+                        fseek(f, off, SEEK_SET);
+                        const size_t want = static_cast<size_t>((fwSize - off) >= 252L ? 252L : (fwSize - off));
+                        n = fread(chunk, 1, want, f);
+                        if (n < 252u && cfgLen > 0u) {
+                            const size_t room = 252u - n;
+                            const size_t take = (cfgLen < room) ? cfgLen : room;
+                            memcpy(chunk + n, cfg, take);
+                            n += take;
+                        }
+                    } else if (cfgLen > 0u) {
+                        const size_t cfgOff = static_cast<size_t>(off - fwSize);
+                        if (cfgOff < cfgLen) {
+                            const size_t take = (cfgLen - cfgOff) >= 252u ? 252u : (cfgLen - cfgOff);
+                            memcpy(chunk, cfg + cfgOff, take);
+                            n = take;
+                        }
+                    }
+                    if (n == 0u) break;
+                    u8 params[253];
+                    u8 indexByte = static_cast<u8>(idx & 0x7Fu);
+                    if (i == totalFrags - 1) indexByte |= 0x80u;
+                    params[0] = indexByte;
+                    memcpy(params + 1, chunk, n);
+                    if (!SendHciCommandAndWaitComplete(0xFC20u, params, static_cast<u8>(n + 1), evt, evtLen, 3000)) {
+                        LogError("[BT-FW] Fallo en el fragmento %u.", static_cast<unsigned>(i));
+                        ok = false;
+                        break;
+                    }
+                    ++idx;
+                    if (idx == 0x7Fu) idx = 1u;
                 }
-                ++idx;
-                if (idx == 0x7Fu) idx = 1u; // ciclo de 7 bits
             }
         }
     }
@@ -2539,23 +2822,19 @@ static bool RunHciInitializationSequence() {
     }
     LogInfo("[BT] HCI_Reset (0x0C03) OK.");
 
-    // Carga de firmware externo (Realtek/Broadcom). Tras el parche se vuelve a
-    // resetear el chip para que arranque con el firmware cargado.
-    if ((g_drv.adapterInfo.profile.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0) {
-        if (TryLoadFirmware()) {
-            SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500);
-            Sleep(100);
-        }
-    }
-
-    // b) HCI_Read_Local_Version_Information (0x1001)
+    // b) HCI_Read_Local_Version_Information (0x1001) antes de cargar firmware para
+    // detectar fabricante/subversion (ej. Realtek no listado por VID/PID).
+    u8 hciVer = 0u;
+    u16 hciRev = 0u, mfgId = 0u, lmpSub = 0u;
+    bool gotVer = false;
     if (SendHciCommandAndWaitComplete(HCI_OP_READ_LOCAL_VER, NULL, 0, evt, evtLen, 1200) &&
         evtLen >= 14 && evt[5] == 0x00u) {
-        u8  hciVer   = evt[6];
-        u16 hciRev   = BT_READ_LE16(&evt[7]);
-        u8  lmpVer   = evt[9];
-        u16 mfgId    = BT_READ_LE16(&evt[10]);
-        u16 lmpSub   = BT_READ_LE16(&evt[12]);
+        hciVer         = evt[6];
+        hciRev         = BT_READ_LE16(&evt[7]);
+        u8 lmpVer      = evt[9];
+        mfgId          = BT_READ_LE16(&evt[10]);
+        lmpSub         = BT_READ_LE16(&evt[12]);
+        gotVer         = true;
 
         EnterCriticalSection(&g_drv.lock);
         g_drv.adapterInfo.hciVersion     = hciVer;
@@ -2568,13 +2847,59 @@ static bool RunHciInitializationSequence() {
         g_drv.adapterInfo.hciVersionStr[sizeof(g_drv.adapterInfo.hciVersionStr) - 1] = '\0';
         LeaveCriticalSection(&g_drv.lock);
 
-        LogInfo("[BT] HCI Version: %s (0x%02X rev 0x%04X) | Manufacturer: 0x%04X",
+        LogInfo("[BT] HCI Version: %s (0x%02X rev 0x%04X) | Manufacturer: 0x%04X lmpSub=0x%04X",
                 HciVersionToString(hciVer),
                 static_cast<unsigned>(hciVer),
                 static_cast<unsigned>(hciRev),
-                static_cast<unsigned>(mfgId));
+                static_cast<unsigned>(mfgId),
+                static_cast<unsigned>(lmpSub));
     } else {
         LogError("[BT] HCI_Read_Local_Version_Information (0x1001) fallo.");
+    }
+
+    // Carga de firmware externo (Realtek/Broadcom o auto-deteccion mfgId=0x005D).
+    const char* fwToLoad = NULL;
+    bool fwBroadcom = false;
+    const BtAdapterProfile& prof = g_drv.adapterInfo.profile;
+    if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0 &&
+        prof.firmwareFilename && prof.firmwareFilename[0] != '\0') {
+        fwToLoad = prof.firmwareFilename;
+        fwBroadcom = (prof.family == CHIPSET_BROADCOM);
+    } else if (gotVer && mfgId == 0x005Du) {
+        fwToLoad = ResolveRealtekFirmwareByVersion(lmpSub, hciRev);
+        if (fwToLoad) {
+            LogInfo("[BT-FW] Realtek detectado por LocalVersion (lmpSub=0x%04X hciRev=0x%04X) -> %s",
+                    static_cast<unsigned>(lmpSub), static_cast<unsigned>(hciRev), fwToLoad);
+        }
+    }
+
+    if (fwToLoad != NULL && TryLoadFirmware(fwToLoad, fwBroadcom)) {
+        SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500);
+        Sleep(150);
+        if (SendHciCommandAndWaitComplete(HCI_OP_READ_LOCAL_VER, NULL, 0, evt, evtLen, 1200) &&
+            evtLen >= 14 && evt[5] == 0x00u) {
+            hciVer    = evt[6];
+            hciRev    = BT_READ_LE16(&evt[7]);
+            u8 lmpVer = evt[9];
+            mfgId     = BT_READ_LE16(&evt[10]);
+            lmpSub    = BT_READ_LE16(&evt[12]);
+
+            EnterCriticalSection(&g_drv.lock);
+            g_drv.adapterInfo.hciVersion     = hciVer;
+            g_drv.adapterInfo.hciRevision    = hciRev;
+            g_drv.adapterInfo.lmpVersion     = lmpVer;
+            g_drv.adapterInfo.manufacturerId = mfgId;
+            g_drv.adapterInfo.lmpSubversion  = lmpSub;
+            _snprintf(g_drv.adapterInfo.hciVersionStr, sizeof(g_drv.adapterInfo.hciVersionStr),
+                      "%s", HciVersionToString(hciVer));
+            g_drv.adapterInfo.hciVersionStr[sizeof(g_drv.adapterInfo.hciVersionStr) - 1] = '\0';
+            LeaveCriticalSection(&g_drv.lock);
+
+            LogInfo("[BT] Post-FW Local Version: hci=0x%02X rev=0x%04X lmpSub=0x%04X",
+                    static_cast<unsigned>(hciVer),
+                    static_cast<unsigned>(hciRev),
+                    static_cast<unsigned>(lmpSub));
+        }
     }
 
     // c) HCI_Read_BD_ADDR (0x1009)
@@ -2675,6 +3000,13 @@ static bool RunHciInitializationSequence() {
     g_drv.btStack.ResetHidState();
     BtHid_Reset();
     g_drv.btStack.SetControllerBufferLimits(ctrlAclLen, ctrlAclNum);
+    if ((g_drv.adapterInfo.profile.quirks & BT_QUIRK_CSR_FAKE_CLONE) != 0 ||
+        g_drv.adapterInfo.hciVersion < 0x06u) {
+        if (g_drv.btStack.IsBleEnabled()) {
+            g_drv.btStack.SetBleEnabled(false);
+            LogInfo("[BLE] Deshabilitado automaticamente para este adaptador (CSR clone o HCI < 4.0).");
+        }
+    }
     g_drv.btStack.BindTransport(transport);
 
     if (g_drv.bulkInHandle != 0) {
@@ -2764,7 +3096,7 @@ static bool ResolveRemoteDeviceName(BtDiscoveredDevice& dev) {
     }
 
     DWORD elapsed = 0;
-    while (elapsed < 3500) {
+    while (elapsed < 1500) {
         if (InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_drv.scanCancelRequested, 0, 0) != 0) {
@@ -2773,7 +3105,8 @@ static bool ResolveRemoteDeviceName(BtDiscoveredDevice& dev) {
         }
         u8 evt[kHciEvtMaxBytes];
         u16 len = 0;
-        while (PopHciEvent(evt, len, sizeof(evt))) {
+        int evBudget = 32;
+        while (evBudget-- > 0 && PopHciEvent(evt, len, sizeof(evt))) {
             if (evt[0] == HCI_EVT_REMOTE_NAME_COMPLETE && len >= 9) {
                 if (memcmp(&evt[3], dev.bdAddr, 6) == 0) {
                     if (evt[2] == 0x00u && len > 9) {
@@ -2821,6 +3154,11 @@ static void RunBluetoothDiscoveryScan() {
     if (g_drv.bulkInHandle != 0 && InterlockedCompareExchange(&g_drv.bulkInArmed, 0, 0) == 0) {
         InterlockedExchange(&g_drv.consecutiveBulkInErrors, 0);
         SubmitBulkInFromDpc();
+    }
+
+    // Detener escaneo BLE previo antes de iniciar HCI_Inquiry BR/EDR.
+    if (BleLink_IsScanning()) {
+        BleLink_StopScan();
     }
 
     // Si un escaneo previo expiró sin Inquiry Complete (0x01), cancelar limpiamente antes de relanzar
@@ -2881,7 +3219,8 @@ static void RunBluetoothDiscoveryScan() {
 
         u8 evt[kHciEvtMaxBytes];
         u16 len = 0;
-        while (PopHciEvent(evt, len, sizeof(evt))) {
+        int evBudget = 32;
+        while (evBudget-- > 0 && PopHciEvent(evt, len, sizeof(evt))) {
             if (evt[0] == HCI_EVT_INQUIRY_RESULT ||
                 evt[0] == HCI_EVT_INQUIRY_RESULT_RSSI ||
                 evt[0] == HCI_EVT_EXT_INQUIRY_RESULT) {
@@ -2949,7 +3288,8 @@ static void RunBluetoothDiscoveryScan() {
                 }
                 u8 evt[kHciEvtMaxBytes];
                 u16 len = 0;
-                while (PopHciEvent(evt, len, sizeof(evt))) {
+                int evBudget = 32;
+                while (evBudget-- > 0 && PopHciEvent(evt, len, sizeof(evt))) {
                     if (evt[0] == HCI_EVT_INQUIRY_RESULT ||
                         evt[0] == HCI_EVT_INQUIRY_RESULT_RSSI ||
                         evt[0] == HCI_EVT_EXT_INQUIRY_RESULT) {
@@ -2984,13 +3324,15 @@ static void RunBluetoothDiscoveryScan() {
     }
 
     // Obtener nombre legible vía HCI_Remote_Name_Request (0x0419) para los que no vinieron con EIR
+    int resolvedAttempts = 0;
     for (int i = 0; i < foundCount; ++i) {
         if (InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_drv.scanCancelRequested, 0, 0) != 0) {
             break;
         }
-        if (!found[i].nameResolved) {
+        if (!found[i].nameResolved && resolvedAttempts < 6) {
+            ++resolvedAttempts;
             ResolveRemoteDeviceName(found[i]);
         }
         LogInfo("[BT] Encontrado: %s [%s] CoD=0x%06X",
@@ -3106,6 +3448,12 @@ void UsbBtDriver::SetOhciRescanEnabled(bool enabled) {
 
 void UsbBtDriver::SetBleEnabled(bool enabled) {
 #ifdef _XBOX
+    if (enabled && g_drv.adapterInfo.hciReady &&
+        ((g_drv.adapterInfo.profile.quirks & BT_QUIRK_CSR_FAKE_CLONE) != 0 ||
+         g_drv.adapterInfo.hciVersion < 0x06u)) {
+        LogInfo("[BLE] Omitido para este adaptador (CSR clone o HCI < 4.0).");
+        enabled = false;
+    }
     g_drv.btStack.SetBleEnabled(enabled);
     LogInfo("[BLE] Experimental %s (solo escaneo LE; BR/EDR intacto).",
             enabled ? "ACTIVADO" : "desactivado");
@@ -3899,6 +4247,7 @@ bool UsbBtDriver::Initialize() {
         HidUsb_Initialize();
 
         g_drv.p_RegisterDriverObject(&g_drv.driverObj);
+        PromoteDriverToListHead(&g_drv.driverObj);
         InterlockedExchange(&g_drv.driverRegistered, 1);
         EnterCriticalSection(&g_drv.lock);
         g_drv.adapterInfo.driverRegistered = true;

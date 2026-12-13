@@ -45,12 +45,14 @@ void Xv_SetGuideSuppress(bool enabled);
 u8   Xv_GetUserIndex();
 
 // Soporte Multi-Jugador (P1..P4) por origen fisico (USB o BT HID).
-static const u8 XV_SRC_NONE = 0;
-static const u8 XV_SRC_USB  = 1;
-static const u8 XV_SRC_BT   = 2;
-static const u8 XV_SRC_KBM  = 3;
-static const u8 XV_SRC_BLE  = 4;
+static const u8 XV_SRC_NONE    = 0;
+static const u8 XV_SRC_USB     = 1;
+static const u8 XV_SRC_BT      = 2;
+static const u8 XV_SRC_KBM     = 3;
+static const u8 XV_SRC_BLE     = 4;
+static const u8 XV_SRC_AMPJACK = 5;
 u8   Xv_GetPlayerForSource(u8 sourceType, u8 sourceSlot);
+bool Xv_GetSlotUidAndCtx(u8 sourceType, u8 sourceSlot, u32* outUid, u32* outCtx);
 u8   Xv_GetActiveMask();
 u32  Xv_GetActiveCount();
 
