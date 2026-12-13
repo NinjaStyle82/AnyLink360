@@ -1,4 +1,4 @@
-#include "lang.h"
+﻿#include "lang.h"
 
 #include <string.h>
 
@@ -306,7 +306,7 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Vyhod",
         L"Smenit vyhod",
         L"Vyhod izmenen: %s",
-        L"Vibraciya otpravlena na kontrolle.",
+        L"Vibraciya otpravlena na kontroller.",
         L"Net kontrollera s vibraciey.",
         L"USB-kontroller: ne nayden",
         L"Batareya: %u%% (po kablyu)",
@@ -328,7 +328,7 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: podklyuchenie Bluetooth-ustroystva...",
         L"AnyLink 360: BT-adapter ne podklyuchen ili zapuskaetsya",
         L"AnyLink 360: drayver BT ne inicializirovan",
-        L"AnyLink 360: sokhranennyy MAC neveliden",
+        L"AnyLink 360: sokhranennyy MAC nevaliden",
         L"AnyLink 360: ne udalos nachat podklyuchenie",
         L"AnyLink 360: ustroystvo udaleno iz spiska",
         L"AnyLink 360: otklyuchenie Bluetooth-ustroystva",

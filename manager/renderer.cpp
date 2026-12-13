@@ -209,6 +209,151 @@ static const unsigned char kFont8x8[95][8] = {
     {0x32,0x4C,0x00,0x00,0x00,0x00,0x00,0x00}  // '~'
 };
 
+// Glifos extendidos 8x8 (slots 95..119): polaco (18) + aleman (7)
+static const unsigned char kFontExt8x8[25][8] = {
+    {0x18,0x3C,0x66,0x66,0x7E,0x66,0x66,0x03}, // 95:  U+0104 (A ogonek)
+    {0x00,0x00,0x3C,0x06,0x3E,0x66,0x3E,0x03}, // 96:  U+0105 (a ogonek)
+    {0x0C,0x18,0x3C,0x66,0x60,0x66,0x3C,0x00}, // 97:  U+0106 (C acute)
+    {0x0C,0x18,0x00,0x3C,0x60,0x60,0x3C,0x00}, // 98:  U+0107 (c acute)
+    {0x7E,0x60,0x60,0x78,0x60,0x60,0x7E,0x0C}, // 99:  U+0118 (E ogonek)
+    {0x00,0x00,0x3C,0x66,0x7E,0x60,0x3C,0x06}, // 100: U+0119 (e ogonek)
+    {0x60,0x60,0x6C,0x78,0xF0,0x60,0x7E,0x00}, // 101: U+0141 (L stroke)
+    {0x38,0x18,0x1C,0x38,0x70,0x18,0x3C,0x00}, // 102: U+0142 (l stroke)
+    {0x0C,0x18,0x66,0x76,0x7E,0x6E,0x66,0x00}, // 103: U+0143 (N acute)
+    {0x0C,0x18,0x00,0x7C,0x66,0x66,0x66,0x00}, // 104: U+0144 (n acute)
+    {0x0C,0x18,0x3C,0x66,0x66,0x66,0x3C,0x00}, // 105: U+00D3 (O acute)
+    {0x0C,0x18,0x00,0x3C,0x66,0x66,0x3C,0x00}, // 106: U+00F3 (o acute)
+    {0x0C,0x18,0x3C,0x66,0x3C,0x06,0x7C,0x00}, // 107: U+015A (S acute)
+    {0x0C,0x18,0x3E,0x60,0x3C,0x06,0x7C,0x00}, // 108: U+015B (s acute)
+    {0x0C,0x18,0x7E,0x0C,0x18,0x30,0x7E,0x00}, // 109: U+0179 (Z acute)
+    {0x0C,0x18,0x00,0x7E,0x0C,0x30,0x7E,0x00}, // 110: U+017A (z acute)
+    {0x18,0x00,0x7E,0x0C,0x18,0x30,0x7E,0x00}, // 111: U+017B (Z dot above)
+    {0x00,0x18,0x00,0x7E,0x0C,0x30,0x7E,0x00}, // 112: U+017C (z dot above)
+    {0x66,0x00,0x3C,0x66,0x7E,0x66,0x66,0x00}, // 113: U+00C4 (A diaeresis)
+    {0x66,0x00,0x3C,0x06,0x3E,0x66,0x3E,0x00}, // 114: U+00E4 (a diaeresis)
+    {0x66,0x00,0x3C,0x66,0x66,0x66,0x3C,0x00}, // 115: U+00D6 (O diaeresis)
+    {0x00,0x66,0x00,0x3C,0x66,0x66,0x3C,0x00}, // 116: U+00F6 (o diaeresis)
+    {0x66,0x00,0x66,0x66,0x66,0x66,0x3C,0x00}, // 117: U+00DC (U diaeresis)
+    {0x00,0x66,0x00,0x66,0x66,0x66,0x3E,0x00}, // 118: U+00FC (u diaeresis)
+    {0x3C,0x66,0x66,0x7C,0x66,0x66,0x6C,0x60}  // 119: U+00DF (sharp s)
+};
+
+static const int kFontGlyphCount = 95 + 25;
+
+static unsigned int DecodeUtf8Next(const char*& p) {
+    unsigned char b0 = static_cast<unsigned char>(*p);
+    if (b0 == 0u) return 0u;
+    if (b0 < 0x80u) {
+        ++p;
+        return b0;
+    }
+    if ((b0 & 0xE0u) == 0xC0u) {
+        unsigned char b1 = static_cast<unsigned char>(p[1]);
+        if ((b1 & 0xC0u) == 0x80u) {
+            unsigned int cp = (static_cast<unsigned int>(b0 & 0x1Fu) << 6) |
+                              static_cast<unsigned int>(b1 & 0x3Fu);
+            if (cp >= 0x80u) {
+                p += 2;
+                return cp;
+            }
+        }
+    } else if ((b0 & 0xF0u) == 0xE0u) {
+        unsigned char b1 = static_cast<unsigned char>(p[1]);
+        unsigned char b2 = static_cast<unsigned char>(p[2]);
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+            unsigned int cp = (static_cast<unsigned int>(b0 & 0x0Fu) << 12) |
+                              (static_cast<unsigned int>(b1 & 0x3Fu) << 6) |
+                              static_cast<unsigned int>(b2 & 0x3Fu);
+            if (cp >= 0x800u) {
+                p += 3;
+                return cp;
+            }
+        }
+    } else if ((b0 & 0xF8u) == 0xF0u) {
+        unsigned char b1 = static_cast<unsigned char>(p[1]);
+        unsigned char b2 = static_cast<unsigned char>(p[2]);
+        unsigned char b3 = static_cast<unsigned char>(p[3]);
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+            unsigned int cp = (static_cast<unsigned int>(b0 & 0x07u) << 18) |
+                              (static_cast<unsigned int>(b1 & 0x3Fu) << 12) |
+                              (static_cast<unsigned int>(b2 & 0x3Fu) << 6) |
+                              static_cast<unsigned int>(b3 & 0x3Fu);
+            if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                p += 4;
+                return cp;
+            }
+        }
+    }
+    ++p;
+    return '?';
+}
+
+static int CountUtf8Chars(const char* text) {
+    if (!text) return 0;
+    int count = 0;
+    const char* p = text;
+    while (*p != '\0') {
+        DecodeUtf8Next(p);
+        ++count;
+    }
+    return count;
+}
+
+static int MapCodepointToGlyphIndex(unsigned int cp) {
+    if (cp >= 0x20u && cp <= 0x7Eu) {
+        return static_cast<int>(cp - 0x20u);
+    }
+    switch (cp) {
+        case 0x0104u: return 95;
+        case 0x0105u: return 96;
+        case 0x0106u: return 97;
+        case 0x0107u: return 98;
+        case 0x0118u: return 99;
+        case 0x0119u: return 100;
+        case 0x0141u: return 101;
+        case 0x0142u: return 102;
+        case 0x0143u: return 103;
+        case 0x0144u: return 104;
+        case 0x00D3u: return 105;
+        case 0x00F3u: return 106;
+        case 0x015Au: return 107;
+        case 0x015Bu: return 108;
+        case 0x0179u: return 109;
+        case 0x017Au: return 110;
+        case 0x017Bu: return 111;
+        case 0x017Cu: return 112;
+        case 0x00C4u: return 113;
+        case 0x00E4u: return 114;
+        case 0x00D6u: return 115;
+        case 0x00F6u: return 116;
+        case 0x00DCu: return 117;
+        case 0x00FCu: return 118;
+        case 0x00DFu: return 119;
+        // Respaldo ASCII para otros caracteres Latin-1 o puntuacion externa (nombres BT)
+        case 0x00C0u: case 0x00C1u: case 0x00C2u: case 0x00C3u: case 0x00C5u: return 'A' - 0x20;
+        case 0x00E0u: case 0x00E1u: case 0x00E2u: case 0x00E3u: case 0x00E5u: return 'a' - 0x20;
+        case 0x00C7u: return 'C' - 0x20;
+        case 0x00E7u: return 'c' - 0x20;
+        case 0x00C8u: case 0x00C9u: case 0x00CAu: case 0x00CBu: return 'E' - 0x20;
+        case 0x00E8u: case 0x00E9u: case 0x00EAu: case 0x00EBu: return 'e' - 0x20;
+        case 0x00CCu: case 0x00CDu: case 0x00CEu: case 0x00CFu: return 'I' - 0x20;
+        case 0x00ECu: case 0x00EDu: case 0x00EEu: case 0x00EFu: return 'i' - 0x20;
+        case 0x00D1u: return 'N' - 0x20;
+        case 0x00F1u: return 'n' - 0x20;
+        case 0x00D2u: case 0x00D4u: case 0x00D5u: return 'O' - 0x20;
+        case 0x00F2u: case 0x00F4u: case 0x00F5u: return 'o' - 0x20;
+        case 0x00D9u: case 0x00DAu: case 0x00DBu: return 'U' - 0x20;
+        case 0x00F9u: case 0x00FAu: case 0x00FBu: return 'u' - 0x20;
+        case 0x00DDu: case 0x0178u: return 'Y' - 0x20;
+        case 0x00FDu: case 0x00FFu: return 'y' - 0x20;
+        case 0x00A0u: return ' ' - 0x20;
+        case 0x2013u: case 0x2014u: return '-' - 0x20;
+        case 0x2018u: case 0x2019u: return '\'' - 0x20;
+        case 0x201Cu: case 0x201Du: return '"' - 0x20;
+        default: return '?' - 0x20;
+    }
+}
+
 } // namespace
 
 XboxClassicRenderer::XboxClassicRenderer()
@@ -383,11 +528,12 @@ bool XboxClassicRenderer::CreateProceduralTextures() {
         for (int y = 0; y < 128; ++y) {
             memset(dst + y * lr.Pitch, 0, 256u * 4u);
         }
-        for (int ch = 0; ch < 95; ++ch) {
+        for (int ch = 0; ch < kFontGlyphCount; ++ch) {
             int gx = (ch % 16) * 16;
             int gy = (ch / 16) * 16;
+            const unsigned char* glyph = (ch < 95) ? kFont8x8[ch] : kFontExt8x8[ch - 95];
             for (int row = 0; row < 8; ++row) {
-                unsigned char bits = kFont8x8[ch][row];
+                unsigned char bits = glyph[row];
                 for (int col = 0; col < 8; ++col) {
                     if (bits & (0x80u >> col)) {
                         int px = gx + 1 + col;
@@ -705,7 +851,7 @@ void XboxClassicRenderer::DrawButtonPrompt(float x, float y, char btnChar, D3DCO
 
 float XboxClassicRenderer::MeasureTextWidth(const char* text, float scale) const {
     if (!text) return 0.0f;
-    return static_cast<float>(strlen(text)) * (8.0f * scale);
+    return static_cast<float>(CountUtf8Chars(text)) * (8.0f * scale);
 }
 
 void XboxClassicRenderer::DrawTextTruncated(
@@ -727,22 +873,31 @@ void XboxClassicRenderer::DrawTextTruncated(
     int maxChars = static_cast<int>(maxWidthPx / charW);
     if (maxChars <= 0) return;
 
-    char buf[192];
-    if (maxChars >= static_cast<int>(sizeof(buf))) {
-        maxChars = static_cast<int>(sizeof(buf)) - 1;
+    char buf[256];
+    if (maxChars >= static_cast<int>(sizeof(buf)) - 4) {
+        maxChars = static_cast<int>(sizeof(buf)) - 5;
     }
     if (maxChars <= 3) {
         for (int i = 0; i < maxChars; ++i) buf[i] = '.';
         buf[maxChars] = '\0';
     } else {
-        int keep = maxChars - 3;
-        int srcLen = static_cast<int>(strlen(text));
-        if (keep > srcLen) keep = srcLen;
-        memcpy(buf, text, static_cast<size_t>(keep));
-        buf[keep]     = '.';
-        buf[keep + 1] = '.';
-        buf[keep + 2] = '.';
-        buf[keep + 3] = '\0';
+        int keepChars = maxChars - 3;
+        const char* p = text;
+        int charsTaken = 0;
+        int byteLen = 0;
+        while (*p != '\0' && charsTaken < keepChars) {
+            const char* prev = p;
+            DecodeUtf8Next(p);
+            int seqLen = static_cast<int>(p - prev);
+            if (byteLen + seqLen + 4 > static_cast<int>(sizeof(buf))) break;
+            byteLen += seqLen;
+            ++charsTaken;
+        }
+        memcpy(buf, text, static_cast<size_t>(byteLen));
+        buf[byteLen]     = '.';
+        buf[byteLen + 1] = '.';
+        buf[byteLen + 2] = '.';
+        buf[byteLen + 3] = '\0';
     }
     DrawText(x, y, scale, col, buf, align, dropShadow);
 }
@@ -763,8 +918,11 @@ void XboxClassicRenderer::DrawTextFit(
     float scale = maxScale;
     const float textW = MeasureTextWidth(text, maxScale);
     if (textW > maxWidthPx && textW > 0.0f) {
-        scale = maxWidthPx / (static_cast<float>(strlen(text)) * 8.0f);
-        if (scale < minScale) scale = minScale;
+        int charCount = CountUtf8Chars(text);
+        if (charCount > 0) {
+            scale = maxWidthPx / (static_cast<float>(charCount) * 8.0f);
+            if (scale < minScale) scale = minScale;
+        }
     }
     DrawText(x, y, scale, col, text, align, dropShadow);
 }
@@ -788,30 +946,39 @@ void XboxClassicRenderer::DrawTextWrapped(
 
     const char* p = text;
     int line = 0;
-    char buf[192];
+    char buf[256];
     while (*p != '\0' && line < maxLines) {
         while (*p == ' ') ++p;
         if (*p == '\0') break;
 
-        int len = 0;
-        int lastSpace = -1;
-        while (p[len] != '\0' && len < maxChars) {
-            if (p[len] == ' ') lastSpace = len;
-            ++len;
+        const char* cur = p;
+        const char* lastSpaceEnd = NULL;
+        int chars = 0;
+        while (*cur != '\0' && chars < maxChars) {
+            const char* prev = cur;
+            unsigned int cp = DecodeUtf8Next(cur);
+            if (static_cast<int>(cur - p) > 248) {
+                cur = prev;
+                break;
+            }
+            if (cp == ' ') lastSpaceEnd = prev;
+            ++chars;
         }
 
+        const char* splitPtr = cur;
         bool truncated = false;
-        if (p[len] != '\0') {
-            if (lastSpace > 0) {
-                len = lastSpace;
+        if (*cur != '\0') {
+            if (lastSpaceEnd && lastSpaceEnd > p) {
+                splitPtr = lastSpaceEnd;
             } else if (line == maxLines - 1) {
                 truncated = true;
             }
         }
 
-        int blen = (len > 190) ? 190 : len;
+        int blen = static_cast<int>(splitPtr - p);
+        if (blen > 250) blen = 250;
         memcpy(buf, p, static_cast<size_t>(blen));
-        if (truncated && blen + 3 <= 191) {
+        if (truncated && blen + 3 <= 255) {
             buf[blen++] = '.';
             buf[blen++] = '.';
             buf[blen++] = '.';
@@ -819,7 +986,7 @@ void XboxClassicRenderer::DrawTextWrapped(
         buf[blen] = '\0';
 
         DrawText(x, y + static_cast<float>(line) * lineHeight, scale, col, buf, align, dropShadow);
-        p += len;
+        p = splitPtr;
         while (*p == ' ') ++p;
         ++line;
     }
@@ -839,7 +1006,7 @@ void XboxClassicRenderer::DrawText(
     float adv = 8.0f * scale;
     float glyphW = 8.0f * scale;
     float glyphH = 8.0f * scale;
-    float totalW = static_cast<float>(strlen(text)) * adv;
+    float totalW = static_cast<float>(CountUtf8Chars(text)) * adv;
     float startX = x;
     if (align == TEXT_ALIGN_CENTER) startX -= totalW * 0.5f;
     else if (align == TEXT_ALIGN_RIGHT) startX -= totalW;
@@ -858,11 +1025,11 @@ void XboxClassicRenderer::DrawText(
         float curX = startX + ox;
         float curY = y + oy;
 
-        for (int i = 0; text[i] != '\0'; ++i) {
-            unsigned char c = static_cast<unsigned char>(text[i]);
-            if (c < 0x20u || c > 0x7Eu) c = '?';
-            if (c != ' ') {
-                int idx = static_cast<int>(c - 0x20u);
+        const char* p = text;
+        while (*p != '\0') {
+            unsigned int cp = DecodeUtf8Next(p);
+            if (cp != ' ') {
+                int idx = MapCodepointToGlyphIndex(cp);
                 int gx = (idx % 16) * 16 + 1;
                 int gy = (idx / 16) * 16 + 1;
 
