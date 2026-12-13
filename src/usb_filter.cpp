@@ -12,16 +12,6 @@ static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid) {
     return false;
 }
 
-// Dongles 2.4GHz PROPIETARIOS (HID vendor SIN controles de mando). NO deben
-// reclamarse: su protocolo no es HID estandar y el ciclo "reclamar->soltar"
-// puede CONGELAR la consola. Se dejan al driver nativo. Ampliable segun se
-// reporten mas modelos.
-static bool UsbFilter_IsVendorDongle(u16 vid, u16 pid) {
-    if (vid == 0x3537u && pid == 0x2106u) return true; // GameSir Nova Lite 2.4GHz
-    if (vid == 0x3537u && pid == 0x1040u) return true; // GameSir G4 Pro 2.4GHz
-    return false;
-}
-
 bool UsbFilter_IsKnownGamepadVid(u16 vid) {
     switch (vid) {
         case 0x054Cu: // Sony (PS3/PS4/DualSense y adaptadores PS1/PS2)
@@ -62,10 +52,6 @@ bool UsbFilter_ShouldClaim(
     bool keyboardMouse,
     bool isNotedAudio,
     bool usbdSecPatchActive) {
-    // Dongles 2.4GHz propietarios: NO reclamar (el ciclo reclamar->soltar puede
-    // congelar la consola). Se dejan al driver nativo.
-    if (UsbFilter_IsVendorDongle(vid, pid)) return false;
-
     const bool isXinput = (ifClass == 0xFFu && ifSubClass == 0x5Du && ifProtocol == 0x01u);
     const bool isGip = (ifClass == 0xFFu && ifSubClass == 0x47u && ifProtocol == 0xD0u &&
                         ifNumber == 0u &&
