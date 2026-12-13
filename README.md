@@ -107,6 +107,9 @@ We went through **every bug and request reported on Reddit and GitHub** for earl
 
 ---
 
+Want to support development? Every bit helps — you can donate on Ko-fi starting at $1.
+https://ko-fi.com/tupapa2712
+
 ## Credits
 
 *(Projects whose code or files are directly included in AnyLink 360)*
