@@ -48,6 +48,8 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 | **ABadAvatar + XeUnshackle** | Supported | Use `AnyLink360_XeUnshackle.xex` on `Hdd1:`. Wait for the console to finish booting before plugging in USB Bluetooth dongles if cold-boot isn't detected on your board. |
 | **4GB Corona / Slim E (`IntMu:`)** | Supported | Supported natively. |
 
+> **Console Testing Note:** I personally tested these builds on my own consoles (**Xbox 360 Slim Corona RGH** and **Xbox 360 E Winchester with ABadAvatar + XeUnshackle**), but you are welcome to test them on whatever Xbox 360 model or motherboard revision you have. If something behaves differently on your console, please open a GitHub issue with your log!
+
 ### Controllers & Accessories
 
 | Device / Brand | Wired (USB / 2.4 GHz Dongle) | Bluetooth | Notes |
@@ -80,7 +82,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 
 ## What's New & Fixed in v3.0
 
-We went through **every bug and request reported on Reddit and GitHub** for earlier versions and rebuilt v3.0 to fix them:
+I went through **every bug and request reported on Reddit and GitHub** for earlier versions and rebuilt v3.0 to fix them:
 
 - **One-click Automatic Windows Installer (`AnyLink360_Installer.exe`):** Automatically deletes old files/configs, clears conflicting plugins, installs everything to `Hdd1:`, and writes `launch.ini`.
 - **Huge Bluetooth adapter upgrade:** Added Realtek & Broadcom automatic firmware loading — fixes **TP-Link UB500**, **UB600**, **ASUS USB-BT500**, and other adapters that connected before without finding any devices.
@@ -96,8 +98,8 @@ We went through **every bug and request reported on Reddit and GitHub** for earl
 
 ## Need Help, Found a Bug, or Want a Feature?
 
-- **Want a new controller, dongle, or feature?** Open an issue on [GitHub Issues](https://github.com/Tupapa2712/AnyLink360/issues) — we actively check requests and test feedback!
-- **Something not working?** Attach your log file to a GitHub Issue so we can see what happened right away.
+- **Want a new controller, dongle, or feature?** Open an issue on [GitHub Issues](https://github.com/Tupapa2712/AnyLink360/issues) — I actively check requests and test feedback!
+- **Something not working?** Attach your log file to a GitHub Issue so I can see what happened right away.
 
 ### How to find and upload your log file
 1. On your console, AnyLink 360 automatically saves its log at:
@@ -122,7 +124,7 @@ https://ko-fi.com/tupapa2712
 
 ## Thanks
 
-*(People whose research and community work helped us understand Xbox 360 hardware — without using code from their forks)*
+*(People whose research and community work helped me understand Xbox 360 hardware — without using code from their forks)*
 
 - **[sebastian09781 — Blue360](https://github.com/sebastian09781/Blue360)**
 - **[TommyNps — bt360-main_clone_fix](https://github.com/TommyNps/bt360-main_clone_fix-1.0)**

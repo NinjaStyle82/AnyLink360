@@ -33,6 +33,8 @@ Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 | **Audio** | Xbox controller 3.5 mm headset & mic + MixAmp HUD (`Share` + D-Pad/bumpers), Bluetooth A2DP headphones/speakers, USB audio headsets/DACs (**incl. Apple USB-C to 3.5 mm**), PS4/PS5 jack audio *(experimental)* |
 | **Keyboard & Mouse** | Wired & wireless USB keyboards and mice in **Aurora, Xbox Guide, DashLaunch, and all games** |
 
+> **Console Testing Note:** I personally tested these builds on my own consoles (**Xbox 360 Slim Corona RGH** and **Xbox 360 E Winchester with ABadAvatar + XeUnshackle**), but feel free to test them on whatever Xbox 360 model or motherboard revision you have — and open an issue with your log if you run into anything!
+
 ---
 
 ## What's New & Fixed in v3.0
@@ -56,8 +58,8 @@ Every bug reported on **Reddit** and **GitHub** for earlier versions was reviewe
 
 ## Feedback & Troubleshooting Logs
 
-- **Want a new feature or controller supported?** Open a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues) and let us know!
-- **Still having a problem after a clean install?** Please grab your log file from your console at **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (over FTP or PC HDD adapter) and attach it to a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new) so we can fix it fast.
+- **Want a new feature or controller supported?** Open a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues) and let me know!
+- **Still having a problem after a clean install?** Please grab your log file from your console at **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (over FTP or PC HDD adapter) and attach it to a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new) so I can fix it fast.
 
 ---
 
@@ -85,4 +87,4 @@ If you enjoy AnyLink 360 and want to support bringing tools like this to **PS3, 
 
 Tested on real Xbox 360 hardware, **use at your own risk** — the developer is not responsible for bricked or damaged consoles.
 
-*Sorry for all the recent updates — making sure AnyLink 360 works cleanly across as many Xbox 360 models, controllers, and adapters as possible takes a lot of work. Thanks for sticking with us!*
+*Sorry for all the recent updates — making sure AnyLink 360 works cleanly across as many Xbox 360 models, controllers, and adapters as possible takes a lot of work. Thanks for sticking with me!*
