@@ -237,7 +237,9 @@ struct UsbAudioState {
     u8    subslotSize; // bytes por muestra (2/3/4)
     u8    clockId;     // UAC2 Clock Source ID
     u8    acIfNum;     // Audio Control interface number (UAC1)
-    u8    featUnitId;  // UAC1 Feature Unit ID
+    u8    featUnitId;  // UAC1 primary Feature Unit ID
+    u8    featUnitIds[8]; // All UAC1 Feature Unit IDs (Game + Chat)
+    u8    featUnitCount;
     u8    ifNum;
     u8    altSetting;
     u8    epAddr;
@@ -599,7 +601,7 @@ static u8 TargetChannelsForMode(u8 mode) {
 }
 
 static void ConsiderUsbCandidate(
-    u8 ifN, u8 alt, u8 ep, u16 maxPkt, u8 ch, u8 depthBits, u32 rate,
+    u8 ifN, u8 alt, u8 ep, u16 maxPkt, u8 ch, u8 depthBits, u32 rate, u16 outTermType,
     u32& bestScore, u8& bIf, u8& bAlt, u8& bEp, u16& bMax, u8& bCh, u8& bDepth, u32& bRate)
 {
     if (ep == 0 || ch == 0 || ch > 8 || rate == 0) return;
@@ -609,9 +611,23 @@ static void ConsiderUsbCandidate(
     if (maxPkt < bytesPerMs) return;
     // Auto: preferir 48k y el mayor numero de canales. Manual: priorizar el
     // numero de canales pedido; si no existe, se usa el mejor disponible.
+    // En headsets duales Game+Chat (ej. RIG 800 HX en modo PC), priorizar
+    // Speaker/Headphones (0x0301..0x0305) sobre canales Chat/Headset/Telephony.
     const u8 target = TargetChannelsForMode(static_cast<u8>(InterlockedCompareExchange(&g_ua.channelMode, 0, 0)));
     u32 score = 100u + static_cast<u32>(ch) * 10u;
+    if (outTermType == 0x0301u || outTermType == 0x0302u ||
+        outTermType == 0x0304u || outTermType == 0x0305u) {
+        score += 60u;
+    }
+    if (depthBits >= 24u) {
+        score += 15u;
+    }
     if (target != 0 && ch == target) score += 1000u;
+    LogInfo("[USB-AUDIO] AS OUT cand: if=%u alt=%u ep=0x%02X ch=%u %u-bit maxPkt=%u outType=0x%04X score=%u",
+            static_cast<unsigned>(ifN), static_cast<unsigned>(alt),
+            static_cast<unsigned>(ep), static_cast<unsigned>(ch),
+            static_cast<unsigned>(depthBits), static_cast<unsigned>(maxPkt),
+            static_cast<unsigned>(outTermType), static_cast<unsigned>(score));
     if (score > bestScore) {
         bestScore = score;
         bIf = ifN; bAlt = alt; bEp = ep; bMax = maxPkt;
@@ -619,16 +635,75 @@ static void ConsiderUsbCandidate(
     }
 }
 
+struct UacOutTermNode { u8 id; u16 termType; u8 srcId; };
+struct UacFeatNode    { u8 id; u8 srcId; };
+struct UacMixNode     { u8 id; u8 nrIn; u8 srcIds[4]; };
+
+static u16 ResolveOutputTerminalType(
+    u8 termLink,
+    const UacOutTermNode* outs, int outCount,
+    const UacFeatNode* feats, int featCount,
+    const UacMixNode* mixes, int mixCount)
+{
+    if (termLink == 0u) return 0u;
+    // Traza hacia adelante desde Input Terminal (termLink) hasta Output Terminal.
+    u8 frontier[16];
+    int fCount = 1;
+    frontier[0] = termLink;
+    bool visited[256];
+    memset(visited, 0, sizeof(visited));
+    visited[termLink] = true;
+
+    for (int depth = 0; depth < 8 && fCount > 0; ++depth) {
+        u8 nextFrontier[16];
+        int nCount = 0;
+        for (int i = 0; i < fCount; ++i) {
+            const u8 src = frontier[i];
+            for (int o = 0; o < outCount; ++o) {
+                if (outs[o].srcId == src) {
+                    return outs[o].termType;
+                }
+            }
+            for (int f = 0; f < featCount; ++f) {
+                if (feats[f].srcId == src && !visited[feats[f].id] && nCount < 16) {
+                    visited[feats[f].id] = true;
+                    nextFrontier[nCount++] = feats[f].id;
+                }
+            }
+            for (int m = 0; m < mixCount; ++m) {
+                for (u8 k = 0; k < mixes[m].nrIn && k < 4u; ++k) {
+                    if (mixes[m].srcIds[k] == src && !visited[mixes[m].id] && nCount < 16) {
+                        visited[mixes[m].id] = true;
+                        nextFrontier[nCount++] = mixes[m].id;
+                        break;
+                    }
+                }
+            }
+        }
+        memcpy(frontier, nextFrontier, static_cast<size_t>(nCount));
+        fCount = nCount;
+    }
+    return 0u;
+}
+
 static void ParseConfigurationDescriptor() {
     g_ua.acIfNum = 0u;
     g_ua.featUnitId = 0u;
+    g_ua.featUnitCount = 0u;
+    memset(g_ua.featUnitIds, 0, sizeof(g_ua.featUnitIds));
     const u8* cfg = g_ua.cfgBuf;
     const u16 total = g_ua.cfgLen;
     if (total < 9) return;
 
+    UacOutTermNode outs[16];
+    UacFeatNode    feats[16];
+    UacMixNode     mixes[8];
+    int outCount = 0, featCount = 0, mixCount = 0;
+
+    bool inAC = false;
     bool inAS = false;
-    u8 candIf = 0, candAlt = 0, candEp = 0, candCh = 0, candDepth = 0;
-    u16 candMaxPkt = 0;
+    u8 candIf = 0, candAlt = 0, candEp = 0, candCh = 0, candDepth = 0, candTermLink = 0;
+    u16 candMaxPkt = 0, candFmtTag = 0x0001u;
     u32 candRate = 0;
     bool candHasEp = false, candHasFmt = false;
 
@@ -646,57 +721,94 @@ static void ParseConfigurationDescriptor() {
         const u8 bType = cfg[off + 1];
         if (bLen < 2 || off + bLen > total) break;
 
-        // UAC1 (0x01xx), UAC2 (0x02xx) y UAC3 (0x03xx). UAC3 es poco comun;
-        // se intenta el mismo camino de formatos que UAC2 y, si no expone un
-        // formato PCM reconocible, se libera el dispositivo sin colgar USBD.
-        if (bType == 0x24 && bLen >= 6 && cfg[off + 2] == 0x01u) {
-            const u16 bcdADC = ReadLe16(&cfg[off + 3]);
-            const u8 major = static_cast<u8>(bcdADC >> 8);
-            if (major != 1u && major != 2u && major != 3u) {
-                _snprintf(g_ua.lastError, sizeof(g_ua.lastError) - 1,
-                          "UAC 0x%04X no soportado", static_cast<unsigned>(bcdADC));
-                g_ua.lastError[sizeof(g_ua.lastError) - 1] = '\0';
-                LogError("[USB-AUDIO] %s", g_ua.lastError);
-                return;
-            }
-            uacVer = major;
-            g_ua.uacVersion = uacVer;
-            LogInfo("[USB-AUDIO] UAC %u.%u detectado.",
-                    static_cast<unsigned>(major), static_cast<unsigned>(bcdADC & 0xFFu));
-        }
-
         if (bType == 0x04 && bLen >= 9) { // INTERFACE
-            // Cerrar candidato anterior eligiendo el mejor (mas canales), no el primero.
-            if (inAS && candHasEp && candHasFmt) {
-                ConsiderUsbCandidate(candIf, candAlt, candEp, candMaxPkt, candCh, candDepth, candRate,
+            // Cerrar candidato anterior eligiendo el mejor (canal Game + mas canales).
+            if (inAS && candHasEp && candHasFmt && (candFmtTag == 0x0001u || candFmtTag == 0u)) {
+                const u16 outType = ResolveOutputTerminalType(
+                    candTermLink, outs, outCount, feats, featCount, mixes, mixCount);
+                ConsiderUsbCandidate(candIf, candAlt, candEp, candMaxPkt, candCh, candDepth, candRate, outType,
                                      bestScore, bIf, bAlt, bEp, bMax, bCh, bDepth, bRate);
             }
             const u8 ifNum = cfg[off + 2];
             const u8 alt   = cfg[off + 3];
             const u8 ifCls = cfg[off + 5];
             const u8 ifSub = cfg[off + 6];
-            if (ifCls == 0x01u && ifSub == 0x01u) {
+            inAC = (ifCls == 0x01u && ifSub == 0x01u);
+            if (inAC) {
                 g_ua.acIfNum = ifNum;
             }
             inAS = (ifCls == 0x01u && ifSub == 0x02u && alt > 0);
             if (inAS) {
                 candIf = ifNum; candAlt = alt; candEp = 0; candCh = 0; candDepth = 0;
                 candMaxPkt = 0; candRate = 0; candHasEp = false; candHasFmt = false;
+                candTermLink = 0; candFmtTag = 0x0001u;
                 asChannels = 0;
             }
         } else if (bType == 0x24 && bLen >= 3) { // CS_INTERFACE (AC y AS)
             const u8 sub = cfg[off + 2];
-            if (!inAS && sub == 0x06u && bLen >= 6u && g_ua.featUnitId == 0u) {
-                g_ua.featUnitId = cfg[off + 3];
-            }
-            if (uacVer >= 2u && inAS && sub == 0x01u && bLen >= 12u) {
-                // UAC2/3 AS_GENERAL: bTerminalLink, bDelay, wFormatTag,
-                // bmFormats(4), bNrChannels, ...
-                asChannels = cfg[off + 11];
-            } else if (uacVer >= 2u && !inAS && sub == 0x0Au && bLen >= 4u) {
+            // AC_HEADER solo dentro de AudioControl (en AudioStreaming 0x01 es AS_GENERAL).
+            if (inAC && sub == 0x01u && bLen >= 6u) {
+                const u16 bcdADC = ReadLe16(&cfg[off + 3]);
+                const u8 major = static_cast<u8>(bcdADC >> 8);
+                if (major != 1u && major != 2u && major != 3u) {
+                    _snprintf(g_ua.lastError, sizeof(g_ua.lastError) - 1,
+                              "UAC 0x%04X no soportado", static_cast<unsigned>(bcdADC));
+                    g_ua.lastError[sizeof(g_ua.lastError) - 1] = '\0';
+                    LogError("[USB-AUDIO] %s", g_ua.lastError);
+                    return;
+                }
+                uacVer = major;
+                g_ua.uacVersion = uacVer;
+                LogInfo("[USB-AUDIO] UAC %u.%u detectado.",
+                        static_cast<unsigned>(major), static_cast<unsigned>(bcdADC & 0xFFu));
+            } else if (inAC && sub == 0x03u && bLen >= 9u) { // OUTPUT_TERMINAL
+                if (outCount < 16) {
+                    outs[outCount].id       = cfg[off + 3];
+                    outs[outCount].termType = ReadLe16(&cfg[off + 4]);
+                    outs[outCount].srcId    = cfg[off + 7];
+                    ++outCount;
+                }
+            } else if (inAC && (sub == 0x04u || sub == 0x05u) && bLen >= 6u) { // MIXER / SELECTOR
+                if (mixCount < 8) {
+                    mixes[mixCount].id   = cfg[off + 3];
+                    mixes[mixCount].nrIn = cfg[off + 4];
+                    for (u8 k = 0; k < 4u; ++k) {
+                        mixes[mixCount].srcIds[k] = (k < mixes[mixCount].nrIn && (5u + k) < bLen) ? cfg[off + 5u + k] : 0u;
+                    }
+                    ++mixCount;
+                }
+            } else if (inAC && sub == 0x06u && bLen >= 6u) { // FEATURE_UNIT
+                const u8 fuId  = cfg[off + 3];
+                const u8 fuSrc = cfg[off + 4];
+                if (featCount < 16) {
+                    feats[featCount].id    = fuId;
+                    feats[featCount].srcId = fuSrc;
+                    ++featCount;
+                }
+                bool seen = false;
+                for (u8 u = 0; u < g_ua.featUnitCount; ++u) {
+                    if (g_ua.featUnitIds[u] == fuId) { seen = true; break; }
+                }
+                if (!seen && g_ua.featUnitCount < 8u && fuId != 0u) {
+                    g_ua.featUnitIds[g_ua.featUnitCount++] = fuId;
+                }
+                if (g_ua.featUnitId == 0u) {
+                    g_ua.featUnitId = fuId;
+                }
+            } else if (inAS && sub == 0x01u) { // AS_GENERAL
+                if (uacVer >= 2u && bLen >= 12u) {
+                    // UAC2/3 AS_GENERAL: bTerminalLink, bDelay, wFormatTag,
+                    // bmFormats(4), bNrChannels, ...
+                    candTermLink = cfg[off + 3];
+                    asChannels = cfg[off + 11];
+                } else if (uacVer == 1u && bLen >= 7u) {
+                    candTermLink = cfg[off + 3];
+                    candFmtTag   = ReadLe16(&cfg[off + 5]);
+                }
+            } else if (uacVer >= 2u && inAC && sub == 0x0Au && bLen >= 4u) {
                 // Clock Source ID (AC descriptor).
                 if (parsedClock == 0u) parsedClock = cfg[off + 3];
-            } else if (uacVer >= 2u && !inAS && sub == 0x02u && bLen >= 9u) {
+            } else if (uacVer >= 2u && inAC && sub == 0x02u && bLen >= 9u) {
                 // UAC2/3 Input Terminal (descriptor AC): bCSourceID offset 7.
                 if (parsedClock == 0u) parsedClock = cfg[off + 7];
             } else if (inAS && sub == 0x02u) { // FORMAT_TYPE_I
@@ -764,8 +876,10 @@ next_desc:
         off = static_cast<u16>(off + bLen);
     }
 
-    if (inAS && candHasEp && candHasFmt) {
-        ConsiderUsbCandidate(candIf, candAlt, candEp, candMaxPkt, candCh, candDepth, candRate,
+    if (inAS && candHasEp && candHasFmt && (candFmtTag == 0x0001u || candFmtTag == 0u)) {
+        const u16 outType = ResolveOutputTerminalType(
+            candTermLink, outs, outCount, feats, featCount, mixes, mixCount);
+        ConsiderUsbCandidate(candIf, candAlt, candEp, candMaxPkt, candCh, candDepth, candRate, outType,
                              bestScore, bIf, bAlt, bEp, bMax, bCh, bDepth, bRate);
     }
     if (bestScore > 0) {
@@ -1062,19 +1176,30 @@ static bool RunInitSequence() {
             }
         }
 
-        // 4b) Desmutear y fijar ganancia 0 dB en UAC1 Feature Unit (necesario para Apple USB-C -> 3.5mm)
-        if (g_ua.uacVersion == 1u && g_ua.featUnitId != 0u) {
-            const u16 wIdx = static_cast<u16>((static_cast<u16>(g_ua.featUnitId) << 8) | g_ua.acIfNum);
-            u8 unmute = 0u;
-            const bool unmutedOk = CtrlTransfer(0x21u, 0x01u, 0x0100u, wIdx, 1u, &unmute, 400);
-            u8 volZero[2] = { 0x00u, 0x00u };
-            for (u16 ch = 0u; ch <= 2u; ++ch) {
-                CtrlTransfer(0x21u, 0x01u, static_cast<u16>(0x0200u | ch), wIdx, 2u, volZero, 300);
+        // 4b) Desmutear y fijar ganancia 0 dB en TODAS las Feature Units UAC1 (Game + Chat)
+        if (g_ua.uacVersion == 1u && g_ua.featUnitCount > 0u) {
+            int unmuteHits = 0;
+            for (u8 u = 0; u < g_ua.featUnitCount && u < 8u; ++u) {
+                const u8 fu = g_ua.featUnitIds[u];
+                if (fu == 0u) continue;
+                const u16 wIdx = static_cast<u16>((static_cast<u16>(fu) << 8) | g_ua.acIfNum);
+                u8 unmute = 0u;
+                bool fuOk = false;
+                for (u16 ch = 0u; ch <= 2u; ++ch) {
+                    if (CtrlTransfer(0x21u, 0x01u, static_cast<u16>(0x0100u | ch), wIdx, 1u, &unmute, 350)) {
+                        fuOk = true;
+                    }
+                }
+                u8 volZero[2] = { 0x00u, 0x00u };
+                for (u16 ch = 0u; ch <= 2u; ++ch) {
+                    CtrlTransfer(0x21u, 0x01u, static_cast<u16>(0x0200u | ch), wIdx, 2u, volZero, 300);
+                }
+                if (fuOk) ++unmuteHits;
             }
-            LogInfo("[USB-AUDIO] Feature Unit %u (acIf=%u) unmute=%d.",
-                    static_cast<unsigned>(g_ua.featUnitId),
+            LogInfo("[USB-AUDIO] Feature Units (acIf=%u, total=%u) unmuted=%d.",
                     static_cast<unsigned>(g_ua.acIfNum),
-                    unmutedOk ? 1 : 0);
+                    static_cast<unsigned>(g_ua.featUnitCount),
+                    unmuteHits);
         }
 
         // 5) Abrir endpoint isochronous OUT
@@ -1269,6 +1394,8 @@ static void UsbAudioAddDevice(void* device) {
         g_ua.epAddr = 0;
         g_ua.acIfNum = 0;
         g_ua.featUnitId = 0;
+        g_ua.featUnitCount = 0;
+        memset(g_ua.featUnitIds, 0, sizeof(g_ua.featUnitIds));
         g_ua.ifNum = 0;
         g_ua.altSetting = 0;
         g_ua.channels = 0;

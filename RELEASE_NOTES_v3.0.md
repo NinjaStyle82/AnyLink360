@@ -42,8 +42,8 @@ Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 | **Consoles** | Xbox 360 **RGH / JTAG** & **ABadAvatar + XeUnshackle** (incl. **4GB `IntMu:`** consoles) |
 | **Controllers (Wired & 2.4 GHz)** | PS3, PS4 (incl. `054C:05C5`), PS5 DualSense / Edge, Xbox One / Series X\|S, Original Xbox, Xbox Wireless Adapter (`02FE`/`02E6`), GameSir (Cyclone 1/2, Super Nova Pro, Nova Lite, G4 Pro), 8BitDo (2.4G / Ultimate / Pro), Flydigi, GuliKit Hyperlink 2, iPega PG-9218 / ShanWan, Hitbox / Fightsticks (GP2040-CE, Brook, ZeroPlus), PS3 Guitar Hero / Rock Band, generic XInput / DInput pads, Switch Pro *(experimental)* |
 | **Controllers (Bluetooth)** | PS3 DualShock 3, PS4 DualShock 4, PS5 DualSense, Xbox One/Series (BLE), GameSir, 8BitDo, Flydigi, iPega, generic HID pads |
-| **Bluetooth Adapters (Optional)** | Realtek RTL8761B/BUV (**TP-Link UB500, UB600, ASUS USB-BT500**), Broadcom, and CSR (BT 4.0 to 5.x, 36 firmwares bundled) |
-| **Audio** | Xbox controller 3.5 mm headset & mic + MixAmp HUD (`Share` + D-Pad/bumpers), Bluetooth A2DP headphones/speakers, USB audio headsets/DACs (**incl. Apple USB-C to 3.5 mm**), PS4/PS5 jack audio *(experimental)* |
+| **Bluetooth Adapters (Optional)** | Realtek RTL8761B/BUV (**TP-Link UB500, UB600, ASUS USB-BT500**), Broadcom, CSR, and **Barrot** (incl. **UGREEN CM748 BT 5.4 `33FA:0010`**) — BT 4.0 to 5.4, 36 firmwares bundled |
+| **Audio** | Xbox controller 3.5 mm headset & mic + MixAmp HUD (`Share` + D-Pad/bumpers), Bluetooth A2DP headphones/speakers, USB audio headsets/DACs & **2.4 GHz UAC 1.0 wireless headsets** (**incl. Apple USB-C to 3.5 mm & RIG 800 HX in PC mode**), PS4/PS5 jack audio *(experimental)* |
 | **Keyboard & Mouse** | Wired & wireless USB keyboards and mice in **Aurora, Xbox Guide, DashLaunch, and all games** |
 
 > **Console Testing Note:** I personally tested these builds on my own consoles (**Xbox 360 Slim Corona RGH** and **Xbox 360 E Winchester with ABadAvatar + XeUnshackle**), but feel free to test them on whatever Xbox 360 model or motherboard revision you have — and open an issue with your log if you run into anything!
@@ -57,7 +57,8 @@ Every bug reported on **Reddit** and **GitHub** for earlier versions was reviewe
 ### New Features
 - **Standalone Automatic Windows Installer (`AnyLink360_Installer.exe`)** with everything packed inside — including an optional checkbox to download official **Xbox Wireless Adapter for Windows** firmware from Microsoft, plus a built-in **Bluetooth Dongle Firmware Tool** (extract firmware directly from a dongle plugged into your PC's Windows drivers, download Realtek/Broadcom firmware online, or load a custom `.hcd`/`.bin` file automatically for any adapter).
 - **Xbox One / Series Headset Audio & MixAmp HUD (AmpJack):** Full 3.5 mm headset + mic support with Game/Chat balance, 5-band EQ, 5.1 virtual surround, sidetone, noise gate, mic test, LAN Team Voice, and **Xbox Wireless Adapter for Windows** support.
-- **36 Bluetooth adapter firmwares built in:** Plug-and-play support for **TP-Link UB500**, **TP-Link UB600**, **ASUS USB-BT500**, and other Realtek/Broadcom dongles that previously failed to scan.
+- **36 Bluetooth adapter firmwares built in + UGREEN CM748 BT 5.4:** Plug-and-play support for **TP-Link UB500**, **TP-Link UB600**, **ASUS USB-BT500**, **UGREEN CM748 (Barrot BR8554 `33FA:0010`)**, and other Realtek/Broadcom dongles that previously failed to scan.
+- **2.4 GHz UAC 1.0 wireless headsets (Game/Chat dual-channel):** Fixed UAC 1.0 parsing and multi-Feature-Unit unmuting for headsets like the **Plantronics/Nacon RIG 800 HX** (in `PC` mode).
 - **2.4 GHz dongles & new controllers:** GameSir Cyclone 1/2, Super Nova Pro, GuliKit Hyperlink 2, iPega PG-9218, Flydigi, Hitbox/GP2040-CE, PS3 Guitar Hero/Rock Band, and Original Xbox pads.
 - **USB Keyboard & Mouse everywhere:** Works in **Aurora and all games**, not just the Xbox Guide and DashLaunch.
 - **7 languages (defaults to English):** English, Spanish, Portuguese, French, Russian, Polish, and German.
@@ -72,7 +73,7 @@ Every bug reported on **Reddit** and **GitHub** for earlier versions was reviewe
 ## Feedback & Troubleshooting Logs
 
 - **Want a new feature or controller supported?** Open a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues) and let me know!
-- **Still having a problem after a clean install?** Please grab your log file from your console at **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (over FTP or PC HDD adapter) and attach it to a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new) so I can fix it fast.
+- **Still having a problem after a clean install?** Please grab your plugin log from **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (and Manager log from **`Hdd1:\Apps\AnyLink 360\manager.log`**) over FTP or PC HDD adapter and attach it to a [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new) so I can fix it fast.
 
 ---
 

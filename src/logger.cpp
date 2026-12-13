@@ -16,6 +16,28 @@ extern "C" {
 namespace {
 char g_logPath[260] = "";
 
+void EnsureParentDirs(const char* filePath) {
+#ifdef _XBOX
+    if (!filePath || filePath[0] == '\0') return;
+    char dir[260];
+    size_t len = strlen(filePath);
+    if (len >= sizeof(dir)) len = sizeof(dir) - 1u;
+    memcpy(dir, filePath, len);
+    dir[len] = '\0';
+    for (size_t i = 0; dir[i] != '\0'; ++i) {
+        if (dir[i] == '\\' || dir[i] == '/') {
+            if (i > 0 && dir[i - 1] == ':') continue; // omitir "Hdd:\"
+            const char saved = dir[i];
+            dir[i] = '\0';
+            CreateDirectoryA(dir, NULL);
+            dir[i] = saved;
+        }
+    }
+#else
+    (void)filePath;
+#endif
+}
+
 void WriteLogLine(const char* level, const char* fmt, va_list args) {
     if (g_logPath[0] == '\0') {
         return;
@@ -25,6 +47,10 @@ void WriteLogLine(const char* level, const char* fmt, va_list args) {
     buffer[sizeof(buffer) - 1] = '\0';
 
     FILE* f = fopen(g_logPath, "a");
+    if (!f) {
+        EnsureParentDirs(g_logPath);
+        f = fopen(g_logPath, "a");
+    }
     if (f) {
 #ifdef _XBOX
         // Marca de tiempo (ms desde el arranque) para diagnosticar cuelgues:
@@ -45,6 +71,7 @@ void LogInit(const char* logFilePath) {
     }
     _snprintf(g_logPath, sizeof(g_logPath), "%s", logFilePath);
     g_logPath[sizeof(g_logPath) - 1] = '\0';
+    EnsureParentDirs(g_logPath);
 
     // Rotacion: si el log supera 256 KB, se archiva y se empieza uno nuevo.
     // Asi los diagnosticos actuales nunca se pierden por un archivo gigante.
@@ -65,6 +92,14 @@ void LogInit(const char* logFilePath) {
     }
 
     FILE* f = fopen(g_logPath, "a");
+    if (!f) {
+        // Fallback seguro al HDD interno si el directorio primario no pudo abrirse
+        FILE* fb = fopen("Hdd:\\AnyLink360.log", "a");
+        if (fb) {
+            _snprintf(g_logPath, sizeof(g_logPath), "%s", "Hdd:\\AnyLink360.log");
+            f = fb;
+        }
+    }
     if (f) {
         fprintf(f, "\n=== AnyLink 360 Plugin iniciado (Standalone Retail) ===\n");
         fflush(f);

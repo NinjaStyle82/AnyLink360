@@ -26,35 +26,100 @@ extern "C" HRESULT __stdcall ObCreateSymbolicLink(
     PANSI_STRING_MGR DeviceName
 );
 
+static bool EnsureDriveLink(const char* driveName, const char* devPath) {
+    char rootTest[32];
+    _snprintf(rootTest, sizeof(rootTest) - 1, "%s\\", driveName);
+    rootTest[sizeof(rootTest) - 1] = '\0';
+    DWORD attrs = GetFileAttributesA(rootTest);
+    if (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        return true;
+    }
+    char linkBuf[32];
+    char devBuf[64];
+    _snprintf(linkBuf, sizeof(linkBuf) - 1, "\\??\\%s", driveName);
+    linkBuf[sizeof(linkBuf) - 1] = '\0';
+    _snprintf(devBuf, sizeof(devBuf) - 1, "%s", devPath);
+    devBuf[sizeof(devBuf) - 1] = '\0';
+    ANSI_STRING_MGR linkStr = { (USHORT)strlen(linkBuf), (USHORT)(strlen(linkBuf) + 1), linkBuf };
+    ANSI_STRING_MGR devStr  = { (USHORT)strlen(devBuf),  (USHORT)(strlen(devBuf) + 1),  devBuf };
+    ObCreateSymbolicLink(&linkStr, &devStr);
+    attrs = GetFileAttributesA(rootTest);
+    return (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u);
+}
+
 void ManagerLog(const char* fmt, ...) {
-    static FILE* s_log = NULL;
-    static bool s_tried = false;
-    if (!s_tried) {
-        s_tried = true;
+    static char s_logPath[260] = "";
+    static bool s_rotated = false;
+    if (s_logPath[0] == '\0') {
+        EnsureDriveLink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
+        EnsureDriveLink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
+        EnsureDriveLink("Usb0:", "\\Device\\Mass0");
+        EnsureDriveLink("Usb1:", "\\Device\\Mass1");
+        if (!EnsureDriveLink("IntMu:", "\\Device\\BuiltInMuMmcStorage")) {
+            EnsureDriveLink("IntMu:", "\\Device\\BuiltInMuSfc");
+        }
+        static const char* kDriveDirs[] = {
+            "Hdd1:\\Apps",
+            "Hdd1:\\Apps\\AnyLink 360",
+            "Hdd1:\\Apps\\AnyLink 360 Manager",
+            "Usb0:\\Apps",
+            "Usb0:\\Apps\\AnyLink 360",
+            "Usb0:\\Apps\\AnyLink 360 Manager",
+            "IntMu:\\Apps",
+            "IntMu:\\Apps\\AnyLink 360"
+        };
+        for (size_t d = 0; d < sizeof(kDriveDirs) / sizeof(kDriveDirs[0]); ++d) {
+            CreateDirectoryA(kDriveDirs[d], NULL);
+        }
         static const char* kPaths[] = {
-            "Usb0:\\Apps\\AnyLink 360 Manager\\manager.log",
-            "Hdd1:\\Apps\\AnyLink 360 Manager\\manager.log",
-            "Usb1:\\Apps\\AnyLink 360 Manager\\manager.log",
-            "Usb2:\\Apps\\AnyLink 360 Manager\\manager.log",
-            "Usb3:\\Apps\\AnyLink 360 Manager\\manager.log",
             "Hdd1:\\Apps\\AnyLink 360\\manager.log",
+            "game:\\manager.log",
+            "Hdd1:\\Apps\\AnyLink 360 Manager\\manager.log",
             "Usb0:\\Apps\\AnyLink 360\\manager.log",
+            "Usb0:\\Apps\\AnyLink 360 Manager\\manager.log",
             "Usb1:\\Apps\\AnyLink 360\\manager.log",
-            "Usb2:\\Apps\\AnyLink 360\\manager.log",
-            "Usb3:\\Apps\\AnyLink 360\\manager.log"
+            "IntMu:\\Apps\\AnyLink 360\\manager.log"
         };
         for (size_t i = 0; i < sizeof(kPaths) / sizeof(kPaths[0]); ++i) {
-            s_log = fopen(kPaths[i], "a");
-            if (s_log) break;
+            FILE* probe = fopen(kPaths[i], "a");
+            if (probe) {
+                fclose(probe);
+                _snprintf(s_logPath, sizeof(s_logPath) - 1, "%s", kPaths[i]);
+                s_logPath[sizeof(s_logPath) - 1] = '\0';
+                break;
+            }
+        }
+        if (s_logPath[0] == '\0') return;
+    }
+
+    if (!s_rotated) {
+        s_rotated = true;
+        FILE* pr = fopen(s_logPath, "rb");
+        if (pr) {
+            fseek(pr, 0, SEEK_END);
+            const long sz = ftell(pr);
+            fclose(pr);
+            if (sz > 131072L) {
+                char oldPath[272];
+                _snprintf(oldPath, sizeof(oldPath) - 1, "%s.old", s_logPath);
+                oldPath[sizeof(oldPath) - 1] = '\0';
+                remove(oldPath);
+                rename(s_logPath, oldPath);
+            }
         }
     }
-    if (!s_log) return;
+
+    FILE* f = fopen(s_logPath, "a");
+    if (!f) return;
+    char msg[512];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(s_log, fmt, ap);
+    _vsnprintf(msg, sizeof(msg) - 1, fmt, ap);
     va_end(ap);
-    fputc('\n', s_log);
-    fflush(s_log);
+    msg[sizeof(msg) - 1] = '\0';
+    fprintf(f, "[%lu] %s\n", static_cast<unsigned long>(GetTickCount()), msg);
+    fflush(f);
+    fclose(f);
 }
 
 namespace {
@@ -165,27 +230,6 @@ static bool CheckPluginFileOnDisk() {
         }
     }
     return false;
-}
-
-static bool EnsureDriveLink(const char* driveName, const char* devPath) {
-    char rootTest[32];
-    _snprintf(rootTest, sizeof(rootTest) - 1, "%s\\", driveName);
-    rootTest[sizeof(rootTest) - 1] = '\0';
-    DWORD attrs = GetFileAttributesA(rootTest);
-    if (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
-        return true;
-    }
-    char linkBuf[32];
-    char devBuf[64];
-    _snprintf(linkBuf, sizeof(linkBuf) - 1, "\\??\\%s", driveName);
-    linkBuf[sizeof(linkBuf) - 1] = '\0';
-    _snprintf(devBuf, sizeof(devBuf) - 1, "%s", devPath);
-    devBuf[sizeof(devBuf) - 1] = '\0';
-    ANSI_STRING_MGR linkStr = { (USHORT)strlen(linkBuf), (USHORT)(strlen(linkBuf) + 1), linkBuf };
-    ANSI_STRING_MGR devStr  = { (USHORT)strlen(devBuf),  (USHORT)(strlen(devBuf) + 1),  devBuf };
-    ObCreateSymbolicLink(&linkStr, &devStr);
-    attrs = GetFileAttributesA(rootTest);
-    return (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u);
 }
 
 static bool StrContainsNoCase(const char* hay, const char* needle) {

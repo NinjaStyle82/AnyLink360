@@ -616,7 +616,8 @@ bool AnyLinkIpcClient::ReadLogTail(char lines[10][120], int& outLineCount) {
             "\\Device\\Mass2\\Apps\\AnyLink 360\\AnyLink360.log",
             "\\Device\\Mass3\\Apps\\AnyLink 360\\AnyLink360.log",
             "\\Device\\BuiltInMuSfc\\Apps\\AnyLink 360\\AnyLink360.log",
-            "\\Device\\BuiltInMuMmcStorage\\Apps\\AnyLink 360\\AnyLink360.log"
+            "\\Device\\BuiltInMuMmcStorage\\Apps\\AnyLink 360\\AnyLink360.log",
+            "\\Device\\Harddisk0\\Partition1\\AnyLink360.log"
         };
         for (int p = 0; p < (int)(sizeof(kPaths) / sizeof(kPaths[0])); ++p) {
             if (ReadTailFromDevicePath(kPaths[p], lines, outLineCount)) {

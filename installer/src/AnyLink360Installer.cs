@@ -2116,9 +2116,11 @@ namespace AnyLink360Installer
             string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
             string infHint = sel != null ? sel.InfPath : "";
 
-            if (vid == "0a12" || prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (vid == "0a12" || vid == "33fa" ||
+                prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                prov.IndexOf("Barrot", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                SetStatus(L("CSR (0A12) adapters have firmware in ROM and do NOT need any extra firmware file.", "Los adaptadores CSR (0A12) llevan el firmware en ROM y NO necesitan archivo extra."), Green);
+                SetStatus(L("CSR (0A12) / Barrot (33FA) adapters have firmware in ROM and do NOT need any extra firmware file.", "Los adaptadores CSR (0A12) / Barrot (33FA) llevan el firmware en ROM y NO necesitan archivo extra."), Green);
                 return;
             }
 
@@ -2216,9 +2218,11 @@ namespace AnyLink360Installer
             var sel = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid) ?? (cmbAdapters.SelectedItem as BtAdapterEntry);
             string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
 
-            if (vid == "0a12" || prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (vid == "0a12" || vid == "33fa" ||
+                prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                prov.IndexOf("Barrot", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                SetStatus(L("CSR (0A12) adapters use internal ROM and do NOT require external firmware.", "Los adaptadores CSR (0A12) usan ROM interna y NO requieren firmware externo."), Green);
+                SetStatus(L("CSR (0A12) / Barrot (33FA) adapters use internal ROM and do NOT require external firmware.", "Los adaptadores CSR (0A12) / Barrot (33FA) usan ROM interna y NO requieren firmware externo."), Green);
                 return;
             }
 

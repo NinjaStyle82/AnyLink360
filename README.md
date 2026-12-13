@@ -90,9 +90,9 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 
 | Device | Support | Notes |
 |---|---|---|
-| **Bluetooth Adapters (BT 4.0 to 5.x)** | ✅ Supported | Automatic firmware loading for **Realtek RTL8761B/BUV** (**TP-Link UB500, TP-Link UB600, ASUS USB-BT500**), **Broadcom**, and **CSR** dongles, plus a built-in PC Firmware Tool in `AnyLink360_Installer.exe` (extracts from your PC or downloads online for any VID:PID). Simultaneous device limit (e.g. 2 devices at once) depends on your adapter hardware. |
+| **Bluetooth Adapters (BT 4.0 to 5.x)** | ✅ Supported | Automatic firmware loading for **Realtek RTL8761B/BUV** (**TP-Link UB500, TP-Link UB600, ASUS USB-BT500**), **Broadcom**, **CSR**, and **Barrot** (incl. **UGREEN CM748 BT 5.4 / BR8554 `33FA:0010`**) dongles, plus a built-in PC Firmware Tool in `AnyLink360_Installer.exe` (extracts from your PC or downloads online for any VID:PID). Simultaneous device limit (e.g. 2 devices at once) depends on your adapter hardware. |
 | **Bluetooth Headphones & Speakers** | ✅ Supported | Game & console audio over A2DP, auto-reconnect, forget/disconnect in Manager. |
-| **USB Audio Headsets / DACs (incl. Apple USB-C to 3.5 mm)** | ✅ Supported | Plug-and-play USB audio + mic with automatic unmute. |
+| **USB Audio Headsets / DACs / 2.4 GHz Dongles** | ✅ Supported | Plug-and-play UAC 1.0/2.0 audio + mic (incl. **Apple USB-C to 3.5 mm** and **2.4 GHz dual-channel Game/Chat USB dongles** like **Plantronics/Nacon RIG 800 HX** in PC mode) with automatic unmute. |
 | **Xbox Controller 3.5 mm Headset & Mic (AmpJack)** | ✅ Supported | Game/Chat balance, 5-band EQ, 5.1 virtual surround, sidetone, noise gate, mic test, on-screen HUD (`Share` + D-Pad/bumpers), and LAN Team Voice. |
 
 ---
@@ -102,7 +102,8 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 I went through **every bug and request reported on Reddit and GitHub** for earlier versions and rebuilt v3.0 to fix them:
 
 - **One-click Automatic Windows Installer (`AnyLink360_Installer.exe`):** Automatically deletes old files/configs, clears conflicting plugins, installs everything to `Hdd1:`, writes `launch.ini`, and includes a built-in **Bluetooth Dongle Firmware Tool** (plug a dongle into your PC to extract its firmware directly from Windows or download Realtek/Broadcom firmware online if your adapter isn't working out of the box).
-- **Huge Bluetooth adapter upgrade:** Added Realtek & Broadcom automatic firmware loading — fixes **TP-Link UB500**, **UB600**, **ASUS USB-BT500**, and other adapters that connected before without finding any devices.
+- **Huge Bluetooth adapter upgrade:** Added Realtek & Broadcom automatic firmware loading — fixes **TP-Link UB500**, **UB600**, **ASUS USB-BT500**, and other adapters that connected before without finding any devices — plus **UGREEN CM748 BT 5.4 (Barrot BR8554 `33FA:0010`)** and PC firmware extraction/downloading.
+- **USB & 2.4 GHz wireless headset audio fixes:** Improved UAC 1.0 audio support for **2.4 GHz Game/Chat dual-channel wireless headsets** (such as **Plantronics/Nacon RIG 800 HX** in `PC` mode) by properly prioritizing the Game channel and unmuting all Feature Units.
 - **Xbox One / Series headset audio & MixAmp HUD (AmpJack):** Plug a normal 3.5 mm headset into your Xbox One/Series controller for game audio, mic chat, 5-band EQ, 5.1 virtual surround, and an on-screen HUD, plus support for the **Xbox Wireless Adapter for Windows**.
 - **2.4 GHz dongles & more controllers:** Added **GameSir Cyclone 1/2**, **Super Nova Pro**, **GuliKit Hyperlink 2**, **iPega PG-9218**, **8BitDo 2.4G**, **Flydigi**, **Hitbox / GP2040-CE**, **PS3 Guitar Hero / Rock Band**, and **Original Xbox** controllers.
 - **Wired rumble fixed on PS4 & PS5:** Fixed PS4 controllers (including `0x054C:0x05C5`) and DualSense / DualSense Edge controllers (including modern firmware) so vibration works over USB as well as Bluetooth.
@@ -119,9 +120,8 @@ I went through **every bug and request reported on Reddit and GitHub** for earli
 - **Something not working?** Attach your log file to a GitHub Issue so I can see what happened right away.
 
 ### How to find and upload your log file
-1. On your console, AnyLink 360 automatically saves its log at:
-   **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`**
-2. Connect to your Xbox over **FTP** (or plug the internal HDD into your PC) and copy **`AnyLink360.log`**.
+1. On your console, AnyLink 360 saves the plugin log at **`Hdd1:\Apps\AnyLink 360\AnyLink360.log`** (or `Hdd1:\AnyLink360.log` fallback) and the Manager log at **`Hdd1:\Apps\AnyLink 360\manager.log`** (or inside the Manager folder).
+2. Connect to your Xbox over **FTP** (or plug the internal HDD into your PC) and copy **`AnyLink360.log`** (and `manager.log` if it's a Manager issue).
 3. Open a new [GitHub Issue](https://github.com/Tupapa2712/AnyLink360/issues/new), describe your console type and controller/adapter, and **drag & drop `AnyLink360.log`** into the message box.
 
 ---

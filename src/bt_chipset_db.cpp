@@ -91,8 +91,11 @@ const BtAdapterProfile kKnownAdapters[] = {
       BT_QUIRK_FIXUP_BUFFER_SIZE | BT_QUIRK_NO_SUSPEND,
       nullptr },
 
-    // Barrot BT 5.0/5.3 genéricos
+    // Barrot BT 5.0/5.3/5.4 basados en ROM (no requieren firmware externo)
     { 0x33FA, 0x0001, CHIPSET_BARROT, "Barrot BR8041/BR8651 BT 5.x",
+      BT_QUIRK_FIXUP_BUFFER_SIZE | BT_QUIRK_NO_SUSPEND,
+      nullptr },
+    { 0x33FA, 0x0010, CHIPSET_BARROT, "UGREEN CM748 BT 5.4 (Barrot BR8554)",
       BT_QUIRK_FIXUP_BUFFER_SIZE | BT_QUIRK_NO_SUSPEND,
       nullptr }
 };
