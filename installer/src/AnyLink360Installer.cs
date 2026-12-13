@@ -6,7 +6,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -27,6 +29,8 @@ namespace AnyLink360Installer
 
         // Paso 1: tipo de hack
         private RadioButton rbRgh, rbXeu;
+        private CheckBox chkXboxWirelessFw;
+        private Label lblP1FwHint;
         // Paso 2: destino
         private RadioButton rbDrive, rbFtp;
         private ComboBox cmbDrive;
@@ -89,7 +93,13 @@ namespace AnyLink360Installer
                 "{0} -> internal HDD detected (Fixed).\nCorrect: this is where AnyLink 360 should go.",
                 "Enter the Xbox IP.", "Choose a drive.",
                 "The destination {0} is NOT the internal HDD.\n\nInstalling to USB or external drive can CRASH the console.\n\nIf you don't have the internal HDD, you can't install safely.\n\nDo you want to continue anyway (at your own risk)?",
-                "Warning", "Copying EQ & AmpJack presets (xw.presets)..." },
+                "Warning", "Copying EQ & AmpJack presets (xw.presets)...",
+                "Download official Xbox Wireless Adapter for Windows firmware from Microsoft (optional, requires internet)",
+                "Only needed if you use Microsoft's Xbox Wireless Adapter USB dongle (02FE / 02E6).",
+                "Downloading Xbox Wireless Adapter firmware from Microsoft ({0})...",
+                "Xbox Wireless Adapter firmware installed ({0}).",
+                "WARNING: could not download Xbox Wireless Adapter firmware ({0}): {1}",
+                "SHA256 checksum mismatch: got {0}" },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -117,7 +127,13 @@ namespace AnyLink360Installer
                 "{0} -> HDD interno detectado (Fixed).\nCorrecto: aqui es donde debe ir AnyLink 360.",
                 "Introduce la IP de la Xbox.", "Elige una unidad.",
                 "El destino {0} NO es el HDD interno.\n\nInstalar en USB o disco externo puede CRASHEAR la consola.\n\nSi no tienes el HDD interno, no podras instalarlo de forma segura.\n\nQuieres continuar de todos modos (bajo tu riesgo)?",
-                "Advertencia", "Copiando presets de EQ y AmpJack (xw.presets)..." },
+                "Advertencia", "Copiando presets de EQ y AmpJack (xw.presets)...",
+                "Descargar firmware oficial del Xbox Wireless Adapter for Windows desde Microsoft (opcional, requiere internet)",
+                "Solo necesario si usas el dongle USB Xbox Wireless Adapter de Microsoft (02FE / 02E6).",
+                "Descargando firmware de Xbox Wireless Adapter desde Microsoft ({0})...",
+                "Firmware de Xbox Wireless Adapter instalado ({0}).",
+                "AVISO: no se pudo descargar el firmware de Xbox Wireless Adapter ({0}): {1}",
+                "Error de verificacion SHA256: obtenido {0}" },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -145,7 +161,13 @@ namespace AnyLink360Installer
                 "{0} -> HDD interno detectado (Fixed).\nCorreto: e aqui que o AnyLink 360 deve ficar.",
                 "Digite o IP do Xbox.", "Escolha uma unidade.",
                 "O destino {0} NAO e o HDD interno.\n\nInstalar em USB ou disco externo pode TRAVAR o console.\n\nSe voce nao tem o HDD interno, nao podera instalar com seguranca.\n\nDeseja continuar mesmo assim (por sua conta e risco)?",
-                "Aviso", "Copiando predefinicoes EQ e AmpJack (xw.presets)..." },
+                "Aviso", "Copiando predefinicoes EQ e AmpJack (xw.presets)...",
+                "Baixar firmware oficial do Xbox Wireless Adapter for Windows da Microsoft (opcional, requer internet)",
+                "Necessario apenas se voce usar o dongle USB Xbox Wireless Adapter da Microsoft (02FE / 02E6).",
+                "Baixando firmware do Xbox Wireless Adapter da Microsoft ({0})...",
+                "Firmware do Xbox Wireless Adapter instalado ({0}).",
+                "AVISO: nao foi possivel baixar o firmware do Xbox Wireless Adapter ({0}): {1}",
+                "Erro de verificacao SHA256: obtido {0}" },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -173,7 +195,13 @@ namespace AnyLink360Installer
                 "{0} -> HDD interne detecte (Fixed).\nCorrect : c'est ici que AnyLink 360 doit aller.",
                 "Entrez l'IP de la Xbox.", "Choisissez un lecteur.",
                 "La destination {0} n'est PAS le HDD interne.\n\nInstaller sur USB ou disque externe peut PLANTER la console.\n\nSi vous n'avez pas le HDD interne, vous ne pouvez pas installer en securite.\n\nVoulez-vous continuer quand meme (a vos risques) ?",
-                "Avertissement", "Copie des presets EQ et AmpJack (xw.presets)..." },
+                "Avertissement", "Copie des presets EQ et AmpJack (xw.presets)...",
+                "Telecharger le firmware officiel du Xbox Wireless Adapter for Windows depuis Microsoft (optionnel, internet requis)",
+                "Uniquement necessaire si vous utilisez le dongle USB Xbox Wireless Adapter de Microsoft (02FE / 02E6).",
+                "Telechargement du firmware Xbox Wireless Adapter depuis Microsoft ({0})...",
+                "Firmware Xbox Wireless Adapter installe ({0}).",
+                "AVERTISSEMENT : impossible de telecharger le firmware Xbox Wireless Adapter ({0}) : {1}",
+                "Erreur SHA256 : recu {0}" },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -201,7 +229,13 @@ namespace AnyLink360Installer
                 "{0} -> obnaruzhen vnutrenniy HDD (Fixed).\nVerno: syuda dolzhen ustanavlivatsya AnyLink 360.",
                 "Vvedite IP Xbox.", "Vyberite disk.",
                 "Naznacheniye {0} ne yavlyayetsya vnutrennim HDD.\n\nUstanovka na USB ili vneshniy disk mozhet zavisnut konsol.\n\nYesli u vas net vnutrennego HDD, vy ne smozhete ustanovit bezopasno.\n\nProdolzhit v lyubom sluchaye (na svoy risk)?",
-                "Preduprezhdeniye", "Kopirovanie presetov EQ i AmpJack (xw.presets)..." },
+                "Preduprezhdeniye", "Kopirovanie presetov EQ i AmpJack (xw.presets)...",
+                "Skachat ofitsialnuyu proshivku Xbox Wireless Adapter for Windows ot Microsoft (optsionalno, nuzhen internet)",
+                "Nuzhno tolko esli vy ispolzuyete USB-adapter Microsoft Xbox Wireless Adapter (02FE / 02E6).",
+                "Zagruzka proshivki Xbox Wireless Adapter ot Microsoft ({0})...",
+                "Proshivka Xbox Wireless Adapter ustanovlena ({0}).",
+                "Preduprezhdeniye: ne udalos skachat proshivku Xbox Wireless Adapter ({0}): {1}",
+                "Oshibka SHA256: polucheno {0}" },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -229,7 +263,13 @@ namespace AnyLink360Installer
                 "{0} -> wykryto wewnętrzny HDD (Fixed).\nPoprawnie: tutaj powinien być AnyLink 360.",
                 "Wpisz IP Xbox.", "Wybierz dysk.",
                 "Miejsce docelowe {0} nie jest wewnętrznym HDD.\n\nInstalacja na USB lub dysku zewnętrznym może zawiesić konsolę.\n\nJeśli nie masz wewnętrznego HDD, nie możesz zainstalować bezpiecznie.\n\nCzy chcesz kontynuować mimo to (na własne ryzyko)?",
-                "Ostrzeżenie", "Kopiowanie presetów EQ i AmpJack (xw.presets)..." },
+                "Ostrzeżenie", "Kopiowanie presetów EQ i AmpJack (xw.presets)...",
+                "Pobierz oficjalne oprogramowanie Xbox Wireless Adapter for Windows od Microsoft (opcjonalnie, wymaga internetu)",
+                "Potrzebne tylko jesli uzywasz adaptera USB Microsoft Xbox Wireless Adapter (02FE / 02E6).",
+                "Pobieranie oprogramowania Xbox Wireless Adapter od Microsoft ({0})...",
+                "Oprogramowanie Xbox Wireless Adapter zainstalowane ({0}).",
+                "Ostrzezenie: nie udalo sie pobrac oprogramowania Xbox Wireless Adapter ({0}): {1}",
+                "Niezgodnosc SHA256: otrzymano {0}" },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -257,7 +297,13 @@ namespace AnyLink360Installer
                 "{0} -> interne HDD erkannt (Fixed).\nKorrekt: Hier sollte AnyLink 360 installiert werden.",
                 "Geben Sie die Xbox-IP ein.", "Wählen Sie ein Laufwerk.",
                 "Das Ziel {0} ist nicht die interne HDD.\n\nDie Installation auf USB oder externem Laufwerk kann die Konsole abstürzen lassen.\n\nWenn Sie keine interne HDD haben, können Sie nicht sicher installieren.\n\nMöchten Sie trotzdem fortfahren (auf eigenes Risiko)?",
-                "Warnung", "Kopiere EQ- & AmpJack-Presets (xw.presets)..." }
+                "Warnung", "Kopiere EQ- & AmpJack-Presets (xw.presets)...",
+                "Offizielle Xbox Wireless Adapter for Windows Firmware von Microsoft herunterladen (optional, Internet erforderlich)",
+                "Nur erforderlich, wenn Sie den Microsoft Xbox Wireless Adapter USB-Dongle (02FE / 02E6) verwenden.",
+                "Lade Xbox Wireless Adapter Firmware von Microsoft herunter ({0})...",
+                "Xbox Wireless Adapter Firmware installiert ({0}).",
+                "Warnung: Xbox Wireless Adapter Firmware konnte nicht heruntergeladen werden ({0}): {1}",
+                "SHA256-Pruefsummenfehler: erhalten {0}" }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
@@ -389,6 +435,8 @@ namespace AnyLink360Installer
             // Actualizar textos sin reconstruir (conserva el estado del usuario).
             if (lblP1Title != null) lblP1Title.Text = T(5);
             if (lblP1Hint != null) lblP1Hint.Text = T(8);
+            if (chkXboxWirelessFw != null) chkXboxWirelessFw.Text = T(46);
+            if (lblP1FwHint != null) lblP1FwHint.Text = T(47);
             if (rbRgh != null) rbRgh.Text = T(6);
             if (rbXeu != null) rbXeu.Text = T(7);
 
@@ -472,8 +520,24 @@ namespace AnyLink360Installer
                 Text = T(8),
                 Location = new Point(16, 170), AutoSize = true, ForeColor = Color.LightGray
             };
+            chkXboxWirelessFw = new CheckBox
+            {
+                Text = T(46),
+                Location = new Point(16, 212),
+                Size = new Size(590, 38),
+                AutoSize = false,
+                Checked = false,
+                ForeColor = Color.White
+            };
+            lblP1FwHint = new Label
+            {
+                Text = T(47),
+                Location = new Point(36, 252),
+                Size = new Size(570, 36),
+                ForeColor = Color.LightGray
+            };
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint });
+            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint });
         }
 
         private RadioButton MakeRadio(string text, Point loc)
@@ -899,7 +963,14 @@ namespace AnyLink360Installer
                         PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
                     }
                 }
-                SetProgress(90);
+                SetProgress(84);
+
+                // Optional Xbox Wireless Adapter firmware downloaded directly from Microsoft
+                if (chkXboxWirelessFw != null && chkXboxWirelessFw.Checked)
+                {
+                    InstallXboxWirelessFirmware();
+                }
+                SetProgress(92);
 
                 // launch.ini
                 RegisterPlugin();
@@ -991,6 +1062,112 @@ namespace AnyLink360Installer
             }
             Log(Tf(37, target));
             PutLaunchIni(launchRaw);
+        }
+
+        private void InstallXboxWirelessFirmware()
+        {
+            var specs = new[]
+            {
+                Tuple.Create(
+                    "xone_dongle_02fe.bin",
+                    "FW_ACC_00U.bin",
+                    "48084D9FA53B9BB04358F3BB127B7495DC8F7BB0B3CA1437BD24EF2B6EABDF66",
+                    "https://catalog.s.download.windowsupdate.com/c/msdownload/update/driver/drvs/2017/07/1cd6a87c-623f-4407-a52d-c31be49e925c_e19f60808bdcbfbd3c3df6be3e71ffc52e43261e.cab"
+                ),
+                Tuple.Create(
+                    "xone_dongle_02e6.bin",
+                    "FW_ACC_00U.bin",
+                    "080CE4091E53A4EF3E5FE29939F51FD91F46D6A88BE6D67EB6E99A5723B3A223",
+                    "https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2017/03/2ea9591b-f751-442c-80ce-8f4692cdc67b_6b555a3a288153cf04aec6e03cba360afe2fce34.cab"
+                )
+            };
+
+            string tmp = Path.Combine(Path.GetTempPath(), "AnyLink360_XAdapter_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmp);
+            try
+            {
+                using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) })
+                {
+                    foreach (var spec in specs)
+                    {
+                        string outName = spec.Item1;
+                        string cabEntry = spec.Item2;
+                        string expectedHash = spec.Item3;
+                        string url = spec.Item4;
+                        try
+                        {
+                            Log(Tf(48, outName));
+                            string cabPath = Path.Combine(tmp, outName + ".cab");
+                            string extractDir = Path.Combine(tmp, outName + "_dir");
+                            Directory.CreateDirectory(extractDir);
+
+                            byte[] cabBytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                            File.WriteAllBytes(cabPath, cabBytes);
+
+                            string extractedPath = Path.Combine(extractDir, cabEntry);
+                            string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+                            string tarExe = Path.Combine(sys32, "tar.exe");
+                            bool extracted = false;
+
+                            if (File.Exists(tarExe))
+                            {
+                                var psiTar = new ProcessStartInfo
+                                {
+                                    FileName = tarExe,
+                                    Arguments = "-xf \"" + cabPath + "\" -C \"" + extractDir + "\" " + cabEntry,
+                                    CreateNoWindow = true,
+                                    UseShellExecute = false
+                                };
+                                using (var proc = Process.Start(psiTar))
+                                {
+                                    proc.WaitForExit();
+                                    extracted = (proc.ExitCode == 0 && File.Exists(extractedPath));
+                                }
+                            }
+
+                            if (!extracted)
+                            {
+                                string expandExe = Path.Combine(sys32, "expand.exe");
+                                var psiExp = new ProcessStartInfo
+                                {
+                                    FileName = expandExe,
+                                    Arguments = "\"" + cabPath + "\" -F:" + cabEntry + " \"" + extractDir + "\"",
+                                    CreateNoWindow = true,
+                                    UseShellExecute = false
+                                };
+                                using (var proc = Process.Start(psiExp))
+                                {
+                                    proc.WaitForExit();
+                                    extracted = (proc.ExitCode == 0 && File.Exists(extractedPath));
+                                }
+                            }
+
+                            if (!extracted)
+                                throw new Exception("Could not extract " + cabEntry + " from CAB");
+
+                            string gotHash;
+                            using (var sha = SHA256.Create())
+                            using (var fs = File.OpenRead(extractedPath))
+                            {
+                                gotHash = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+                            }
+                            if (!string.Equals(gotHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                                throw new Exception(Tf(51, gotHash));
+
+                            PutFile(extractedPath, "Apps/AnyLink 360/firmware/" + outName);
+                            Log(Tf(49, outName));
+                        }
+                        catch (Exception ex)
+                        {
+                            Log(Tf(50, outName, ex.Message));
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
         }
 
         // ----------------------------------------------------------------

@@ -46,7 +46,7 @@ Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 Every bug reported on **Reddit** and **GitHub** for earlier versions was reviewed and addressed in this release:
 
 ### New Features
-- **Standalone Automatic Windows Installer (`AnyLink360_Installer.exe`)** with everything packed inside.
+- **Standalone Automatic Windows Installer (`AnyLink360_Installer.exe`)** with everything packed inside (plus an optional one-click checkbox to download official **Xbox Wireless Adapter for Windows** firmware directly from Microsoft).
 - **Xbox One / Series Headset Audio & MixAmp HUD (AmpJack):** Full 3.5 mm headset + mic support with Game/Chat balance, 5-band EQ, 5.1 virtual surround, sidetone, noise gate, mic test, LAN Team Voice, and **Xbox Wireless Adapter for Windows** support.
 - **36 Bluetooth adapter firmwares built in:** Plug-and-play support for **TP-Link UB500**, **TP-Link UB600**, **ASUS USB-BT500**, and other Realtek/Broadcom dongles that previously failed to scan.
 - **2.4 GHz dongles & new controllers:** GameSir Cyclone 1/2, Super Nova Pro, GuliKit Hyperlink 2, iPega PG-9218, Flydigi, Hitbox/GP2040-CE, PS3 Guitar Hero/Rock Band, and Original Xbox pads.

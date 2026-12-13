@@ -62,7 +62,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 | **PS4 DualShock 4 (incl. `054C:05C5`)** | ✅ Supported | ✅ Supported | Wired & BT rumble fixed; lightbar + experimental 3.5 mm jack audio. |
 | **PS5 DualSense / Edge** | ✅ Supported | ✅ Supported | Wired & BT rumble fixed (all firmware versions); experimental 3.5 mm jack audio. |
 | **Xbox One / Series X\|S** | ✅ Supported | ✅ Supported (BLE) | Wired 3.5 mm headset + mic + MixAmp HUD; BLE supported. |
-| **Xbox Wireless Adapter for Windows (`02FE`/`02E6`)** | ✅ Supported | — | Run `get-firmware-xbox-wireless.ps1` and put firmware in `Hdd1:\Apps\AnyLink 360\firmware\`. |
+| **Xbox Wireless Adapter for Windows (`02FE`/`02E6`)** | ✅ Supported | — | Tick the optional firmware download checkbox in `AnyLink360_Installer.exe` (downloads directly from Microsoft to `Hdd1:\Apps\AnyLink 360\firmware\`). Manual users can use `get-firmware-xbox-wireless.ps1` from the repo. |
 | **Original Xbox Controllers** | ✅ Supported | — | Native XID support + rumble. |
 | **Nintendo Switch Pro** | ⚠️ Experimental | ⚠️ Experimental | Basic compatibility; some models may still need button remapping. |
 | **GameSir (Cyclone 1/2, Super Nova Pro, Nova Lite, G4 Pro)** | ✅ Supported | ✅ Supported | USB, 2.4 GHz dongles, and DS4 Bluetooth mode supported. |
