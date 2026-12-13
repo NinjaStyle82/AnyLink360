@@ -2616,6 +2616,11 @@ static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom) {
     if (isBroadcom) {
         // .hcd Broadcom: secuencia de comandos HCI (opcode LE + len + params).
         LogInfo("[BT-FW] Cargando %s (Broadcom .hcd)...", fwFilename);
+        if (!SendHciCommandAndWaitComplete(0xFC2Eu, NULL, 0, evt, evtLen, 1500)) {
+            LogInfo("[BT-FW] Aviso: 0xFC2E sin respuesta (continuando con .hcd)...");
+        } else {
+            Sleep(50);
+        }
         u8 bcmHdr[3];
         while (fread(bcmHdr, 1, 3, f) == 3) {
             const u16 op = static_cast<u16>(bcmHdr[0]) | (static_cast<u16>(bcmHdr[1]) << 8);
@@ -2857,19 +2862,56 @@ static bool RunHciInitializationSequence() {
         LogError("[BT] HCI_Read_Local_Version_Information (0x1001) fallo.");
     }
 
-    // Carga de firmware externo (Realtek/Broadcom o auto-deteccion mfgId=0x005D).
+    // Carga de firmware externo (prioriza bt_<vid>_<pid>.* personalizado, luego perfil o Realtek LocalVersion).
     const char* fwToLoad = NULL;
     bool fwBroadcom = false;
+    char customFwName[64] = "";
+    u16 adVid = 0u, adPid = 0u;
+    EnterCriticalSection(&g_drv.lock);
+    adVid = g_drv.adapterInfo.vendorId;
+    adPid = g_drv.adapterInfo.productId;
+    LeaveCriticalSection(&g_drv.lock);
+    if (g_drv.appsDir[0] != '\0' && (adVid != 0u || adPid != 0u)) {
+        char customPath[260];
+        _snprintf(customFwName, sizeof(customFwName), "bt_%04x_%04x.hcd",
+                  static_cast<unsigned>(adVid), static_cast<unsigned>(adPid));
+        customFwName[sizeof(customFwName) - 1] = '\0';
+        _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", g_drv.appsDir, customFwName);
+        customPath[sizeof(customPath) - 1] = '\0';
+        FILE* cf = fopen(customPath, "rb");
+        if (cf) {
+            fclose(cf);
+            fwToLoad = customFwName;
+            fwBroadcom = true;
+            LogInfo("[BT-FW] Usando firmware personalizado por VID:PID: %s", customFwName);
+        } else {
+            _snprintf(customFwName, sizeof(customFwName), "bt_%04x_%04x_fw.bin",
+                      static_cast<unsigned>(adVid), static_cast<unsigned>(adPid));
+            customFwName[sizeof(customFwName) - 1] = '\0';
+            _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", g_drv.appsDir, customFwName);
+            customPath[sizeof(customPath) - 1] = '\0';
+            cf = fopen(customPath, "rb");
+            if (cf) {
+                fclose(cf);
+                fwToLoad = customFwName;
+                fwBroadcom = false;
+                LogInfo("[BT-FW] Usando firmware personalizado por VID:PID: %s", customFwName);
+            }
+        }
+    }
+
     const BtAdapterProfile& prof = g_drv.adapterInfo.profile;
-    if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0 &&
-        prof.firmwareFilename && prof.firmwareFilename[0] != '\0') {
-        fwToLoad = prof.firmwareFilename;
-        fwBroadcom = (prof.family == CHIPSET_BROADCOM);
-    } else if (gotVer && mfgId == 0x005Du) {
-        fwToLoad = ResolveRealtekFirmwareByVersion(lmpSub, hciRev);
-        if (fwToLoad) {
-            LogInfo("[BT-FW] Realtek detectado por LocalVersion (lmpSub=0x%04X hciRev=0x%04X) -> %s",
-                    static_cast<unsigned>(lmpSub), static_cast<unsigned>(hciRev), fwToLoad);
+    if (fwToLoad == NULL) {
+        if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0 &&
+            prof.firmwareFilename && prof.firmwareFilename[0] != '\0') {
+            fwToLoad = prof.firmwareFilename;
+            fwBroadcom = (prof.family == CHIPSET_BROADCOM);
+        } else if (gotVer && mfgId == 0x005Du) {
+            fwToLoad = ResolveRealtekFirmwareByVersion(lmpSub, hciRev);
+            if (fwToLoad) {
+                LogInfo("[BT-FW] Realtek detectado por LocalVersion (lmpSub=0x%04X hciRev=0x%04X) -> %s",
+                        static_cast<unsigned>(lmpSub), static_cast<unsigned>(hciRev), fwToLoad);
+            }
         }
     }
 

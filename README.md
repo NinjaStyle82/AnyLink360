@@ -77,7 +77,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 
 | Device | Support | Notes |
 |---|---|---|
-| **Bluetooth Adapters (BT 4.0 to 5.x)** | ✅ Supported | Automatic firmware loading for **Realtek RTL8761B/BUV** (**TP-Link UB500, TP-Link UB600, ASUS USB-BT500**), **Broadcom**, and **CSR** dongles. Simultaneous device limit (e.g. 2 devices at once) depends on your adapter hardware. |
+| **Bluetooth Adapters (BT 4.0 to 5.x)** | ✅ Supported | Automatic firmware loading for **Realtek RTL8761B/BUV** (**TP-Link UB500, TP-Link UB600, ASUS USB-BT500**), **Broadcom**, and **CSR** dongles, plus a built-in PC Firmware Tool in `AnyLink360_Installer.exe` (extracts from your PC or downloads online for any VID:PID). Simultaneous device limit (e.g. 2 devices at once) depends on your adapter hardware. |
 | **Bluetooth Headphones & Speakers** | ✅ Supported | Game & console audio over A2DP, auto-reconnect, forget/disconnect in Manager. |
 | **USB Audio Headsets / DACs (incl. Apple USB-C to 3.5 mm)** | ✅ Supported | Plug-and-play USB audio + mic with automatic unmute. |
 | **Xbox Controller 3.5 mm Headset & Mic (AmpJack)** | ✅ Supported | Game/Chat balance, 5-band EQ, 5.1 virtual surround, sidetone, noise gate, mic test, on-screen HUD (`Share` + D-Pad/bumpers), and LAN Team Voice. |
@@ -88,7 +88,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 
 I went through **every bug and request reported on Reddit and GitHub** for earlier versions and rebuilt v3.0 to fix them:
 
-- **One-click Automatic Windows Installer (`AnyLink360_Installer.exe`):** Automatically deletes old files/configs, clears conflicting plugins, installs everything to `Hdd1:`, and writes `launch.ini`.
+- **One-click Automatic Windows Installer (`AnyLink360_Installer.exe`):** Automatically deletes old files/configs, clears conflicting plugins, installs everything to `Hdd1:`, writes `launch.ini`, and includes a built-in **Bluetooth Dongle Firmware Tool** (plug a dongle into your PC to extract its firmware directly from Windows or download Realtek/Broadcom firmware online if your adapter isn't working out of the box).
 - **Huge Bluetooth adapter upgrade:** Added Realtek & Broadcom automatic firmware loading — fixes **TP-Link UB500**, **UB600**, **ASUS USB-BT500**, and other adapters that connected before without finding any devices.
 - **Xbox One / Series headset audio & MixAmp HUD (AmpJack):** Plug a normal 3.5 mm headset into your Xbox One/Series controller for game audio, mic chat, 5-band EQ, 5.1 virtual surround, and an on-screen HUD, plus support for the **Xbox Wireless Adapter for Windows**.
 - **2.4 GHz dongles & more controllers:** Added **GameSir Cyclone 1/2**, **Super Nova Pro**, **GuliKit Hyperlink 2**, **iPega PG-9218**, **8BitDo 2.4G**, **Flydigi**, **Hitbox / GP2040-CE**, **PS3 Guitar Hero / Rock Band**, and **Original Xbox** controllers.

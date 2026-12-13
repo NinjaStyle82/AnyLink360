@@ -8,9 +8,12 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace AnyLink360Installer
 {
@@ -31,6 +34,9 @@ namespace AnyLink360Installer
         private RadioButton rbRgh, rbXeu;
         private CheckBox chkXboxWirelessFw;
         private Label lblP1FwHint;
+        private Button btnBtFwTool;
+        private Label lblP1BtFwStatus;
+        private readonly Dictionary<string, byte[]> customBtFirmwares = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         // Paso 2: destino
         private RadioButton rbDrive, rbFtp;
         private ComboBox cmbDrive;
@@ -99,7 +105,11 @@ namespace AnyLink360Installer
                 "Downloading Xbox Wireless Adapter firmware from Microsoft ({0})...",
                 "Xbox Wireless Adapter firmware installed ({0}).",
                 "WARNING: could not download Xbox Wireless Adapter firmware ({0}): {1}",
-                "SHA256 checksum mismatch: got {0}" },
+                "SHA256 checksum mismatch: got {0}",
+                "Bluetooth Dongle Firmware Tool (PC Extract / Internet Download)...",
+                "Optional: use only if your Bluetooth dongle is not working with the built-in firmware.",
+                "Queued custom BT firmware: {0} ({1} file(s))",
+                "Installing custom Bluetooth dongle firmware ({0})..." },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -133,7 +143,11 @@ namespace AnyLink360Installer
                 "Descargando firmware de Xbox Wireless Adapter desde Microsoft ({0})...",
                 "Firmware de Xbox Wireless Adapter instalado ({0}).",
                 "AVISO: no se pudo descargar el firmware de Xbox Wireless Adapter ({0}): {1}",
-                "Error de verificacion SHA256: obtenido {0}" },
+                "Error de verificacion SHA256: obtenido {0}",
+                "Firmware de dongle Bluetooth (Extraer del PC / Descargar de Internet)...",
+                "Opcional: usalo solo si tu dongle Bluetooth no funciona con el firmware incluido.",
+                "Firmware BT personalizado listo: {0} ({1} archivo(s))",
+                "Instalando firmware personalizado de dongle Bluetooth ({0})..." },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -167,7 +181,11 @@ namespace AnyLink360Installer
                 "Baixando firmware do Xbox Wireless Adapter da Microsoft ({0})...",
                 "Firmware do Xbox Wireless Adapter instalado ({0}).",
                 "AVISO: nao foi possivel baixar o firmware do Xbox Wireless Adapter ({0}): {1}",
-                "Erro de verificacao SHA256: obtido {0}" },
+                "Erro de verificacao SHA256: obtido {0}",
+                "Firmware de dongle Bluetooth (Extrair do PC / Baixar da Internet)...",
+                "Opcional: use apenas se seu dongle Bluetooth nao funcionar com o firmware integrado.",
+                "Firmware BT personalizado pronto: {0} ({1} arquivo(s))",
+                "Instalando firmware personalizado de dongle Bluetooth ({0})..." },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -201,7 +219,11 @@ namespace AnyLink360Installer
                 "Telechargement du firmware Xbox Wireless Adapter depuis Microsoft ({0})...",
                 "Firmware Xbox Wireless Adapter installe ({0}).",
                 "AVERTISSEMENT : impossible de telecharger le firmware Xbox Wireless Adapter ({0}) : {1}",
-                "Erreur SHA256 : recu {0}" },
+                "Erreur SHA256 : recu {0}",
+                "Firmware dongle Bluetooth (Extraire du PC / Telecharger)...",
+                "Optionnel : utilisez uniquement si votre dongle Bluetooth ne fonctionne pas par defaut.",
+                "Firmware BT personnalise pret : {0} ({1} fichier(s))",
+                "Installation du firmware Bluetooth personnalise ({0})..." },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -235,7 +257,11 @@ namespace AnyLink360Installer
                 "Zagruzka proshivki Xbox Wireless Adapter ot Microsoft ({0})...",
                 "Proshivka Xbox Wireless Adapter ustanovlena ({0}).",
                 "Preduprezhdeniye: ne udalos skachat proshivku Xbox Wireless Adapter ({0}): {1}",
-                "Oshibka SHA256: polucheno {0}" },
+                "Oshibka SHA256: polucheno {0}",
+                "Proshivka Bluetooth-dongla (Izvlech s PK / Skachat iz interneta)...",
+                "Optsionalno: tolko esli vash Bluetooth-dongl ne rabotayet so vstroennoy proshivkoy.",
+                "Proshivka BT gotova: {0} ({1} fayl(ov))",
+                "Ustanovka polzovatelskoy proshivki Bluetooth ({0})..." },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -269,7 +295,11 @@ namespace AnyLink360Installer
                 "Pobieranie oprogramowania Xbox Wireless Adapter od Microsoft ({0})...",
                 "Oprogramowanie Xbox Wireless Adapter zainstalowane ({0}).",
                 "Ostrzezenie: nie udalo sie pobrac oprogramowania Xbox Wireless Adapter ({0}): {1}",
-                "Niezgodnosc SHA256: otrzymano {0}" },
+                "Niezgodnosc SHA256: otrzymano {0}",
+                "Firmware dongla Bluetooth (Wyodrebnij z PC / Pobierz)...",
+                "Opcjonalnie: uzyj tylko jesli adapter Bluetooth nie dziala domyslnie.",
+                "Wlasny firmware BT gotowy: {0} ({1} plik(ow))",
+                "Instalowanie wlasnego firmware Bluetooth ({0})..." },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -303,7 +333,11 @@ namespace AnyLink360Installer
                 "Lade Xbox Wireless Adapter Firmware von Microsoft herunter ({0})...",
                 "Xbox Wireless Adapter Firmware installiert ({0}).",
                 "Warnung: Xbox Wireless Adapter Firmware konnte nicht heruntergeladen werden ({0}): {1}",
-                "SHA256-Pruefsummenfehler: erhalten {0}" }
+                "SHA256-Pruefsummenfehler: erhalten {0}",
+                "Bluetooth-Dongle-Firmware (Vom PC extrahieren / Herunterladen)...",
+                "Optional: nur verwenden, wenn Ihr Bluetooth-Dongle nicht standardmaessig funktioniert.",
+                "Benutzerdefinierte BT-Firmware bereit: {0} ({1} Datei(en))",
+                "Installiere benutzerdefinierte Bluetooth-Firmware ({0})..." }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
@@ -312,7 +346,7 @@ namespace AnyLink360Installer
         public InstallerForm()
         {
             Text = "AnyLink 360 v3.0 - Installer";
-            Size = new Size(680, 520);
+            Size = new Size(680, 560);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -412,13 +446,13 @@ namespace AnyLink360Installer
             cmbLang.SelectedIndex = 0;
             cmbLang.SelectedIndexChanged += (s, e) => { if (cmbLang.SelectedIndex >= 0) { currentLang = cmbLang.SelectedIndex; ApplyLanguage(); } };
 
-            pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 320) };
+            pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 355) };
 
-            btnBack = MakeButton(T(1), new Point(24, 426), 110, Color.FromArgb(45, 52, 66), Color.White);
+            btnBack = MakeButton(T(1), new Point(24, 462), 110, Color.FromArgb(45, 52, 66), Color.White);
             btnBack.Click += (s, e) => ShowPage(currentPage - 1);
-            btnNext = MakeButton(T(2), new Point(534, 426), 110, Green, Color.Black);
+            btnNext = MakeButton(T(2), new Point(534, 462), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
-            btnCancel = MakeButton(T(4), new Point(24, 462), 110, Color.FromArgb(60, 26, 26), Color.White);
+            btnCancel = MakeButton(T(4), new Point(24, 500), 110, Color.FromArgb(60, 26, 26), Color.White);
             btnCancel.Click += (s, e) => Close();
 
             Controls.AddRange(new Control[] { lblTitle, lblSub, cmbLang, pnlContent, btnBack, btnNext, btnCancel });
@@ -437,6 +471,8 @@ namespace AnyLink360Installer
             if (lblP1Hint != null) lblP1Hint.Text = T(8);
             if (chkXboxWirelessFw != null) chkXboxWirelessFw.Text = T(46);
             if (lblP1FwHint != null) lblP1FwHint.Text = T(47);
+            if (btnBtFwTool != null) btnBtFwTool.Text = T(52);
+            UpdateBtFwStatusLabel();
             if (rbRgh != null) rbRgh.Text = T(6);
             if (rbXeu != null) rbXeu.Text = T(7);
 
@@ -533,11 +569,45 @@ namespace AnyLink360Installer
             {
                 Text = T(47),
                 Location = new Point(36, 252),
-                Size = new Size(570, 36),
+                Size = new Size(570, 34),
+                ForeColor = Color.LightGray
+            };
+            btnBtFwTool = MakeButton(T(52), new Point(16, 292), 480, Color.FromArgb(48, 56, 74), Amber);
+            btnBtFwTool.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            btnBtFwTool.Click += (s, e) => OpenBtFirmwareTool();
+            lblP1BtFwStatus = new Label
+            {
+                Text = T(53),
+                Location = new Point(16, 328),
+                Size = new Size(590, 22),
                 ForeColor = Color.LightGray
             };
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint });
+            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus });
+        }
+
+        private void UpdateBtFwStatusLabel()
+        {
+            if (lblP1BtFwStatus == null) return;
+            if (customBtFirmwares.Count == 0)
+            {
+                lblP1BtFwStatus.ForeColor = Color.LightGray;
+                lblP1BtFwStatus.Text = T(53);
+            }
+            else
+            {
+                lblP1BtFwStatus.ForeColor = Green;
+                lblP1BtFwStatus.Text = Tf(54, string.Join(", ", customBtFirmwares.Keys), customBtFirmwares.Count);
+            }
+        }
+
+        private void OpenBtFirmwareTool()
+        {
+            using (var dlg = new BtFirmwareDialog(customBtFirmwares, currentLang == 1))
+            {
+                dlg.ShowDialog(this);
+                UpdateBtFwStatusLabel();
+            }
         }
 
         private RadioButton MakeRadio(string text, Point loc)
@@ -963,6 +1033,14 @@ namespace AnyLink360Installer
                         PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
                     }
                 }
+                if (customBtFirmwares.Count > 0)
+                {
+                    foreach (var kv in customBtFirmwares)
+                    {
+                        Log(Tf(55, kv.Key));
+                        PutBytes(kv.Value, "Apps/AnyLink 360/firmware/" + kv.Key);
+                    }
+                }
                 SetProgress(84);
 
                 // Optional Xbox Wireless Adapter firmware downloaded directly from Microsoft
@@ -1286,6 +1364,25 @@ namespace AnyLink360Installer
             }
         }
 
+        private void PutBytes(byte[] data, string rel)
+        {
+            if (useFtp)
+            {
+                FtpUpload(ftpRootPath + "/" + rel, data);
+            }
+            else
+            {
+                string dst = Path.Combine(driveRoot, rel.Replace('/', '\\'));
+                Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                if (File.Exists(dst))
+                {
+                    var fi = new FileInfo(dst);
+                    if (fi.IsReadOnly) fi.IsReadOnly = false;
+                }
+                File.WriteAllBytes(dst, data);
+            }
+        }
+
         private void PutText(string rel, string text)
         {
             if (useFtp)
@@ -1475,6 +1572,735 @@ namespace AnyLink360Installer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new InstallerForm());
+        }
+    }
+
+    internal sealed class BtAdapterEntry
+    {
+        public string Vid;
+        public string Pid;
+        public string Name;
+        public string Manufacturer;
+        public string InfPath;
+        public string Provider;
+        public bool Connected;
+        public override string ToString()
+        {
+            string tag = Connected ? "[CONNECTED] " : "[SAVED] ";
+            return tag + Name + " (VID:" + Vid.ToUpperInvariant() + " PID:" + Pid.ToUpperInvariant() + ")";
+        }
+    }
+
+    internal sealed class BtFirmwareDialog : Form
+    {
+        private readonly Color Bg = Color.FromArgb(24, 26, 32);
+        private readonly Color Card = Color.FromArgb(34, 38, 48);
+        private readonly Color Green = Color.FromArgb(16, 185, 129);
+        private readonly Color Amber = Color.FromArgb(245, 158, 11);
+
+        private readonly Dictionary<string, byte[]> targetMap;
+        private readonly bool es;
+        private ComboBox cmbAdapters, cmbRtlChip;
+        private TextBox txtVid, txtPid;
+        private ListBox lstQueued;
+        private Label lblStatus;
+        private readonly List<BtAdapterEntry> adapters = new List<BtAdapterEntry>();
+
+        private static readonly string[] kRtlChips = new[] {
+            "Auto", "rtl8761bu", "rtl8761b", "rtl8761a", "rtl8761cu",
+            "rtl8821c", "rtl8821a", "rtl8822b", "rtl8822cu",
+            "rtl8723b", "rtl8723d", "rtl8851bu", "rtl8852au", "rtl8852bu", "rtl8852cu"
+        };
+
+        private static readonly Dictionary<string, string> kKnownRtlChipByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "0BDA:8771", "rtl8761bu" }, { "0BDA:A725", "rtl8761bu" }, { "0BDA:A729", "rtl8761bu" },
+            { "0BDA:8761", "rtl8761bu" }, { "2550:8761", "rtl8761bu" }, { "2357:0604", "rtl8761bu" },
+            { "2357:0605", "rtl8761bu" }, { "37AD:0600", "rtl8761bu" }, { "0B05:190E", "rtl8761bu" },
+            { "0BDA:8760", "rtl8761a" },  { "0BDA:B00A", "rtl8821c" },  { "0BDA:C820", "rtl8821c" },
+            { "0BDA:B00C", "rtl8822c" },  { "0BDA:B85B", "rtl8852bu" }, { "0BDA:4852", "rtl8852au" }
+        };
+
+        private string L(string enText, string esText) { return es ? esText : enText; }
+
+        public BtFirmwareDialog(Dictionary<string, byte[]> queue, bool isSpanish)
+        {
+            targetMap = queue;
+            es = isSpanish;
+            Text = L("Bluetooth Dongle Firmware Tool", "Herramienta de Firmware para Dongle Bluetooth");
+            Size = new Size(640, 515);
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            BackColor = Bg;
+            ForeColor = Color.White;
+            Font = new Font("Segoe UI", 9.2f);
+
+            BuildUi();
+            ScanPcAdapters();
+            RefreshQueueList();
+        }
+
+        private void BuildUi()
+        {
+            var lblHeader = new Label
+            {
+                Text = L(
+                    "Plug your Bluetooth dongle into this PC first to extract its Windows driver firmware, or download it from the internet.",
+                    "Conecta primero tu dongle Bluetooth a este PC para extraer su firmware de Windows, o descargalo desde internet."),
+                Location = new Point(16, 12), Size = new Size(592, 38), ForeColor = Color.LightGray
+            };
+
+            var lblPick = new Label
+            {
+                Text = L("USB Bluetooth adapters detected on this PC:", "Adaptadores USB Bluetooth detectados en este PC:"),
+                Location = new Point(16, 56), AutoSize = true, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+            };
+
+            cmbAdapters = new ComboBox
+            {
+                Location = new Point(16, 80), Width = 485, DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
+            };
+            cmbAdapters.SelectedIndexChanged += (s, e) => OnAdapterChanged();
+
+            var btnRefresh = new Button
+            {
+                Text = L("Refresh", "Actualizar"), Location = new Point(510, 79), Width = 98, Height = 28,
+                BackColor = Color.FromArgb(45, 52, 66), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
+            };
+            btnRefresh.Click += (s, e) => ScanPcAdapters();
+
+            var lblVid = new Label { Text = "VID (hex):", Location = new Point(16, 118), AutoSize = true };
+            txtVid = new TextBox { Location = new Point(84, 115), Width = 68, BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            var lblPid = new Label { Text = "PID (hex):", Location = new Point(168, 118), AutoSize = true };
+            txtPid = new TextBox { Location = new Point(236, 115), Width = 68, BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            var lblChip = new Label { Text = L("Realtek chip:", "Chip Realtek:"), Location = new Point(320, 118), AutoSize = true };
+            cmbRtlChip = new ComboBox
+            {
+                Location = new Point(410, 114), Width = 198, DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
+            };
+            cmbRtlChip.Items.AddRange(kRtlChips);
+            cmbRtlChip.SelectedIndex = 0;
+
+            var btnExtract = new Button
+            {
+                Text = L("1. Extract from PC (Windows DriverStore)", "1. Extraer desde este PC (Windows)"),
+                Location = new Point(16, 152), Width = 290, Height = 34,
+                BackColor = Green, ForeColor = Color.Black, FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand
+            };
+            btnExtract.Click += (s, e) => DoExtractFromPc();
+
+            var btnDownload = new Button
+            {
+                Text = L("2. Download from Internet", "2. Descargar de Internet"),
+                Location = new Point(318, 152), Width = 290, Height = 34,
+                BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand
+            };
+            btnDownload.Click += (s, e) => DoDownloadFromInternet();
+
+            var btnBrowse = new Button
+            {
+                Text = L("3. Select local firmware file (.hcd / .bin / .dat)...", "3. Seleccionar archivo local (.hcd / .bin / .dat)..."),
+                Location = new Point(16, 194), Width = 592, Height = 30,
+                BackColor = Card, ForeColor = Amber, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
+            };
+            btnBrowse.Click += (s, e) => DoBrowseLocalFile();
+
+            lblStatus = new Label
+            {
+                Location = new Point(16, 232), Size = new Size(592, 54), ForeColor = Color.LightGray,
+                BorderStyle = BorderStyle.FixedSingle, BackColor = Card, Padding = new Padding(6)
+            };
+
+            var lblQueueTitle = new Label
+            {
+                Text = L("Firmware files queued for installation on Xbox 360:", "Archivos de firmware listos para instalar en la Xbox 360:"),
+                Location = new Point(16, 294), AutoSize = true
+            };
+            lstQueued = new ListBox
+            {
+                Location = new Point(16, 316), Size = new Size(592, 102),
+                BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle
+            };
+
+            var btnClear = new Button
+            {
+                Text = L("Clear list", "Limpiar lista"), Location = new Point(16, 430), Width = 120, Height = 34,
+                BackColor = Color.FromArgb(60, 26, 26), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
+            };
+            btnClear.Click += (s, e) => { targetMap.Clear(); RefreshQueueList(); SetStatus(L("Queue cleared.", "Lista limpiada."), Color.LightGray); };
+
+            var btnDone = new Button
+            {
+                Text = L("Done", "Listo"), Location = new Point(498, 430), Width = 110, Height = 34,
+                BackColor = Green, ForeColor = Color.Black, FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Cursor = Cursors.Hand
+            };
+            btnDone.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
+
+            Controls.AddRange(new Control[] {
+                lblHeader, lblPick, cmbAdapters, btnRefresh,
+                lblVid, txtVid, lblPid, txtPid, lblChip, cmbRtlChip,
+                btnExtract, btnDownload, btnBrowse, lblStatus,
+                lblQueueTitle, lstQueued, btnClear, btnDone
+            });
+        }
+
+        private void SetStatus(string text, Color color)
+        {
+            lblStatus.ForeColor = color;
+            lblStatus.Text = text;
+            Application.DoEvents();
+        }
+
+        private void RefreshQueueList()
+        {
+            lstQueued.Items.Clear();
+            if (targetMap.Count == 0)
+            {
+                lstQueued.Items.Add(L("(none queued yet)", "(ninguno en cola todavia)"));
+            }
+            else
+            {
+                foreach (var kv in targetMap)
+                    lstQueued.Items.Add(kv.Key + "   (" + kv.Value.Length + " bytes)");
+            }
+        }
+
+        private bool TryReadVidPid(out string vid, out string pid)
+        {
+            vid = (txtVid.Text ?? "").Trim().ToLowerInvariant();
+            pid = (txtPid.Text ?? "").Trim().ToLowerInvariant();
+            if (!Regex.IsMatch(vid, "^[0-9a-f]{4}$") || !Regex.IsMatch(pid, "^[0-9a-f]{4}$"))
+            {
+                SetStatus(L("Enter valid 4-digit hex VID and PID (example: 0a5c and 21e8).", "Introduce VID y PID hexadecimales validos de 4 digitos (ej. 0a5c y 21e8)."), Amber);
+                return false;
+            }
+            return true;
+        }
+
+        // SetupAPI para saber cuales adaptadores estan fisicamente conectados ahora
+        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(IntPtr ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        private static extern bool SetupDiGetDeviceInstanceId(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, StringBuilder DeviceInstanceId, int DeviceInstanceIdSize, out int RequiredSize);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SP_DEVINFO_DATA
+        {
+            public uint cbSize;
+            public Guid ClassGuid;
+            public uint DevInst;
+            public IntPtr Reserved;
+        }
+
+        private static HashSet<string> GetConnectedUsbInstanceIds()
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            const uint DIGCF_PRESENT = 0x02;
+            const uint DIGCF_ALLCLASSES = 0x04;
+            IntPtr devInfo = SetupDiGetClassDevs(IntPtr.Zero, "USB", IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+            if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1)) return set;
+            try
+            {
+                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
+                var sb = new StringBuilder(512);
+                for (uint i = 0; SetupDiEnumDeviceInfo(devInfo, i, ref data); i++)
+                {
+                    sb.Clear();
+                    int req;
+                    if (SetupDiGetDeviceInstanceId(devInfo, ref data, sb, sb.Capacity, out req))
+                        set.Add(sb.ToString());
+                }
+            }
+            catch { }
+            finally { SetupDiDestroyDeviceInfoList(devInfo); }
+            return set;
+        }
+
+        private void ScanPcAdapters()
+        {
+            adapters.Clear();
+            cmbAdapters.Items.Clear();
+            var present = GetConnectedUsbInstanceIds();
+            const string btClassGuid = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
+
+            try
+            {
+                using (var usbKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB"))
+                {
+                    if (usbKey != null)
+                    {
+                        foreach (var devSubName in usbKey.GetSubKeyNames())
+                        {
+                            var m = Regex.Match(devSubName, @"^VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})$");
+                            if (!m.Success) continue;
+                            string vid = m.Groups[1].Value.ToLowerInvariant();
+                            string pid = m.Groups[2].Value.ToLowerInvariant();
+                            using (var devKey = usbKey.OpenSubKey(devSubName))
+                            {
+                                if (devKey == null) continue;
+                                foreach (var instName in devKey.GetSubKeyNames())
+                                {
+                                    using (var instKey = devKey.OpenSubKey(instName))
+                                    {
+                                        if (instKey == null) continue;
+                                        string cg = (instKey.GetValue("ClassGUID") as string) ?? "";
+                                        if (!string.Equals(cg, btClassGuid, StringComparison.OrdinalIgnoreCase)) continue;
+
+                                        string fullId = "USB\\" + devSubName + "\\" + instName;
+                                        bool isConn = present.Contains(fullId);
+                                        string friendly = (instKey.GetValue("FriendlyName") as string)
+                                            ?? (instKey.GetValue("DeviceDesc") as string)
+                                            ?? ("USB Bluetooth " + vid + ":" + pid);
+                                        int semi = friendly.LastIndexOf(';');
+                                        if (semi >= 0 && semi + 1 < friendly.Length) friendly = friendly.Substring(semi + 1);
+                                        string mfg = (instKey.GetValue("Mfg") as string) ?? "";
+                                        int mSemi = mfg.LastIndexOf(';');
+                                        if (mSemi >= 0 && mSemi + 1 < mfg.Length) mfg = mfg.Substring(mSemi + 1);
+
+                                        string drvSub = (instKey.GetValue("Driver") as string) ?? "";
+                                        string infPath = "", provider = "";
+                                        if (!string.IsNullOrEmpty(drvSub))
+                                        {
+                                            using (var clsKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + drvSub))
+                                            {
+                                                if (clsKey != null)
+                                                {
+                                                    infPath = (clsKey.GetValue("InfPath") as string) ?? "";
+                                                    provider = (clsKey.GetValue("ProviderName") as string) ?? "";
+                                                    string drvDesc = (clsKey.GetValue("DriverDesc") as string) ?? "";
+                                                    if (!string.IsNullOrEmpty(drvDesc)) friendly = drvDesc;
+                                                }
+                                            }
+                                        }
+
+                                        // Evitar duplicados por mismo VID:PID (prioriza conectado)
+                                        var existing = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid);
+                                        if (existing != null)
+                                        {
+                                            if (isConn && !existing.Connected)
+                                            {
+                                                existing.Connected = true;
+                                                existing.InfPath = string.IsNullOrEmpty(infPath) ? existing.InfPath : infPath;
+                                                existing.Provider = string.IsNullOrEmpty(provider) ? existing.Provider : provider;
+                                            }
+                                            continue;
+                                        }
+
+                                        adapters.Add(new BtAdapterEntry
+                                        {
+                                            Vid = vid, Pid = pid, Name = friendly.Trim(), Manufacturer = mfg.Trim(),
+                                            InfPath = infPath.Trim(), Provider = provider.Trim(), Connected = isConn
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            adapters.Sort((a, b) => b.Connected.CompareTo(a.Connected));
+            foreach (var a in adapters) cmbAdapters.Items.Add(a);
+            if (cmbAdapters.Items.Count > 0)
+            {
+                cmbAdapters.SelectedIndex = 0;
+                SetStatus(L("Select your adapter and click Extract from PC or Download from Internet.", "Selecciona tu adaptador y pulsa Extraer desde PC o Descargar de Internet."), Color.LightGray);
+            }
+            else
+            {
+                SetStatus(L("No USB Bluetooth adapter found in Windows yet. Plug it into PC and click Refresh, or enter VID/PID manually.", "No se encontro ningun adaptador USB Bluetooth en Windows. Conectalo al PC y pulsa Actualizar, o escribe VID/PID a mano."), Amber);
+            }
+        }
+
+        private void OnAdapterChanged()
+        {
+            var a = cmbAdapters.SelectedItem as BtAdapterEntry;
+            if (a == null) return;
+            txtVid.Text = a.Vid.ToUpperInvariant();
+            txtPid.Text = a.Pid.ToUpperInvariant();
+        }
+
+        private static bool IsValidRealtekEpatch(byte[] data, out bool isRtbCoreV2)
+        {
+            isRtbCoreV2 = false;
+            if (data == null || data.Length < 14) return false;
+            string hdr = Encoding.ASCII.GetString(data, 0, 8);
+            if (hdr == "RTBTCore") { isRtbCoreV2 = true; return false; }
+            return hdr == "Realtech";
+        }
+
+        private static bool IsValidBroadcomHcd(byte[] data)
+        {
+            if (data == null || data.Length < 10) return false;
+            int off = 0, frames = 0;
+            while (off + 3 <= data.Length && frames < 16)
+            {
+                ushort op = (ushort)(data[off] | (data[off + 1] << 8));
+                byte len = data[off + 2];
+                if (frames == 0 && (op & 0xFC00) != 0xFC00) return false;
+                off += 3 + len;
+                if (off > data.Length) return false;
+                frames++;
+            }
+            return frames >= 2;
+        }
+
+        private static List<string> FindDriverStoreDirs(string vid, string pid, string infPathHint)
+        {
+            var dirs = new List<string>();
+            string repoDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "DriverStore", "FileRepository");
+            string needle = ("VID_" + vid + "&PID_" + pid).ToUpperInvariant();
+
+            if (!string.IsNullOrEmpty(infPathHint) && !infPathHint.Equals("bth.inf", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string infFull = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", infPathHint);
+                    if (File.Exists(infFull))
+                    {
+                        string content = ReadTextAutoEncoding(infFull);
+                        // Buscar el .inf original en FileRepository con texto coincidente o por nombre base
+                        if (Directory.Exists(repoDir))
+                        {
+                            foreach (var d in Directory.GetDirectories(repoDir))
+                            {
+                                foreach (var f in Directory.GetFiles(d, "*.inf"))
+                                {
+                                    string dc = ReadTextAutoEncoding(f);
+                                    if (dc.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        if (!dirs.Contains(d)) dirs.Add(d);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (dirs.Count == 0 && Directory.Exists(repoDir))
+            {
+                try
+                {
+                    foreach (var d in Directory.GetDirectories(repoDir))
+                    {
+                        foreach (var f in Directory.GetFiles(d, "*.inf"))
+                        {
+                            string dc = ReadTextAutoEncoding(f);
+                            if (dc.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                if (!dirs.Contains(d)) dirs.Add(d);
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return dirs;
+        }
+
+        private static string ReadTextAutoEncoding(string path)
+        {
+            byte[] raw = File.ReadAllBytes(path);
+            if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+                return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
+            return Encoding.UTF8.GetString(raw);
+        }
+
+        private string DetectRealtekChipHint(string vid, string pid, List<string> dsDirs)
+        {
+            string known;
+            if (kKnownRtlChipByVidPid.TryGetValue(vid + ":" + pid, out known))
+                return known;
+
+            string needle = ("VID_" + vid + "&PID_" + pid).ToUpperInvariant();
+            foreach (var d in dsDirs)
+            {
+                foreach (var inf in Directory.GetFiles(d, "*.inf"))
+                {
+                    foreach (var line in ReadTextAutoEncoding(inf).Split('\n'))
+                    {
+                        if (line.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        var m = Regex.Match(line, @"(8761[a-z]{0,2}|8821[a-z]{0,2}|8822[a-z]{0,2}|8723[a-z]{0,2}|8851[a-z]{0,2}|8852[a-z]{0,2}|8922[a-z]{0,2})", RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            string tok = m.Groups[1].Value.ToLowerInvariant();
+                            if (tok == "8821ce" || tok == "8821cu") return "rtl8821c";
+                            if (tok == "8822ce") return "rtl8822c";
+                            if (tok == "8822be") return "rtl8822b";
+                            if (tok == "8761buv") return "rtl8761bu";
+                            return "rtl" + tok;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private void DoExtractFromPc()
+        {
+            string vid, pid;
+            if (!TryReadVidPid(out vid, out pid)) return;
+
+            var sel = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid) ?? (cmbAdapters.SelectedItem as BtAdapterEntry);
+            string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
+            string infHint = sel != null ? sel.InfPath : "";
+
+            if (vid == "0a12" || prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                SetStatus(L("CSR (0A12) adapters have firmware in ROM and do NOT need any extra firmware file.", "Los adaptadores CSR (0A12) llevan el firmware en ROM y NO necesitan archivo extra."), Green);
+                return;
+            }
+
+            SetStatus(L("Searching Windows DriverStore for adapter firmware...", "Buscando firmware del adaptador en Windows DriverStore..."), Color.LightGray);
+            var dirs = FindDriverStoreDirs(vid, pid, infHint);
+
+            // 1. Buscar .hcd (Broadcom) en DriverStore o System32\drivers
+            var hcdSearch = new List<string>(dirs);
+            hcdSearch.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "drivers"));
+            foreach (var dir in hcdSearch)
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var f in Directory.GetFiles(dir, "*.hcd", SearchOption.TopDirectoryOnly))
+                    {
+                        string fn = Path.GetFileName(f);
+                        bool matchesVidPid = fn.IndexOf(vid, StringComparison.OrdinalIgnoreCase) >= 0 && fn.IndexOf(pid, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (matchesVidPid || dirs.Contains(dir))
+                        {
+                            byte[] bytes = File.ReadAllBytes(f);
+                            if (IsValidBroadcomHcd(bytes))
+                            {
+                                string dstName = "bt_" + vid + "_" + pid + ".hcd";
+                                targetMap[dstName] = bytes;
+                                RefreshQueueList();
+                                SetStatus(L("Extracted Broadcom firmware from PC: ", "Firmware Broadcom extraido del PC: ") + fn + " -> " + dstName, Green);
+                                return;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Buscar Realtek .dat / rtl*_fw* en DriverStore
+            string chipHint = DetectRealtekChipHint(vid, pid, dirs);
+            string chipNum = chipHint != null ? chipHint.Replace("rtl", "").Substring(0, Math.Min(5, chipHint.Replace("rtl", "").Length)) : "";
+            foreach (var dir in dirs)
+            {
+                if (!Directory.Exists(dir)) continue;
+                var candidates = new List<string>();
+                try
+                {
+                    candidates.AddRange(Directory.GetFiles(dir, "*.dat"));
+                    candidates.AddRange(Directory.GetFiles(dir, "rtl*_fw*"));
+                }
+                catch { }
+                // Ordenar por coincidencia con el chip del INF
+                candidates = candidates.OrderByDescending(p => !string.IsNullOrEmpty(chipNum) && Path.GetFileName(p).IndexOf(chipNum, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+
+                bool sawRtbV2 = false;
+                foreach (var f in candidates)
+                {
+                    try
+                    {
+                        byte[] bytes = File.ReadAllBytes(f);
+                        bool isV2;
+                        if (IsValidRealtekEpatch(bytes, out isV2))
+                        {
+                            string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
+                            targetMap[dstFw] = bytes;
+                            // Buscar posible archivo config
+                            string cfgMatch = Directory.GetFiles(dir, "*config*").FirstOrDefault(c =>
+                                string.IsNullOrEmpty(chipNum) || Path.GetFileName(c).IndexOf(chipNum, StringComparison.OrdinalIgnoreCase) >= 0);
+                            if (!string.IsNullOrEmpty(cfgMatch))
+                            {
+                                byte[] cfgBytes = File.ReadAllBytes(cfgMatch);
+                                if (cfgBytes.Length > 0 && cfgBytes.Length <= 256)
+                                    targetMap["bt_" + vid + "_" + pid + "_config.bin"] = cfgBytes;
+                            }
+                            RefreshQueueList();
+                            SetStatus(L("Extracted Realtek firmware from PC: ", "Firmware Realtek extraido del PC: ") + Path.GetFileName(f) + " -> " + dstFw, Green);
+                            return;
+                        }
+                        if (isV2) sawRtbV2 = true;
+                    }
+                    catch { }
+                }
+                if (sawRtbV2)
+                {
+                    SetStatus(L("Windows driver uses RTBTCore v2 format (unsupported on 360). Try '2. Download from Internet' instead.", "El driver de Windows usa formato RTBTCore v2. Usa el boton '2. Descargar de Internet'."), Amber);
+                    return;
+                }
+            }
+
+            SetStatus(L("Windows is using a generic driver (no firmware file found on disk). Click '2. Download from Internet' instead.", "Windows usa el driver generico y no hay archivo de firmware en disco. Usa '2. Descargar de Internet'."), Amber);
+        }
+
+        private void DoDownloadFromInternet()
+        {
+            string vid, pid;
+            if (!TryReadVidPid(out vid, out pid)) return;
+
+            var sel = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid) ?? (cmbAdapters.SelectedItem as BtAdapterEntry);
+            string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
+
+            if (vid == "0a12" || prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                SetStatus(L("CSR (0A12) adapters use internal ROM and do NOT require external firmware.", "Los adaptadores CSR (0A12) usan ROM interna y NO requieren firmware externo."), Green);
+                return;
+            }
+
+            SetStatus(L("Downloading firmware from official repositories...", "Descargando firmware desde repositorios oficiales..."), Color.LightGray);
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("AnyLink360-Installer");
+                string selectedChip = (cmbRtlChip.SelectedItem as string) ?? "Auto";
+
+                // 1. Si parece Broadcom o usuario eligio Auto con VID Broadcom/Belkin/Dell/ASUS/TPLink Broadcom
+                bool tryBroadcom = selectedChip == "Auto" && (vid == "0a5c" || vid == "0b05" || vid == "050d" || vid == "413c" || vid == "2001" ||
+                    prov.IndexOf("Broadcom", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (tryBroadcom)
+                {
+                    string[] brcmPrefixes = { "BCM20702A1", "BCM20702A0", "BCM43142A0", "BCM20703A1", "BCM20702B0" };
+                    foreach (var pfx in brcmPrefixes)
+                    {
+                        string url = "https://raw.githubusercontent.com/winterheart/broadcom-bt-firmware/master/brcm/" + pfx + "-" + vid + "-" + pid + ".hcd";
+                        try
+                        {
+                            byte[] bytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                            if (IsValidBroadcomHcd(bytes))
+                            {
+                                string dstName = "bt_" + vid + "_" + pid + ".hcd";
+                                targetMap[dstName] = bytes;
+                                RefreshQueueList();
+                                SetStatus(L("Downloaded Broadcom firmware: ", "Firmware Broadcom descargado: ") + pfx + "-" + vid + "-" + pid + ".hcd -> " + dstName, Green);
+                                return;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                // 2. Realtek linux-firmware
+                string chip = (selectedChip != "Auto") ? selectedChip : null;
+                if (chip == null)
+                {
+                    var dsDirs = FindDriverStoreDirs(vid, pid, sel != null ? sel.InfPath : "");
+                    chip = DetectRealtekChipHint(vid, pid, dsDirs);
+                    if (chip == null && (vid == "0bda" || vid == "2550" || vid == "2357" || vid == "37ad" || vid == "0b05" ||
+                        prov.IndexOf("Realtek", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        prov.IndexOf("TP-Link", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        chip = "rtl8761bu";
+                    }
+                }
+
+                if (chip != null)
+                {
+                    string baseUrl = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtl_bt/";
+                    try
+                    {
+                        byte[] fwBytes = http.GetByteArrayAsync(baseUrl + chip + "_fw.bin").GetAwaiter().GetResult();
+                        bool isV2;
+                        if (!IsValidRealtekEpatch(fwBytes, out isV2))
+                        {
+                            SetStatus(L("Downloaded file is RTBTCore v2 or invalid for Xbox 360: ", "El archivo descargado es RTBTCore v2 o no valido en 360: ") + chip, Amber);
+                            return;
+                        }
+                        string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
+                        targetMap[dstFw] = fwBytes;
+                        try
+                        {
+                            byte[] cfgBytes = http.GetByteArrayAsync(baseUrl + chip + "_config.bin").GetAwaiter().GetResult();
+                            if (cfgBytes != null && cfgBytes.Length > 0 && cfgBytes.Length <= 256)
+                                targetMap["bt_" + vid + "_" + pid + "_config.bin"] = cfgBytes;
+                        }
+                        catch { }
+
+                        RefreshQueueList();
+                        SetStatus(L("Downloaded Realtek firmware: ", "Firmware Realtek descargado: ") + chip + "_fw.bin -> " + dstFw, Green);
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        SetStatus(L("Could not download " + chip + "_fw.bin: " + ex.Message, "No se pudo descargar " + chip + "_fw.bin: " + ex.Message), Amber);
+                        return;
+                    }
+                }
+            }
+
+            SetStatus(L("Could not auto-match this VID:PID online. Pick a Realtek chip manually or use option 3.", "No se pudo identificar el VID:PID en linea. Elige el chip Realtek a mano o usa la opcion 3."), Amber);
+        }
+
+        private void DoBrowseLocalFile()
+        {
+            string vid, pid;
+            if (!TryReadVidPid(out vid, out pid)) return;
+
+            using (var ofd = new OpenFileDialog())
+            {
+                ofd.Filter = "Bluetooth Firmware (*.hcd;*.bin;*.dat)|*.hcd;*.bin;*.dat|All files (*.*)|*.*";
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+
+                byte[] bytes = File.ReadAllBytes(ofd.FileName);
+                string ext = Path.GetExtension(ofd.FileName).ToLowerInvariant();
+                if (ext == ".hcd")
+                {
+                    if (!IsValidBroadcomHcd(bytes))
+                    {
+                        SetStatus(L("Warning: file does not look like a valid Broadcom .hcd firmware.", "Aviso: el archivo no parece un .hcd Broadcom valido."), Amber);
+                        return;
+                    }
+                    string dst = "bt_" + vid + "_" + pid + ".hcd";
+                    targetMap[dst] = bytes;
+                    RefreshQueueList();
+                    SetStatus(L("Loaded Broadcom file: ", "Archivo Broadcom cargado: ") + dst, Green);
+                }
+                else
+                {
+                    if (Path.GetFileName(ofd.FileName).IndexOf("config", StringComparison.OrdinalIgnoreCase) >= 0 && bytes.Length <= 256)
+                    {
+                        string dstCfg = "bt_" + vid + "_" + pid + "_config.bin";
+                        targetMap[dstCfg] = bytes;
+                        RefreshQueueList();
+                        SetStatus(L("Loaded Realtek config file: ", "Archivo config Realtek cargado: ") + dstCfg, Green);
+                        return;
+                    }
+                    bool isV2;
+                    if (!IsValidRealtekEpatch(bytes, out isV2))
+                    {
+                        SetStatus(isV2
+                            ? L("RTBTCore v2 format is not supported on Xbox 360.", "El formato RTBTCore v2 no esta soportado en Xbox 360.")
+                            : L("Warning: file does not have a valid Realtek EPATCH header.", "Aviso: el archivo no tiene cabecera Realtek EPATCH valida."), Amber);
+                        return;
+                    }
+                    string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
+                    targetMap[dstFw] = bytes;
+                    RefreshQueueList();
+                    SetStatus(L("Loaded Realtek firmware file: ", "Firmware Realtek cargado: ") + dstFw, Green);
+                }
+            }
         }
     }
 }
