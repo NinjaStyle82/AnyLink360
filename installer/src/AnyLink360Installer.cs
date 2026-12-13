@@ -764,7 +764,6 @@ namespace AnyLink360Installer
                     foreach (var f in Directory.GetFiles(aurora, "*", SearchOption.AllDirectories))
                     {
                         string rel = f.Substring(aurora.Length + 1).Replace('\\', '/');
-                        if (rel.Contains("FFFF3601_00000189")) continue; // no copiar assets viejos
                         PutFile(f, "Aurora/" + rel);
                     }
                 }
@@ -907,9 +906,8 @@ namespace AnyLink360Installer
                     string p = Path.Combine(cfgDir, f);
                     try { if (File.Exists(p)) File.Delete(p); } catch { }
                 }
-                // Borrar assets viejos de Aurora (solo se deja FFFF3601_00000000)
-                string oldAssets = Path.Combine(driveRoot, "Aurora", "Data", "GameData", "FFFF3601_00000189");
-                try { if (Directory.Exists(oldAssets)) Directory.Delete(oldAssets, true); } catch { }
+                // Nota: NO se borran los assets de Aurora; el instalador los
+                // sobrescribe/copia (ambas carpetas 00000000 y 00000189).
             }
         }
 

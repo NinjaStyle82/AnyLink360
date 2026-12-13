@@ -14,9 +14,14 @@ Source PNG artwork:
 
 Installation for Aurora Dashboard:
 Copy the folder:
-  GameData\FFFF3601_00000000\
+  GameData\
 into your Aurora Data directory:
-  <AuroraPath>\Data\GameData\FFFF3601_00000000\
+  <AuroraPath>\Data\GameData\
+
+Both database-version folders are included so Aurora detects the assets on any
+Xbox (Aurora uses <TitleID>_<Version> and the version can be 00000000 or 00000189):
+  GameData\FFFF3601_00000000\   (version from the XEX header)
+  GameData\FFFF3601_00000189\   (legacy/backward-compatible)
 
 Aurora detects all cover, background, icon, and banner assets automatically
 for AnyLink 360 Manager (Title ID FFFF3601).
