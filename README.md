@@ -26,6 +26,19 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
 
 > **Important Storage Warning:** Always install and test everything on the console's **internal hard drive (`Hdd1:`)**. Running the plugin from a USB flash drive or external hard drive is **at your own risk** and can cause console crashes or freezes (especially on ABadAvatar / XeUnshackle USB setups).
 
+### Where Each File Goes (Don't Mix These Up!)
+
+| Console Type | Where `AnyLink360.xex` & Manager go | Where `launch.ini` (DashLaunch) must be saved |
+|---|---|---|
+| **RGH / JTAG** | Internal Hard Drive (**`Hdd1:`**) | Internal Hard Drive (**`Hdd1:\launch.ini`**) |
+| **ABadAvatar + XeUnshackle** | Internal Hard Drive (**`Hdd1:`**) | Exploit USB Drive (**`Usb0:\launch.ini`**) — pointing to `Hdd:\AnyLink360.xex` |
+
+> **Critical for ABadAvatar + XeUnshackle users:**
+> Your console boots the exploit from USB, so **DashLaunch reads `Usb0:\launch.ini`** and ignores `Hdd1:\launch.ini`:
+> - **Keep the plugin and Manager on `Hdd1:`** (do not run the plugin from USB). *(When using `AnyLink360_Installer.exe` over **FTP**, it automatically writes `launch.ini` to `Usb0:\launch.ini` while keeping the files on `Hdd1:`.)*
+> - **Always save `launch.ini` on `Usb0:`** with `plugin1 = Hdd:\AnyLink360.xex` (in DashLaunch: press **RB**, select **`Usb0:`**, and press **X** to save).
+> - If the Manager says **"Plugin on disk - reboot console"**, double-check **`Usb0:\launch.ini`** and try putting `AnyLink360.xex` in **`plugin1`** without extra plugins (`AutoDNS`, `Xbdm`, `JRPC2`) to rule out a plugin conflict.
+
 ---
 
 ## Manual Install (Only If Not Using the Installer)
@@ -36,7 +49,7 @@ Use **`AnyLink360_Installer.exe`** from the [latest Release](https://github.com/
    - **ABadAvatar + XeUnshackle:** `AnyLink360_XeUnshackle.xex`
 3. Rename the file to **`AnyLink360.xex`** and copy it to the root of **`Hdd1:`**.
 4. Download **`AnyLink360_Manager_v3.0.zip`** and extract the **`Apps`** folder to the root of **`Hdd1:`**. *(Cover art is included right inside the Manager folder and works automatically in Aurora, Freestyle Dash, NXE, Series360, and XeXMenu.)*
-5. Open **DashLaunch**, set `AnyLink360.xex` in a free plugin slot (any slot `plugin1`–`plugin5`), save, and **reboot**.
+5. Open **DashLaunch**, set `Hdd:\AnyLink360.xex` in **`plugin1`** (recommended, or another free slot), save **`launch.ini`** to **`Hdd:`** on **RGH / JTAG** or to your exploit USB drive **`Usb0:`** on **ABadAvatar + XeUnshackle** (press **RB** → select **`Usb0:`** → press **X**), and **reboot**.
 
 > **Do NOT mix plugins:** Remember to disable or remove `UsbdSecPatch.xex`, `hiddriver.xex`, `xw.xex`, `xa.xex`, `BT360.xex`, and any other Bluetooth, USB audio, controller, keyboard, or mouse plugins in DashLaunch. Mixing plugins is unsupported and can break stability.
 

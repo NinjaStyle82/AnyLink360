@@ -109,7 +109,10 @@ namespace AnyLink360Installer
                 "Bluetooth Dongle Firmware Tool (PC Extract / Internet Download)...",
                 "Optional: use only if your Bluetooth dongle is not working with the built-in firmware.",
                 "Queued custom BT firmware: {0} ({1} file(s))",
-                "Installing custom Bluetooth dongle firmware ({0})..." },
+                "Installing custom Bluetooth dongle firmware ({0})...",
+                "launch.ini saved to {0}.",
+                "WARNING: could not write {0} over FTP; saved to /Hdd1/launch.ini instead. On ABadAvatar, save launch.ini to Usb0: in DashLaunch (RB -> Usb0 -> X).",
+                "IMPORTANT for ABadAvatar + XeUnshackle:\n\nAnyLink360.xex and the Manager were installed to the internal hard drive (Hdd1:), which is correct.\n\nHowever, ABadAvatar reads launch.ini from your EXPLOIT USB DRIVE (Usb0:), NOT from Hdd1:.\n\nPlease make sure launch.ini (with plugin1 = Hdd:\\AnyLink360.xex) is saved on Usb0:\\launch.ini (in DashLaunch: press RB, select Usb0:, and press X to save) before rebooting." },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -147,7 +150,10 @@ namespace AnyLink360Installer
                 "Firmware de dongle Bluetooth (Extraer del PC / Descargar de Internet)...",
                 "Opcional: usalo solo si tu dongle Bluetooth no funciona con el firmware incluido.",
                 "Firmware BT personalizado listo: {0} ({1} archivo(s))",
-                "Instalando firmware personalizado de dongle Bluetooth ({0})..." },
+                "Instalando firmware personalizado de dongle Bluetooth ({0})...",
+                "launch.ini guardado en {0}.",
+                "AVISO: no se pudo escribir {0} por FTP; se guardo en /Hdd1/launch.ini. En ABadAvatar, guarda launch.ini en Usb0: dentro de DashLaunch (RB -> Usb0 -> X).",
+                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex y el Manager se instalaron en el disco duro interno (Hdd1:), lo cual es correcto.\n\nSin embargo, ABadAvatar lee launch.ini desde tu MEMORIA USB DEL EXPLOIT (Usb0:), NO desde Hdd1:.\n\nAsegurate de guardar launch.ini (con plugin1 = Hdd:\\AnyLink360.xex) en Usb0:\\launch.ini (en DashLaunch: pulsa RB, elige Usb0: y pulsa X para guardar) antes de reiniciar." },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -185,7 +191,10 @@ namespace AnyLink360Installer
                 "Firmware de dongle Bluetooth (Extrair do PC / Baixar da Internet)...",
                 "Opcional: use apenas se seu dongle Bluetooth nao funcionar com o firmware integrado.",
                 "Firmware BT personalizado pronto: {0} ({1} arquivo(s))",
-                "Instalando firmware personalizado de dongle Bluetooth ({0})..." },
+                "Instalando firmware personalizado de dongle Bluetooth ({0})...",
+                "launch.ini salvo em {0}.",
+                "AVISO: nao foi possivel gravar {0} via FTP; salvo em /Hdd1/launch.ini. No ABadAvatar, salve launch.ini em Usb0: no DashLaunch (RB -> Usb0 -> X).",
+                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex e o Manager foram instalados no HD interno (Hdd1:), o que esta correto.\n\nPorem, o ABadAvatar le launch.ini do seu PEN DRIVE USB DO EXPLOIT (Usb0:), NAO do Hdd1:.\n\nCertifique-se de que launch.ini (com plugin1 = Hdd:\\AnyLink360.xex) esteja salvo em Usb0:\\launch.ini (no DashLaunch: pressione RB, selecione Usb0: e pressione X para salvar) antes de reiniciar." },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -223,7 +232,10 @@ namespace AnyLink360Installer
                 "Firmware dongle Bluetooth (Extraire du PC / Telecharger)...",
                 "Optionnel : utilisez uniquement si votre dongle Bluetooth ne fonctionne pas par defaut.",
                 "Firmware BT personnalise pret : {0} ({1} fichier(s))",
-                "Installation du firmware Bluetooth personnalise ({0})..." },
+                "Installation du firmware Bluetooth personnalise ({0})...",
+                "launch.ini enregistre dans {0}.",
+                "AVERTISSEMENT : impossible d'ecrire {0} par FTP ; enregistre dans /Hdd1/launch.ini. Sur ABadAvatar, enregistrez launch.ini sur Usb0: dans DashLaunch (RB -> Usb0 -> X).",
+                "IMPORTANT pour ABadAvatar + XeUnshackle :\n\nAnyLink360.xex et le Manager ont ete installes sur le disque dur interne (Hdd1:), ce qui est correct.\n\nCependant, ABadAvatar lit launch.ini depuis votre CLE USB DE L'EXPLOIT (Usb0:), PAS depuis Hdd1:.\n\nAssurez-vous que launch.ini (avec plugin1 = Hdd:\\AnyLink360.xex) soit enregistre sur Usb0:\\launch.ini (dans DashLaunch : appuyez sur RB, selectionnez Usb0: et appuyez sur X pour enregistrer) avant de redemarrer." },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -261,7 +273,10 @@ namespace AnyLink360Installer
                 "Proshivka Bluetooth-dongla (Izvlech s PK / Skachat iz interneta)...",
                 "Optsionalno: tolko esli vash Bluetooth-dongl ne rabotayet so vstroennoy proshivkoy.",
                 "Proshivka BT gotova: {0} ({1} fayl(ov))",
-                "Ustanovka polzovatelskoy proshivki Bluetooth ({0})..." },
+                "Ustanovka polzovatelskoy proshivki Bluetooth ({0})...",
+                "launch.ini sokhranen v {0}.",
+                "PREDUZPREZHDENIE: ne udalos zapisat {0} po FTP; sokhraneno v /Hdd1/launch.ini. Na ABadAvatar sokhranite launch.ini na Usb0: v DashLaunch (RB -> Usb0 -> X).",
+                "VAZHNO dlya ABadAvatar + XeUnshackle:\n\nAnyLink360.xex i Manager ustanovleny na vnutrenniy HDD (Hdd1:) — eto pravilno.\n\nOdnako ABadAvatar chitayet launch.ini s USB-fleshki eksployta (Usb0:), a NE s Hdd1:.\n\nUbedites, chto launch.ini (s plugin1 = Hdd:\\AnyLink360.xex) sokhranen na Usb0:\\launch.ini (v DashLaunch: nazhmite RB, vyberite Usb0: i nazhmite X) pered perezagruzkoy." },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -299,7 +314,10 @@ namespace AnyLink360Installer
                 "Firmware dongla Bluetooth (Wyodrebnij z PC / Pobierz)...",
                 "Opcjonalnie: uzyj tylko jesli adapter Bluetooth nie dziala domyslnie.",
                 "Wlasny firmware BT gotowy: {0} ({1} plik(ow))",
-                "Instalowanie wlasnego firmware Bluetooth ({0})..." },
+                "Instalowanie wlasnego firmware Bluetooth ({0})...",
+                "launch.ini zapisany w {0}.",
+                "OSTRZEZENIE: nie udalo sie zapisac {0} przez FTP; zapisano w /Hdd1/launch.ini. Na ABadAvatar zapisz launch.ini na Usb0: w DashLaunch (RB -> Usb0 -> X).",
+                "WAZNE dla ABadAvatar + XeUnshackle:\n\nAnyLink360.xex oraz Manager zostaly zainstalowane na wewnetrznym HDD (Hdd1:), co jest poprawne.\n\nJednak ABadAvatar wczytuje launch.ini z PENDRIVE'A EXPLOITU (Usb0:), a NIE z Hdd1:.\n\nUpewnij sie, ze launch.ini (z plugin1 = Hdd:\\AnyLink360.xex) jest zapisany w Usb0:\\launch.ini (w DashLaunch: nacisnij RB, wybierz Usb0: i nacisnij X) przed ponownym uruchomieniem." },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -337,7 +355,10 @@ namespace AnyLink360Installer
                 "Bluetooth-Dongle-Firmware (Vom PC extrahieren / Herunterladen)...",
                 "Optional: nur verwenden, wenn Ihr Bluetooth-Dongle nicht standardmaessig funktioniert.",
                 "Benutzerdefinierte BT-Firmware bereit: {0} ({1} Datei(en))",
-                "Installiere benutzerdefinierte Bluetooth-Firmware ({0})..." }
+                "Installiere benutzerdefinierte Bluetooth-Firmware ({0})...",
+                "launch.ini gespeichert in {0}.",
+                "WARNUNG: {0} konnte nicht per FTP geschrieben werden; stattdessen in /Hdd1/launch.ini gespeichert. Speichern Sie launch.ini bei ABadAvatar in DashLaunch auf Usb0: (RB -> Usb0 -> X).",
+                "WICHTIG fuer ABadAvatar + XeUnshackle:\n\nAnyLink360.xex und der Manager wurden auf der internen Festplatte (Hdd1:) installiert — das ist richtig.\n\nABadAvatar liest launch.ini jedoch von Ihrem EXPLOIT-USB-STICK (Usb0:), NICHT von Hdd1:.\n\nBitte stellen Sie vor dem Neustart sicher, dass launch.ini (mit plugin1 = Hdd:\\AnyLink360.xex) auf Usb0:\\launch.ini gespeichert ist (in DashLaunch: RB druecken, Usb0: waehlen und X zum Speichern druecken)." }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
@@ -890,17 +911,30 @@ namespace AnyLink360Installer
         private void ReadLaunchIni()
         {
             launchRaw = "";
-            launchFtpPath = "/Hdd1/launch.ini";
+            bool isBadAvatar = (rbXeu != null && rbXeu.Checked);
+            launchFtpPath = isBadAvatar ? "/Usb0/launch.ini" : "/Hdd1/launch.ini";
             if (useFtp)
             {
-                foreach (var root in new[] { "/Hdd1", "/Usb0", "/Usb1", "/IntMu" })
+                string[] roots = isBadAvatar
+                    ? new[] { "/Usb0", "/Usb1", "/Hdd1", "/IntMu" }
+                    : new[] { "/Hdd1", "/Usb0", "/Usb1", "/IntMu" };
+                foreach (var root in roots)
                 {
                     try
                     {
                         var data = FtpDownload(root + "/launch.ini");
                         launchRaw = System.Text.Encoding.UTF8.GetString(data);
-                        if (launchRaw.StartsWith("\uFEFF")) launchRaw = launchRaw.Substring(1);
-                        launchFtpPath = root + "/launch.ini";
+                        if (launchRaw.Length > 0 && launchRaw[0] == '\uFEFF') launchRaw = launchRaw.Substring(1);
+                        if (isBadAvatar && !root.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // ABadAvatar / XeUnshackle boots from USB and reads Usb0:\launch.ini;
+                            // keep writing launch.ini to /Usb0 even if an older file only existed on /Hdd1.
+                            launchFtpPath = "/Usb0/launch.ini";
+                        }
+                        else
+                        {
+                            launchFtpPath = root + "/launch.ini";
+                        }
                         break;
                     }
                     catch { }
@@ -1055,6 +1089,12 @@ namespace AnyLink360Installer
                 Log(T(34));
                 SetProgress(100);
                 btnNext.Text = T(4);
+                if (!useFtp && rbXeu != null && rbXeu.Checked)
+                {
+                    Log("");
+                    Log(T(58));
+                    MessageBox.Show(T(58), T(44), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
             catch (Exception ex)
             {
@@ -1397,13 +1437,25 @@ namespace AnyLink360Installer
 
         private void PutLaunchIni(string text)
         {
+            byte[] payload = new System.Text.UTF8Encoding(false).GetBytes(text);
             if (useFtp)
             {
-                FtpUpload(launchFtpPath, new System.Text.UTF8Encoding(false).GetBytes(text));
+                try
+                {
+                    FtpUpload(launchFtpPath, payload);
+                    Log(Tf(56, launchFtpPath));
+                }
+                catch when (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                {
+                    FtpUpload("/Hdd1/launch.ini", payload);
+                    Log(Tf(57, launchFtpPath));
+                }
             }
             else
             {
-                File.WriteAllText(Path.Combine(driveRoot, "launch.ini"), text, new System.Text.UTF8Encoding(false));
+                string target = Path.Combine(driveRoot, "launch.ini");
+                File.WriteAllText(target, text, new System.Text.UTF8Encoding(false));
+                Log(Tf(56, target));
             }
         }
 

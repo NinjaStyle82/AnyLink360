@@ -17,12 +17,21 @@ Works on **RGH / JTAG** consoles and **ABadAvatar + XeUnshackle**.
 1. Download **`AnyLink360_Installer.exe`** below.
 2. Connect your Xbox 360 internal hard drive (`Hdd1:`) to your PC, or connect over **FTP**.
 3. Pick your console type (**RGH / JTAG** or **ABadAvatar + XeUnshackle**) and click through the wizard.
-4. The installer automatically **deletes old AnyLink / BT360 files and settings**, removes conflicting plugins, installs everything to `Hdd1:`, and updates `launch.ini`.
+4. The installer automatically **deletes old AnyLink / BT360 files and settings**, removes conflicting plugins, installs everything to `Hdd1:`, and updates `launch.ini` (over **FTP**, ABadAvatar + XeUnshackle automatically writes `Usb0:\launch.ini`).
 5. **Reboot your console** and open **AnyLink 360 Manager**.
 
 *(Prefer manual install? First delete all old AnyLink/BT360 files, rename `AnyLink360_RGH.xex` or `AnyLink360_XeUnshackle.xex` to `AnyLink360.xex` on `Hdd1:`, extract `AnyLink360_Manager_v3.0.zip` to `Hdd1:`, add `AnyLink360.xex` in DashLaunch, and reboot.)*
 
 > **Important Storage Warning:** Install and test everything on the **internal hard drive (`Hdd1:`)**. Running the plugin from a USB flash drive or external drive is **at your own risk** and may cause console crashes.
+
+### Where Each File Goes (Don't Mix These Up!)
+
+| Console Type | Where `AnyLink360.xex` & Manager go | Where `launch.ini` (DashLaunch) must be saved |
+|---|---|---|
+| **RGH / JTAG** | Internal Hard Drive (**`Hdd1:`**) | Internal Hard Drive (**`Hdd1:\launch.ini`**) |
+| **ABadAvatar + XeUnshackle** | Internal Hard Drive (**`Hdd1:`**) | Exploit USB Drive (**`Usb0:\launch.ini`**) — pointing to `Hdd:\AnyLink360.xex` |
+
+> **Important for ABadAvatar + XeUnshackle:** Keep `AnyLink360.xex` and the Manager on **`Hdd1:`**, but make sure **`launch.ini`** is saved on **`Usb0:\launch.ini`** (in DashLaunch: press **RB**, select **`Usb0:`**, press **X** to save). If the Manager says **"Plugin on disk - reboot console"**, verify `Usb0:\launch.ini` and try `AnyLink360.xex` in **`plugin1`** without other plugins (`AutoDNS`, `Xbdm`, `JRPC2`).
 
 ---
 
