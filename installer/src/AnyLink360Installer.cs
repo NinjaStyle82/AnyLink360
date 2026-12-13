@@ -357,8 +357,9 @@ namespace AnyLink360Installer
                 int prev = selectedSlot;
                 DetectConflicts();
                 selectedSlot = prev;
-                if (lvConflicts.Items.Count > prev + 1 && prev >= -1)
-                    lvConflicts.Items[prev + 1].Selected = true;
+                int selIdx = (prev < 0) ? 0 : prev;
+                if (lvConflicts.Items.Count > selIdx)
+                    lvConflicts.Items[selIdx].Selected = true;
             }
         }
 
@@ -535,7 +536,7 @@ namespace AnyLink360Installer
                 if (lvConflicts.SelectedIndices.Count > 0)
                 {
                     int idx = lvConflicts.SelectedIndices[0];
-                    selectedSlot = idx - 1; // 0 -> -1 (auto); 1..5 -> plugin1..plugin5
+                    selectedSlot = (idx == 0) ? -1 : idx; // 0 -> auto; 1..5 -> plugin1..plugin5
                 }
             };
 
