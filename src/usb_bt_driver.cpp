@@ -379,6 +379,8 @@ struct DriverGlobalState {
     volatile LONG      scanning;
     volatile LONG      lastInquiryTimedOut;
     volatile LONG      recoverRequested;
+    volatile LONG      hciInitRetries;
+    volatile LONG      hciResetRecoveryDone;
     volatile LONG      bulkOutFailStreak;
     DWORD              lastRecoverTick;
     volatile LONG      connectRequested;
@@ -714,6 +716,7 @@ static LONG OnBulkOutCompleteCb(void* trb, LONG status) {
     } else {
         InterlockedExchange(&g_drv.bulkOutSlotBusy[0], 0);
         InterlockedExchange(&g_drv.bulkOutSlotBusy[1], 0);
+        InterlockedExchange(&g_drv.hciInitRetries, 0);
     }
     InterlockedExchange(&g_drv.bulkOutStatus, status);
     if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[0], 0, 0) == 0 &&
@@ -1255,6 +1258,7 @@ static bool AttachUsbDeviceInternal(void* device, bool fromUsbdAddDevice) {
         InterlockedExchange(&g_drv.bulkOutPending, 0);
         InterlockedExchange(&g_drv.bulkOutSlotBusy[0], 0);
         InterlockedExchange(&g_drv.bulkOutSlotBusy[1], 0);
+        InterlockedExchange(&g_drv.hciInitRetries, 0);
 
         memset(&g_drv.adapterInfo, 0, sizeof(g_drv.adapterInfo));
         g_drv.adapterInfo.driverRegistered = (InterlockedCompareExchange(&g_drv.driverRegistered, 0, 0) != 0);
@@ -2039,6 +2043,61 @@ static bool SubmitHciCommandEp0(u16 opcode, const u8* params, u8 paramLen, DWORD
         return InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0) == 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedExchange(&g_drv.ctrlPending, 0);
+        return false;
+    }
+}
+
+// Limpia un posible toggle DATA0/DATA1 atascado en EP Interrupt IN tras warm reboot/reset USB
+static bool SubmitClearEndpointHalt(u8 epAddr) {
+    if (epAddr == 0u) return false;
+    __try {
+        if (!g_drv.device || g_drv.ctrlTrb.trb.endpoint == 0 ||
+            !g_drv.p_QueueAsyncTransfer ||
+            InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0) {
+            return false;
+        }
+        for (DWORD sp = 0; sp < 250u && InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0; sp += 10u) {
+            Sleep(10);
+        }
+        if (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0) {
+            return false;
+        }
+
+        g_drv.ctrlTrb.packet.bmRequestType = 0x02u; // Host->Dev | Standard | Endpoint
+        g_drv.ctrlTrb.packet.bRequest      = 0x01u; // CLEAR_FEATURE
+        g_drv.ctrlTrb.packet.wValue        = BT_LE16(0u); // ENDPOINT_HALT
+        g_drv.ctrlTrb.packet.wIndex        = BT_LE16(static_cast<u16>(epAddr));
+        g_drv.ctrlTrb.packet.wLength       = BT_LE16(0u);
+
+        g_drv.ctrlTrb.trb.buffer        = NULL;
+        g_drv.ctrlTrb.trb.length        = 0;
+        g_drv.ctrlTrb.trb.flags         = 1;
+        g_drv.ctrlTrb.trb.callback      = reinterpret_cast<u32>(OnControlCompleteCb);
+        g_drv.ctrlTrb.trb.savedEndpoint = g_drv.ctrlTrb.trb.endpoint;
+
+        InterlockedExchange(&g_drv.ctrlStatus, 0);
+        InterlockedExchange(&g_drv.ctrlPending, 1);
+        g_drv.p_QueueAsyncTransfer(g_drv.device, &g_drv.ctrlTrb);
+
+        for (DWORD el = 0; el < 600u && InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0; el += 10u) {
+            if (InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
+                InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0) {
+                return false;
+            }
+            Sleep(10);
+        }
+        if (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0) {
+            if (g_drv.p_CancelAsyncTransfer && g_drv.device) {
+                g_drv.p_CancelAsyncTransfer(&g_drv.ctrlTrb.trb);
+            }
+            for (DWORD cw = 0; cw < 500u && InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0; cw += 10u) {
+                Sleep(10);
+            }
+            return false;
+        }
+        return InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
@@ -2876,26 +2935,51 @@ static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom, const char*
 }
 
 static bool RunHciInitializationSequence() {
-    Sleep(200);
+    Sleep(450);
     FlushHciEvents();
 
     u8 evt[kHciEvtMaxBytes];
     u16 evtLen = 0;
 
-    // a) HCI_Reset (0x0C03) con reintentos seguros para clones CSR 4.0 y cold boot
+    // a) HCI_Reset (0x0C03) con espera Realtek, diagnostico y recuperacion de DATA toggle en EP Interrupt
     bool resetOk = false;
+    bool lastEp0Ok = false;
     for (int attempt = 0; attempt < 5 && !resetOk; ++attempt) {
-        if (SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500)) {
+        lastEp0Ok = SubmitHciCommandEp0(HCI_OP_RESET_CTRL, NULL, 0, 800);
+        if (lastEp0Ok && WaitHciCommandEvent(HCI_OP_RESET_CTRL, evt, evtLen, false, 1200)) {
             if (evtLen >= 6 && evt[5] == 0x00u) {
                 resetOk = true;
                 break;
             }
         }
-        Sleep(150);
+        if (attempt == 0) {
+            LogInfo("[BT] HCI_Reset intento 1 sin respuesta (ep0=%d ctrlSt=0x%08X intrArmed=%ld evt=%ld/%ld); "
+                    "aplicando CLEAR_FEATURE(HALT) en EP 0x%02X...",
+                    lastEp0Ok ? 1 : 0,
+                    static_cast<unsigned>(InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0)),
+                    InterlockedCompareExchange(&g_drv.intrArmed, 0, 0),
+                    InterlockedCompareExchange(&g_drv.evtCons, 0, 0),
+                    InterlockedCompareExchange(&g_drv.evtProd, 0, 0),
+                    static_cast<unsigned>(g_drv.adapterInfo.intrInAddr));
+            SubmitClearEndpointHalt(g_drv.adapterInfo.intrInAddr);
+            if (InterlockedCompareExchange(&g_drv.intrArmed, 0, 0) == 0) {
+                SubmitInterruptInFromDpc();
+            }
+        } else if (attempt == 2) {
+            if (SendHciCommandAndWaitComplete(HCI_OP_READ_LOCAL_VER, NULL, 0, evt, evtLen, 1000) &&
+                evtLen >= 14 && evt[5] == 0x00u) {
+                LogInfo("[BT] Controlador respondio a Read_Local_Version tras HCI_Reset silencioso; continuando.");
+                resetOk = true;
+                break;
+            }
+        }
+        Sleep(200);
     }
     if (!resetOk) {
-        LogError("[BT] HCI_Reset (0x0C03) sin respuesta.");
-        ShowConsoleNotification(LT(LT_BT_ERROR_GENERIC));
+        LogError("[BT] HCI_Reset (0x0C03) sin respuesta (ep0=%d ctrlSt=0x%08X intrArmed=%ld).",
+                 lastEp0Ok ? 1 : 0,
+                 static_cast<unsigned>(InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0)),
+                 InterlockedCompareExchange(&g_drv.intrArmed, 0, 0));
         return false;
     }
     LogInfo("[BT] HCI_Reset (0x0C03) OK.");
@@ -3151,6 +3235,8 @@ static bool RunHciInitializationSequence() {
     EnterCriticalSection(&g_drv.lock);
     g_drv.adapterInfo.hciReady = true;
     LeaveCriticalSection(&g_drv.lock);
+    InterlockedExchange(&g_drv.hciInitRetries, 0);
+    InterlockedExchange(&g_drv.hciResetRecoveryDone, 0);
     InterlockedExchange(&g_drv.stage, USB_STAGE_READY);
     InterlockedExchange(&g_drv.adapterChangedForUi, 1);
 
@@ -3821,7 +3907,27 @@ void UsbBtDriver::WorkerThreadLoop() {
                                 "antes de inicializar HCI.");
                     }
                 } else if (!RunHciInitializationSequence()) {
-                    InterlockedExchange(&g_drv.stage, USB_STAGE_ERROR);
+                    const LONG retry = InterlockedIncrement(&g_drv.hciInitRetries);
+                    if (retry == 1) {
+                        LogInfo("[BT] Reintentando inicializacion HCI en 800 ms (1/2)...");
+                        Sleep(800);
+                    } else if (g_drv.device != NULL && g_drv.p_ResetDevice != NULL &&
+                               InterlockedCompareExchange(&g_drv.hciResetRecoveryDone, 1, 0) == 0) {
+                        LogInfo("[BT] HCI sin respuesta tras reintento; aplicando reset USB quirurgico de recuperacion...");
+                        void* devToReset = g_drv.device;
+                        InterlockedExchange(&g_drv.stage, USB_STAGE_ERROR);
+                        __try {
+                            g_drv.p_ResetDevice(devToReset);
+                        } __except (EXCEPTION_EXECUTE_HANDLER) {
+                        }
+                    } else {
+                        LogError("[BT] Error definitivo inicializando HCI (ep0St=0x%08X intrArmed=%ld lastErr=0x%08X).",
+                                 static_cast<unsigned>(InterlockedCompareExchange(&g_drv.ctrlStatus, 0, 0)),
+                                 InterlockedCompareExchange(&g_drv.intrArmed, 0, 0),
+                                 static_cast<unsigned>(InterlockedCompareExchange(&g_drv.lastUsbError, 0, 0)));
+                        ShowConsoleNotification(LT(LT_BT_ERROR_GENERIC));
+                        InterlockedExchange(&g_drv.stage, USB_STAGE_ERROR);
+                    }
                 }
             } else if (curStage == USB_STAGE_READY) {
                 if (InterlockedExchange(&g_drv.recoverRequested, 0) != 0) {
