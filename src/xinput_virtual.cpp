@@ -316,10 +316,7 @@ static short ApplyDeadzone(short v, short dz) {
 
 static const short kStickDeadzone = 3000;
 
-static void FillGamepadFromPad(XINPUT_GAMEPAD& dst, const HidPadState& st, int slotIdx) {
-    if ((st.buttons & HID_PAD_GUIDE_BIT) != 0u && slotIdx >= 0 && slotIdx < kMaxXvSlots) {
-        InterlockedExchange(&g_vslots[slotIdx].guidePending, 1);
-    }
+static void FillGamepadFromPad(XINPUT_GAMEPAD& dst, const HidPadState& st, int /*slotIdx*/) {
     memset(&dst, 0, sizeof(dst));
     dst.wButtons      = static_cast<WORD>(st.buttons & static_cast<u16>(~HID_PAD_GUIDE_BIT));
     dst.bLeftTrigger  = st.leftTrigger;

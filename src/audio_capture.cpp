@@ -54,6 +54,7 @@ struct AudioCaptureState {
     volatile LONG mecActive;
     volatile LONG capturing;
     volatile LONG shutdownDone;
+    volatile LONG inCallback;
     volatile LONG volumeConfigured;
     volatile LONG volumePercent;
     volatile LONG muted;
@@ -122,17 +123,19 @@ static float SoftLimitSample(float x) {
 // CERO malloc/new. Solo copia el frame planar, mezcla 5.1 -> estéreo y escribe
 // en el ring SPSC si hay espacio.
 static void MecAudioCallback(PVOID /*pContext*/) {
+    InterlockedIncrement(&g_audio.inCallback);
     __try {
+    do {
     if (InterlockedCompareExchange(&g_audio.mecActive, 0, 0) == 0) {
-        return;
+        break;
     }
     FnMecCapture fnCapture = reinterpret_cast<FnMecCapture>(g_audio.pMecCapture);
     PVOID hClient = g_audio.mecHandle;
     if (fnCapture == NULL || hClient == NULL) {
-        return;
+        break;
     }
     if (fnCapture(hClient, g_mecFrame) < 0) {
-        return;
+        break;
     }
     if (AmpJack_NeedsMecAudio()) {
         AmpJack_OnMecFrame6ch(reinterpret_cast<const unsigned int*>(g_mecFrame));
@@ -264,9 +267,11 @@ static void MecAudioCallback(PVOID /*pContext*/) {
     if (UsbAudio_IsUsbRouteEnabled()) {
         UsbAudio_PushSurround16(g_mec6Mixed, static_cast<u32>(kAudioFrameSamples));
     }
+    } while (false);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // Nunca propagar excepciones al hilo de render de XAudio.
     }
+    InterlockedDecrement(&g_audio.inCallback);
 }
 
 } // namespace
@@ -283,11 +288,16 @@ bool AudioCapture::Initialize() {
     }
 
     __try {
+        // Esperar a que drene cualquier callback MEC en vuelo antes de reiniciar estado.
+        for (int w = 0; w < 40 && InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0; ++w) {
+            Sleep(5);
+        }
         // Preservar volumen/mute ya configurados antes de Initialize().
         const LONG curConfigured = InterlockedCompareExchange(&g_audio.volumeConfigured, 0, 0);
         const LONG curVol = InterlockedCompareExchange(&g_audio.volumePercent, 0, 0);
         const LONG curMut = InterlockedCompareExchange(&g_audio.muted, 0, 0);
         memset(&g_audio, 0, sizeof(g_audio));
+        InterlockedExchange(&g_audio.shutdownDone, 0);
         g_audio.volumeConfigured = curConfigured;
         g_audio.volumePercent    = (curConfigured != 0) ? curVol : 40;
         g_audio.muted            = (curConfigured != 0) ? curMut : 0;
@@ -344,6 +354,9 @@ void AudioCapture::Shutdown() {
         const LONG wasActive = InterlockedExchange(&g_audio.mecActive, 0);
         PVOID hClient = g_audio.mecHandle;
         g_audio.mecHandle = NULL;
+        for (int w = 0; w < 40 && InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0; ++w) {
+            Sleep(5);
+        }
         if (wasActive != 0 && hClient != NULL && g_audio.pMecUnregister != NULL) {
             FnMecUnregister fnUnreg = reinterpret_cast<FnMecUnregister>(g_audio.pMecUnregister);
             fnUnreg(hClient);

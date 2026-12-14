@@ -2152,21 +2152,22 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
     __try {
         if (g_btDriverPtr) {
             g_btDriverPtr->SetTestToneEnabled(false);
+            // Pause A2DP TX across title exit/load on both RGH and ABadAvatar
+            // so rapid USB Bulk OUT & XAudio transitions cannot race image loading.
+            g_btDriverPtr->PauseAudioForTitleExit(6000u);
         }
 #if !ANYLINK_INCLUDE_USBDSEC
-        // ABadAvatar + XeUnshackle: release the kernel MEC client and pause A2DP
-        // USB traffic while XLaunchNewImage loads Aurora from USB (prevents black
-        // screen deadlock), while keeping the BT headphones ACL/AVDTP link alive
-        // and automatically re-registering MEC + resuming audio once Aurora loads.
-        if (g_btDriverPtr) {
-            g_btDriverPtr->PauseAudioForTitleExit(7000u);
-        }
+        // ABadAvatar + XeUnshackle: release the kernel MEC client while
+        // XLaunchNewImage loads Aurora from USB (prevents black screen
+        // deadlock) and re-register MEC automatically once Aurora loads.
         if (g_audioCapturePtr) {
             g_audioCapturePtr->Shutdown();
-            const DWORD resumeTick = GetTickCount() + 7200u;
+            const DWORD resumeTick = GetTickCount() + 6200u;
             InterlockedExchange(&g_mecResumeAtTick, static_cast<LONG>(resumeTick ? resumeTick : 1u));
         }
         Sleep(250);
+#else
+        Sleep(120);
 #endif
         return 1u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

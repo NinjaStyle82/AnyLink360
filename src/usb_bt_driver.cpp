@@ -418,6 +418,8 @@ struct DriverGlobalState {
     volatile LONG      testToneRemainingSamples;
     volatile LONG      testToneContinuous;
     volatile LONG      audioExitPauseUntilMs;
+    HANDLE*            pExecModule;
+    HANDLE             lastExecModule;
     u32                testTonePhase;
     volatile LONG      lastBulkOutUsbdStatus;
     bool               pcmCheckLogged;
@@ -800,9 +802,6 @@ static LONG OnControlCompleteCb(void* /*trb*/, LONG status) {
 
             g_drv.evtAccumLen = 0;
             SubmitInterruptInFromDpc();
-            if (g_drv.bulkInHandle != 0) {
-                SubmitBulkInFromDpc();
-            }
 
             InterlockedExchange(&g_drv.stage, USB_STAGE_HCI_INIT);
             InterlockedExchange(&g_drv.attachLogPending, 1);
@@ -2945,7 +2944,7 @@ static bool RunHciInitializationSequence() {
     bool resetOk = false;
     bool lastEp0Ok = false;
     for (int attempt = 0; attempt < 5 && !resetOk; ++attempt) {
-        lastEp0Ok = SubmitHciCommandEp0(HCI_OP_RESET_CTRL, NULL, 0, 800);
+        lastEp0Ok = SubmitHciCommandEp0(HCI_OP_RESET_CTRL, NULL, 0, 2000);
         if (lastEp0Ok && WaitHciCommandEvent(HCI_OP_RESET_CTRL, evt, evtLen, false, 1200)) {
             if (evtLen >= 6 && evt[5] == 0x00u) {
                 resetOk = true;
@@ -3891,7 +3890,7 @@ void UsbBtDriver::WorkerThreadLoop() {
                 InterlockedExchange(&g_drv.consecutiveIntrErrors, 0);
                 SubmitInterruptInFromDpc();
             }
-            if ((curStage == USB_STAGE_HCI_INIT || curStage == USB_STAGE_READY) &&
+            if ((curStage == USB_STAGE_READY) &&
                 g_drv.bulkInHandle != 0 &&
                 InterlockedCompareExchange(&g_drv.bulkInArmed, 0, 0) == 0 &&
                 InterlockedCompareExchange(&g_drv.removing, 0, 0) == 0 &&
@@ -3915,6 +3914,7 @@ void UsbBtDriver::WorkerThreadLoop() {
                                InterlockedCompareExchange(&g_drv.hciResetRecoveryDone, 1, 0) == 0) {
                         LogInfo("[BT] HCI sin respuesta tras reintento; aplicando reset USB quirurgico de recuperacion...");
                         void* devToReset = g_drv.device;
+                        g_drv.nextColdProbeMs = (GetTickCount() - g_drv.workerStartTicks) + 4500u;
                         InterlockedExchange(&g_drv.stage, USB_STAGE_ERROR);
                         __try {
                             g_drv.p_ResetDevice(devToReset);
@@ -3979,24 +3979,42 @@ void UsbBtDriver::WorkerThreadLoop() {
                     g_drv.btStack.OnAclPacket(acl, aclLen);
                 }
 
+                if (g_drv.pExecModule && IsMemoryAddressValid(g_drv.pExecModule)) {
+                    const HANDLE curExec = *g_drv.pExecModule;
+                    if (curExec != g_drv.lastExecModule) {
+                        if ((curExec != NULL || g_drv.lastExecModule != NULL) &&
+                            g_drv.btStack.IsStreamActive() &&
+                            InterlockedCompareExchange(&g_drv.audioExitPauseUntilMs, 0, 0) == 0) {
+                            LogInfo("[BT-AUDIO] Transicion de titulo detectada (0x%08X -> 0x%08X); pausando A2DP 4.5 s.",
+                                    reinterpret_cast<unsigned>(g_drv.lastExecModule),
+                                    reinterpret_cast<unsigned>(curExec));
+                            PauseAudioForTitleExit(4500u);
+                        }
+                        g_drv.lastExecModule = curExec;
+                    }
+                }
+
                 if (g_drv.btStack.IsStreamActive()) {
                     const DWORD exitPauseUntil = static_cast<DWORD>(
                         InterlockedCompareExchange(&g_drv.audioExitPauseUntilMs, 0, 0)
                     );
                     if (exitPauseUntil != 0u) {
                         const DWORD nowPause = GetTickCount();
-                        if (static_cast<LONG>(nowPause - exitPauseUntil) < 0) {
-                            // Title transition in progress (Manager -> Aurora on ABadAvatar):
+                        const bool execLoaded = (!g_drv.pExecModule || !IsMemoryAddressValid(g_drv.pExecModule) || (*g_drv.pExecModule != NULL));
+                        if (static_cast<LONG>(nowPause - exitPauseUntil) < 0 || !execLoaded) {
+                            // Title transition in progress:
                             // keep BT ACL/AVDTP and HID controllers alive without touching MEC
-                            // or blasting A2DP Bulk OUT packets while Aurora loads from USB.
+                            // or blasting A2DP Bulk OUT packets while the new title loads.
                             g_drv.btStack.Tick(20u);
                             PumpAclTx();
                             Sleep(20);
                             continue;
                         }
                         InterlockedExchange(&g_drv.audioExitPauseUntilMs, 0);
-                        if (g_drv.audioCapture != NULL) {
+                        if (g_drv.audioCapture != NULL && !g_drv.audioCapture->IsHookInstalled()) {
                             g_drv.audioCapture->Initialize();
+                        }
+                        if (g_drv.audioCapture != NULL) {
                             short drainBuf[512];
                             for (int d = 0; d < 64; ++d) {
                                 if (g_drv.audioCapture->ReadPcmStereo16(drainBuf, 512) < 512u) {
@@ -4007,7 +4025,7 @@ void UsbBtDriver::WorkerThreadLoop() {
                         g_drv.pcmStageShorts = 0;
                         g_drv.a2dpNextSendQpc = GetPerfNow();
                         g_drv.lastA2dpTickMs = nowPause;
-                        LogInfo("[BT-AUDIO] Transicion a Aurora completada -> MEC reactivado y audio A2DP reanudado.");
+                        LogInfo("[BT-AUDIO] Transicion de titulo completada -> audio A2DP reanudado.");
                     }
 
                     if (!g_drv.sbcConfiguredForStream) {
@@ -4094,7 +4112,8 @@ void UsbBtDriver::WorkerThreadLoop() {
                     // transparently re-register MEC while keeping the A2DP stream alive.
                     static u32 s_lastMecFrames = 0u;
                     static DWORD s_lastMecTick = 0u;
-                    if (!toneMode && g_drv.audioCapture != NULL) {
+                    const bool execPresent = (!g_drv.pExecModule || !IsMemoryAddressValid(g_drv.pExecModule) || (*g_drv.pExecModule != NULL));
+                    if (!toneMode && g_drv.audioCapture != NULL && execPresent) {
                         AudioCaptureStats mSt;
                         g_drv.audioCapture->GetStats(mSt);
                         if (!mSt.hookInstalled) {
@@ -4104,7 +4123,7 @@ void UsbBtDriver::WorkerThreadLoop() {
                         } else if (mSt.capturedFrames != s_lastMecFrames) {
                             s_lastMecFrames = mSt.capturedFrames;
                             s_lastMecTick = nowMs;
-                        } else if (s_lastMecTick != 0u && (nowMs - s_lastMecTick) >= 900u) {
+                        } else if (s_lastMecTick != 0u && (nowMs - s_lastMecTick) >= 5000u) {
                             LogInfo("[BT-A2DP] MEC stalled across title transition; re-registering capture client.");
                             g_drv.audioCapture->Shutdown();
                             g_drv.audioCapture->Initialize();
@@ -4273,14 +4292,14 @@ void UsbBtDriver::WorkerThreadLoop() {
                         }
                     }
 
-                    // Smart pacing sleep: avoid 11k/s busy-spin while keeping exact A2DP cadence.
+                    // Smart pacing sleep: yield cleanly without starving game/loader threads on CPU 5.
                     PumpAclTx();
                     const LONGLONG remQpc = g_drv.a2dpNextSendQpc - GetPerfNow();
                     if (!sentAnyInBurst && (remQpc > (perfFreq * 4LL) / 1000LL || ++g_drv.a2dpYieldStreak >= 12u)) {
                         g_drv.a2dpYieldStreak = 0u;
-                        Sleep(1);
+                        Sleep(2);
                     } else {
-                        Sleep(0);
+                        Sleep(1);
                     }
                     continue;
                 } else {
@@ -4460,6 +4479,9 @@ bool UsbBtDriver::Initialize() {
         g_drv.driverObj.MatchDevice   = UsbdMatchDeviceCb;
         g_drv.driverObj.optionalEvent = NULL;
 
+        g_drv.pExecModule    = reinterpret_cast<HANDLE*>(ResolveModuleExport("xboxkrnl.exe", 403u));
+        g_drv.lastExecModule = (g_drv.pExecModule && IsMemoryAddressValid(g_drv.pExecModule)) ? *g_drv.pExecModule : NULL;
+
         InterlockedExchange(&g_drv.workerRunning, 1);
         DWORD tid = 0;
         ExCreateThread(
@@ -4473,7 +4495,7 @@ bool UsbBtDriver::Initialize() {
         );
         if (g_drv.workerThread) {
             XSetThreadProcessor(g_drv.workerThread, 5);
-            SetThreadPriority(g_drv.workerThread, THREAD_PRIORITY_ABOVE_NORMAL);
+            SetThreadPriority(g_drv.workerThread, THREAD_PRIORITY_NORMAL);
             ResumeThread(g_drv.workerThread);
         } else {
             InterlockedExchange(&g_drv.workerRunning, 0);

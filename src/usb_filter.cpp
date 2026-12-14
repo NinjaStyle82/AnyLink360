@@ -101,6 +101,12 @@ bool UsbFilter_ShouldClaim(
         }
         const bool known = UsbFilter_IsKnownGamepadVid(vid);
         if (!known && !genericMode) return false;
+        // Dongles 2.4GHz multi-interfaz (ej. GameSir Cyclone 2 0x3537:0x100B)
+        // exponen XInput/gamepad en if=0 y una interfaz HID vendor/config secundaria
+        // en if!=0; no reclamar interfaces HID secundarias evita duplicar el mando.
+        if (ifNumber != 0u && UsbFilter_Is24GHzDongle(vid, pid, 0u)) {
+            return false;
+        }
         if (ifSubClass != 0x00u && ifSubClass != 0x01u) {
             if (!genericMode) return false;
         }
