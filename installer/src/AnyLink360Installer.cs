@@ -707,16 +707,20 @@ namespace AnyLink360Installer
             lblP2Title = new Label { Text = T(9), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
             rbDrive = MakeRadio(T(10), new Point(16, 55));
             rbFtp = MakeRadio(T(11), new Point(16, 95));
-            rbDrive.Checked = true;
+            rbFtp.Checked = true;
 
             cmbDrive = new ComboBox
             {
                 Location = new Point(40, 130), Width = 180, DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
             };
+            string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
             foreach (var d in DriveInfo.GetDrives())
             {
-                if (d.IsReady) cmbDrive.Items.Add(d.Name + "  (" + d.DriveType + ")");
+                if (!d.IsReady) continue;
+                if (string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                try { if (Directory.Exists(Path.Combine(d.Name, "Windows", "System32"))) continue; } catch { }
+                cmbDrive.Items.Add(d.Name + "  (" + d.DriveType + ")");
             }
             if (cmbDrive.Items.Count > 0) cmbDrive.SelectedIndex = 0;
 
@@ -736,6 +740,7 @@ namespace AnyLink360Installer
 
             rbDrive.CheckedChanged += (s, e) => ToggleDest();
             rbFtp.CheckedChanged += (s, e) => ToggleDest();
+            ToggleDest();
 
             pages[1] = WrapPage(new Control[] { lblP2Title, rbDrive, rbFtp, cmbDrive, lblDriveInfo, lblP2FtpData, lblP2Ip, txtIp, lblP2User, txtUser, lblP2Pass, txtPass });
         }
@@ -746,7 +751,18 @@ namespace AnyLink360Installer
             cmbDrive.Enabled = !ftp;
             lblDriveInfo.Enabled = !ftp;
             txtIp.Enabled = txtUser.Enabled = txtPass.Enabled = ftp;
-            if (!ftp) UpdateDriveInfo();
+            if (!ftp)
+            {
+                if (cmbDrive.Items.Count == 0)
+                {
+                    lblDriveInfo.ForeColor = Amber;
+                    lblDriveInfo.Text = "No external / Xbox drive detected (C:\\ Windows drive hidden for safety).";
+                }
+                else
+                {
+                    UpdateDriveInfo();
+                }
+            }
         }
 
         private void UpdateDriveInfo()
@@ -972,8 +988,23 @@ namespace AnyLink360Installer
                 }
                 else
                 {
-                    if (cmbDrive.SelectedIndex < 0) { MessageBox.Show(T(42)); return; }
+                    if (cmbDrive.SelectedIndex < 0)
+                    {
+                        MessageBox.Show("No external / Xbox drive selected. Connect an Xbox drive or select FTP.",
+                            T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
                     string driveName = cmbDrive.SelectedItem.ToString().Substring(0, 2);
+                    string candidateRoot = driveName + "\\";
+                    string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+                    bool isOsDrive = string.Equals(candidateRoot, sysRoot, StringComparison.OrdinalIgnoreCase);
+                    try { if (Directory.Exists(Path.Combine(candidateRoot, "Windows", "System32"))) isOsDrive = true; } catch { }
+                    if (isOsDrive)
+                    {
+                        MessageBox.Show("Cannot install to your Windows system drive (" + candidateRoot + "). Connect an Xbox drive or select FTP.",
+                            T(44), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
                     var di = new DriveInfo(driveName);
                     string cls = ClassifyDrive(di);
                     if (cls == "usb" || cls == "external")
@@ -983,7 +1014,7 @@ namespace AnyLink360Installer
                             T(44), MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                         if (r != DialogResult.Yes) return;
                     }
-                    driveRoot = driveName + "\\";
+                    driveRoot = candidateRoot;
                 }
                 if (chkBtFwOnly != null && chkBtFwOnly.Checked)
                 {
