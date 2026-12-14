@@ -682,7 +682,8 @@ public:
           m_excCursor(0),
           m_excScroll(0),
           m_titleExcCount(0),
-          m_titleSeenCount(0) {
+          m_titleSeenCount(0),
+          m_lsToDpad(false) {
         memset(&m_status, 0, sizeof(m_status));
         memset(m_layoutTex, 0, sizeof(m_layoutTex));
         memset(m_layoutTexW, 0, sizeof(m_layoutTexW));
@@ -1646,7 +1647,7 @@ private:
                 return;
             }
 
-            const int total = 20; // 0 wizard, 1 A/B, 2..18 botones, 19 reset
+            const int total = 21; // 0 wizard, 1 A/B, 2 LS->D-Pad, 3..19 botones, 20 reset
 
             if (!m_captureActive) {
                 if (in.up && m_remapCursor > 0) --m_remapCursor;
@@ -1655,9 +1656,9 @@ private:
                 if (m_remapCursor >= m_remapScroll + 7) m_remapScroll = m_remapCursor - 6;
 
                 if (in.pressY) {
-                    if (m_remapCursor >= 2 && m_remapCursor <= 18) {
+                    if (m_remapCursor >= 3 && m_remapCursor <= 19) {
                         // Y sobre un destino = omitirlo/desactivarlo (255).
-                        const int ti = m_remapCursor - 2;
+                        const int ti = m_remapCursor - 3;
                         m_ipc.SetRemap(static_cast<unsigned long>(ti), 255u);
                         m_hidStatus.remap[ti] = 255u;
                         ShowToast(MText(MT_REMAP_TARGET_OFF));
@@ -1665,16 +1666,16 @@ private:
                         StartWizard();
                     }
                 } else if (in.pressX) {
-                    if (m_remapCursor >= 2 && m_remapCursor <= 18) {
+                    if (m_remapCursor >= 3 && m_remapCursor <= 19) {
                         // X sobre un destino = resetear SOLO ese control a AUTO.
-                        const int ti = m_remapCursor - 2;
+                        const int ti = m_remapCursor - 3;
                         m_ipc.SetRemap(static_cast<unsigned long>(ti), 0u);
                         m_hidStatus.remap[ti] = 0u;
                         ShowToast(MText(MT_REMAP_TARGET_AUTO));
                     } else {
                         ResetRemapAndExt();
                     }
-                } else if (m_remapCursor == 19) {
+                } else if (m_remapCursor == 20) {
                     if (in.pressA) ResetRemapAndExt();
                 } else if (m_remapCursor == 0) {
                     if (in.pressA) StartWizard();
@@ -1685,8 +1686,15 @@ private:
                         m_remapExt.swapAB = next ? 1u : 0u;
                         ShowToast(next ? MText(MT_TOAST_SWAP_AB_ON) : MText(MT_TOAST_SWAP_AB_OFF));
                     }
+                } else if (m_remapCursor == 2) {
+                    if (in.pressA) {
+                        const bool next = !m_lsToDpad;
+                        m_ipc.SetLsToDpad(next ? 1u : 0u);
+                        m_lsToDpad = next;
+                        ShowToast(next ? MText(MT_TOAST_LS_DPAD_ON) : MText(MT_TOAST_LS_DPAD_OFF));
+                    }
                 } else {
-                    const int ti = m_remapCursor - 2;
+                    const int ti = m_remapCursor - 3;
                     if (in.pressA) {
                         m_captureActive = true;
                         m_captureTarget = ti;
@@ -3011,6 +3019,8 @@ private:
 
     void RefreshRemapExt() {
         m_ipc.GetRemapExt(m_remapExt);
+        bool lsDpad = false;
+        if (m_ipc.GetLsToDpad(lsDpad)) m_lsToDpad = lsDpad;
     }
 
     void ResetRemapAndExt() {
@@ -3018,6 +3028,7 @@ private:
         m_ipc.SaveRemap();
         memset(m_hidStatus.remap, 0, sizeof(m_hidStatus.remap));
         m_remapExt.swapAB = 0;
+        m_lsToDpad = false;
         memset(m_remapExt.axisSource, 0, sizeof(m_remapExt.axisSource));
         memset(m_remapExt.axisInvert, 0, sizeof(m_remapExt.axisInvert));
         ShowToast(MText(MT_TOAST_RESET));
@@ -3288,7 +3299,7 @@ private:
         m_renderer.DrawTextTruncated(px + 22.0f * u, py + 62.0f * u, listW, hintScale, g_colTextDim,
                                      m_captureActive ? MText(MT_REMAP_WAIT) : MText(MT_REMAP_HINT));
 
-        const int total = 20; // 0 wizard, 1 A/B, 2..18 botones, 19 reset
+        const int total = 21; // 0 wizard, 1 A/B, 2 LS->D-Pad, 3..19 botones, 20 reset
         const int visible = 7;
         float areaTop = contentTop;
         float areaH   = contentH;
@@ -3310,11 +3321,15 @@ private:
                 label = MText(MT_REMAP_SWAP_AB);
                 _snprintf(badge, sizeof(badge) - 1, "%s",
                           (m_remapExt.swapAB != 0u) ? MText(MT_ON) : MText(MT_OFF));
-            } else if (idx == 19) {
+            } else if (idx == 2) {
+                label = MText(MT_REMAP_LS_TO_DPAD);
+                _snprintf(badge, sizeof(badge) - 1, "%s",
+                          m_lsToDpad ? MText(MT_ON) : MText(MT_OFF));
+            } else if (idx == 20) {
                 label = MText(MT_REMAP_RESET);
                 _snprintf(badge, sizeof(badge) - 1, "%s", MText(MT_PRESS_A));
             } else {
-                const int ti = idx - 2;
+                const int ti = idx - 3;
                 if (ti >= 0 && ti < 17) {
                     label = RemapName(ti);
                     unsigned char p = m_hidStatus.remap[ti];
@@ -3336,7 +3351,7 @@ private:
 
         int hl = -1;
         if (m_captureActive) hl = m_captureTarget;
-        else if (m_remapCursor >= 2 && m_remapCursor <= 18) hl = m_remapCursor - 2;
+        else if (m_remapCursor >= 3 && m_remapCursor <= 19) hl = m_remapCursor - 3;
         DrawRemapControllerPanel(diagX, contentTop, diagW, contentH, hl);
     }
     // Iconos 2D de dispositivo (trazo simple, sin texturas externas).
@@ -5479,6 +5494,7 @@ private:
     unsigned char m_wizardAxisSrc[4];
     unsigned char m_wizardAxisInv[4];
     AnyLinkRemapExt m_remapExt;
+    bool m_lsToDpad;
     bool m_guideSuppressed;
     // Emulacion por titulo.
     static const int TITLE_EXC_MAX = 32;

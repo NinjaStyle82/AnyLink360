@@ -225,6 +225,9 @@ enum ManagerText {
     MT_LIST_UPDATED,
     MT_WIZ_HOLD_CANCEL,
     MT_DS4_AUDIO,
+    MT_REMAP_LS_TO_DPAD,
+    MT_TOAST_LS_DPAD_ON,
+    MT_TOAST_LS_DPAD_OFF,
     MT_COUNT
 };
 

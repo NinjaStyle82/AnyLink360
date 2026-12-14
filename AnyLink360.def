@@ -49,3 +49,5 @@ EXPORTS
     AnyLink360_GetCurrentTitleId      @47
     AnyLink360_SetGuideSuppress       @48
     AnyLink360_SetDs4Audio            @49
+    AnyLink360_SetLsToDpad            @50
+    AnyLink360_GetLsToDpad            @51

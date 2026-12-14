@@ -150,6 +150,7 @@ volatile LONG   g_ipcReady = 0;
 volatile LONG   g_saveConfigRequested = 0;
 volatile LONG   g_saveRemapRequested = 0;
 volatile LONG   g_manualAudioDisconnect = 0;
+volatile LONG   g_autoConnectReset = 0;
 volatile LONG   g_mecResumeAtTick = 0;
 static u8       g_uiTheme = 0;
 char            g_appsDir[260] = "";
@@ -341,29 +342,33 @@ static void UpdateTitleGate() {
 }
 
 static void RunAnyLinkMain(void* pluginModuleHandle) {
-    // 1. Detección temprana de unidad. En consolas solo-USB el dispositivo Mass0
-    // puede tardar varios segundos en enumerarse (DashLaunch carga muy temprano);
-    // con solo 1 s se daba "no storage" y el Manager parecía "requerir HDD".
+    // 1. Detección temprana de unidad. En consolas solo-USB o ABadAvatar el
+    // almacenamiento puede tardar varios segundos en enumerarse (DashLaunch
+    // carga muy temprano). Si aún no está listo tras 10 s, NO abortamos:
+    // iniciamos los drivers con valores por defecto y reintentamos en 2º plano.
     bool hasStorage = false;
-    for (int stAttempt = 0; stAttempt < 30 && g_running; ++stAttempt) {
+    for (int stAttempt = 0; stAttempt < 50 && g_running; ++stAttempt) {
         if (ResolveAppsConfigDir(pluginModuleHandle, g_appsDir, sizeof(g_appsDir))) {
             hasStorage = true;
             break;
+        }
+        if ((stAttempt % 10) == 9) {
+            LogInfo("[STORAGE] Esperando almacenamiento (intento %d/50)...", stAttempt + 1);
         }
         Sleep(200);
     }
     if (!g_running) {
         return;
     }
-    if (!hasStorage) {
-        ShowConsoleNotification(LT(LT_NO_STORAGE));
-        return;
+    if (hasStorage) {
+        char logPath[260];
+        _snprintf(logPath, sizeof(logPath), "%s\\AnyLink360.log", g_appsDir);
+        LogInit(logPath);
+        LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI). Carpeta: %s", g_appsDir);
+    } else {
+        g_appsDir[0] = '\0';
+        LogError("[STORAGE] Unidad aun no montada tras 10 s; iniciando con valores por defecto y reintentando.");
     }
-
-    char logPath[260];
-    _snprintf(logPath, sizeof(logPath), "%s\\AnyLink360.log", g_appsDir);
-    LogInit(logPath);
-    LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI). Carpeta: %s", g_appsDir);
 
     // Cargar configuracion e idioma antes de cualquier aviso (incluido modo
     // seguro), para que las notificaciones usen el idioma elegido en el Manager.
@@ -383,8 +388,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     g_titleLockInit = true;
     EnterCriticalSection(&g_titleLock);
     TitleGate_SetAppsDir(g_appsDir);
-    TitleGate_Load();
-    TitleGate_LoadSeen();
+    if (hasStorage) {
+        TitleGate_Load();
+        TitleGate_LoadSeen();
+    }
     LeaveCriticalSection(&g_titleLock);
     g_pfnGetTitleId = reinterpret_cast<XamGetCurrentTitleId_t>(
         ResolveModuleExport("xam.xex", 0x1CFu)); // XamGetCurrentTitleId
@@ -394,14 +401,34 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     Compat_NotifyOnce();
 
     // 2. Protección anti-bootloop (boot.lock o combo LB + RB)
-    if (BootLockExists(g_appsDir) || IsSafeModeButtonComboHeld()) {
-        RemoveBootLock(g_appsDir);
+    if ((hasStorage && BootLockExists(g_appsDir)) || IsSafeModeButtonComboHeld()) {
+        if (hasStorage) RemoveBootLock(g_appsDir);
         LogError("Modo seguro activado (boot.lock previo o LB+RB). Driver USB y captura omitidos.");
         ShowConsoleNotification(LT(LT_SAFE_MODE));
+        InterlockedExchange(&g_ipcReady, 1);
+        while (g_running && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+            if (g_appsDir[0] == '\0' &&
+                ResolveAppsConfigDir(pluginModuleHandle, g_appsDir, sizeof(g_appsDir))) {
+                char lp[260];
+                _snprintf(lp, sizeof(lp), "%s\\AnyLink360.log", g_appsDir);
+                LogInit(lp);
+            }
+            if (InterlockedExchange(&g_saveConfigRequested, 0) != 0 && g_cfgLockInit && g_appsDir[0] != '\0') {
+                EnterCriticalSection(&g_cfgLock);
+                AnyLinkConfig snap = g_cfg;
+                LeaveCriticalSection(&g_cfgLock);
+                SaveAnyLinkConfig(g_appsDir, snap);
+            }
+            Sleep(100);
+        }
+        InterlockedExchange(&g_ipcReady, 0);
         return;
     }
 
-    CreateBootLock(g_appsDir);
+    bool bootLockActive = false;
+    if (hasStorage) {
+        bootLockActive = CreateBootLock(g_appsDir);
+    }
 
     // UsbdSecPatch condicional: en XeUnshackle ya esta y no se toca; en
     // RGH/JTAG sin parche se aplica aqui. NUNCA en modo seguro (safe_mode=1),
@@ -437,7 +464,9 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 
     // Remapeo persistido.
     Remap_Init();
-    Remap_Load(g_appsDir);
+    if (hasStorage) {
+        Remap_Load(g_appsDir);
+    }
 
     LowLatencyAudioPipeline audioPipeline;
     audioPipeline.Configure(
@@ -560,12 +589,47 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 
     InterlockedExchange(&g_ipcReady, 1);
 
-    RemoveBootLock(g_appsDir);
+    // Mantener boot.lock activo durante 15 s tras el arranque para que si un
+    // hook o el bootanim se congela en el logo de Xbox, el proximo reinicio
+    // entre automaticamente en Modo Seguro.
+    const DWORD bootDoneTick = GetTickCount();
+    DWORD nextStorageRetryTick = bootDoneTick + 2000u;
     LogInfo("Inicializacion headless completada sin errores. IPC v3.1 lista.");
     ShowConsoleNotification(LT(LT_LOADED));
 
     // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetría
     while (g_running && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
+        const DWORD loopNowTick = GetTickCount();
+        if (bootLockActive && (loopNowTick - bootDoneTick) >= 15000u) {
+            RemoveBootLock(g_appsDir);
+            bootLockActive = false;
+            LogInfo("[BOOT] Arranque estable verificado (15 s); boot.lock eliminado.");
+        }
+        if (g_appsDir[0] == '\0' && static_cast<LONG>(loopNowTick - nextStorageRetryTick) >= 0) {
+            nextStorageRetryTick = loopNowTick + 2000u;
+            if (ResolveAppsConfigDir(pluginModuleHandle, g_appsDir, sizeof(g_appsDir))) {
+                char lateLogPath[260];
+                _snprintf(lateLogPath, sizeof(lateLogPath), "%s\\AnyLink360.log", g_appsDir);
+                LogInit(lateLogPath);
+                LogInfo("[STORAGE] Unidad detectada tardiamente: %s", g_appsDir);
+                btDriver.SetAppsDir(g_appsDir);
+                Kbm_Init(g_appsDir);
+                if (g_titleLockInit) {
+                    EnterCriticalSection(&g_titleLock);
+                    TitleGate_SetAppsDir(g_appsDir);
+                    TitleGate_Load();
+                    TitleGate_LoadSeen();
+                    LeaveCriticalSection(&g_titleLock);
+                }
+                if (g_cfgLockInit) {
+                    EnterCriticalSection(&g_cfgLock);
+                    LoadAnyLinkConfig(g_appsDir, g_cfg);
+                    LeaveCriticalSection(&g_cfgLock);
+                    Lang_Set(g_cfg.language);
+                }
+                Remap_Load(g_appsDir);
+            }
+        }
         bool needSaveNow = false;
         u8 lkAddr[6];
         u8 lkBytes[16];
@@ -658,6 +722,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             }
             s_prevUsbAudioAttached = ust.attached;
 
+            if (InterlockedExchange(&g_autoConnectReset, 0) != 0) {
+                s_autoFailCount = 0;
+                s_autoAttempts = 0;
+                s_nextAutoConnectMs = GetTickCount() + 15000u;
+            }
             const int connState = btDriver.GetConnectionState();
             if (connState == BT_CONN_A2DP_STREAMING) {
                 s_autoFailCount = 0;
@@ -665,7 +734,13 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             } else if (connState != BT_CONN_IDLE && connState != BT_CONN_FAILED) {
                 s_autoFailCount = 0;
             }
+            // No iniciar HCI_Create_Connection saliente en segundo plano si ya hay
+            // un mando BT activo (evita bloquear la radio Realtek 5.12 s), y cortar
+            // el sondeo activo tras 3 fallos consecutivos (los dispositivos nuevos
+            // o encendidos siguen reconectando por Page Scan entrante sin saturar).
             if (!UsbAudio_IsUsbRouteEnabled() &&
+                BtHid_GetDeviceCount() == 0u &&
+                s_autoFailCount < 3 &&
                 btDriver.IsBootGuardReady() &&
                 btDriver.IsAdapterReady() && !btDriver.IsScanning() &&
                 (connState == BT_CONN_IDLE || connState == BT_CONN_FAILED)) {
@@ -673,107 +748,108 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 if (static_cast<LONG>(nowMs - s_nextAutoConnectMs) >= 0) {
                     if (connState == BT_CONN_FAILED && s_autoAttempts > 0) {
                         ++s_autoFailCount;
+                        if (s_autoFailCount >= 3) {
+                            LogInfo("[BT-AUTO] 3 intentos sin respuesta; deteniendo paging saliente (Page Scan entrante sigue activo).");
+                        }
                     }
-                    DWORD backoffMs = 20000u;
-                    if (s_autoFailCount == 1)      backoffMs = 45000u;
-                    else if (s_autoFailCount == 2) backoffMs = 90000u;
-                    else if (s_autoFailCount >= 3) backoffMs = 300000u;
-                    if (BtHid_GetDeviceCount() > 0u && backoffMs < 60000u) {
-                        backoffMs = 60000u;
-                    }
-                    s_nextAutoConnectMs = nowMs + backoffMs;
-                    AnyLinkConfig cfgSnap;
-                    memset(&cfgSnap, 0, sizeof(cfgSnap));
-                    if (g_cfgLockInit) {
-                        EnterCriticalSection(&g_cfgLock);
-                        cfgSnap = g_cfg;
-                        LeaveCriticalSection(&g_cfgLock);
-                    }
-                    const bool allowAudioAuto =
-                        cfgSnap.btAudioEnabled &&
-                        cfgSnap.autoReconnect &&
-                        (InterlockedCompareExchange(&g_manualAudioDisconnect, 0, 0) == 0);
-                    if (cfgSnap.savedDeviceCount > 0) {
-                        int pick = -1;
-                        bool pickHid = false;
-                        if (allowAudioAuto && cfgSnap.lastDeviceAddress[0] != '\0') {
-                            for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
-                                if (_stricmp(cfgSnap.savedDevices[si].macStr, cfgSnap.lastDeviceAddress) == 0) {
+                    if (s_autoFailCount < 3) {
+                        DWORD backoffMs = 20000u;
+                        if (s_autoFailCount == 1)      backoffMs = 45000u;
+                        else if (s_autoFailCount == 2) backoffMs = 90000u;
+                        s_nextAutoConnectMs = nowMs + backoffMs;
+                        AnyLinkConfig cfgSnap;
+                        memset(&cfgSnap, 0, sizeof(cfgSnap));
+                        if (g_cfgLockInit) {
+                            EnterCriticalSection(&g_cfgLock);
+                            cfgSnap = g_cfg;
+                            LeaveCriticalSection(&g_cfgLock);
+                        }
+                        const bool allowAudioAuto =
+                            cfgSnap.btAudioEnabled &&
+                            cfgSnap.autoReconnect &&
+                            (InterlockedCompareExchange(&g_manualAudioDisconnect, 0, 0) == 0);
+                        if (cfgSnap.savedDeviceCount > 0) {
+                            int pick = -1;
+                            bool pickHid = false;
+                            if (allowAudioAuto && cfgSnap.lastDeviceAddress[0] != '\0') {
+                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
+                                    if (_stricmp(cfgSnap.savedDevices[si].macStr, cfgSnap.lastDeviceAddress) == 0) {
+                                        const u8 k = (cfgSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
+                                            ? cfgSnap.savedDevices[si].kind
+                                            : ClassifyBtDeviceKind(cfgSnap.savedDevices[si].classOfDevice);
+                                        if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) {
+                                            pick = si;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if (allowAudioAuto && pick < 0) {
+                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
                                     const u8 k = (cfgSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
                                         ? cfgSnap.savedDevices[si].kind
                                         : ClassifyBtDeviceKind(cfgSnap.savedDevices[si].classOfDevice);
                                     if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) {
                                         pick = si;
+                                        break;
                                     }
-                                    break;
                                 }
                             }
-                        }
-                        if (allowAudioAuto && pick < 0) {
-                            for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
-                                const u8 k = (cfgSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
-                                    ? cfgSnap.savedDevices[si].kind
-                                    : ClassifyBtDeviceKind(cfgSnap.savedDevices[si].classOfDevice);
-                                if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) {
+                            if (pick < 0) {
+                                // Segundo paso: reconectar tambien mandos/teclados/raton HID
+                                // guardados que NO esten ya conectados por Bluetooth.
+                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
+                                    const SavedBtDevice& cand = cfgSnap.savedDevices[si];
+                                    const u8 k = (cand.kind != BT_KIND_UNKNOWN)
+                                        ? cand.kind
+                                        : ClassifyBtDeviceKind(cand.classOfDevice);
+                                    if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) continue;
+                                    if (!cand.hasLinkKey) continue; // sin Link Key requiere pairing manual
+                                    if (BtHid_IsMacConnected(cand.macStr)) continue;
                                     pick = si;
+                                    pickHid = true;
                                     break;
                                 }
                             }
-                        }
-                        if (pick < 0) {
-                            // Segundo paso: reconectar tambien mandos/teclados/raton HID
-                            // guardados que NO esten ya conectados por Bluetooth.
-                            for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
-                                const SavedBtDevice& cand = cfgSnap.savedDevices[si];
-                                const u8 k = (cand.kind != BT_KIND_UNKNOWN)
-                                    ? cand.kind
-                                    : ClassifyBtDeviceKind(cand.classOfDevice);
-                                if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) continue;
-                                if (!cand.hasLinkKey) continue; // sin Link Key requiere pairing manual
-                                if (BtHid_IsMacConnected(cand.macStr)) continue;
-                                pick = si;
-                                pickHid = true;
-                                break;
-                            }
-                        }
-                        if (pick < 0) {
-                            if ((s_autoAttempts++ % 4) == 1) {
-                                LogInfo("[BT-AUTO] Sin dispositivos pendientes; esperando reconexion entrante.");
-                            }
-                        } else {
-                            const SavedBtDevice& sd = cfgSnap.savedDevices[pick];
-                            BtDiscoveredDevice target;
-                            memset(&target, 0, sizeof(target));
-                            if (ParseBtMacString(sd.macStr, target.bdAddr)) {
-                                _snprintf(target.macStr, sizeof(target.macStr) - 1, "%s", sd.macStr);
-                                target.macStr[sizeof(target.macStr) - 1] = '\0';
-                                _snprintf(target.name, sizeof(target.name) - 1, "%s",
-                                          (sd.name[0] != '\0') ? sd.name : sd.macStr);
-                                target.name[sizeof(target.name) - 1] = '\0';
-                                if (pickHid) {
-                                    // CoD de periferico HID para que el stack abra
-                                    // HIDP (PSM 0x11/0x13) y no AVDTP.
-                                    const u32 codMajor = (sd.classOfDevice >> 8) & 0x1Fu;
-                                    target.classOfDevice = (sd.classOfDevice != 0u && codMajor == 0x05u)
-                                        ? sd.classOfDevice : 0x002508u;
-                                    target.isAudioDevice = false;
-                                } else {
-                                    target.classOfDevice = (sd.classOfDevice != 0u) ? sd.classOfDevice : 0x240404u;
-                                    target.isAudioDevice = true;
+                            if (pick < 0) {
+                                if ((s_autoAttempts++ % 4) == 1) {
+                                    LogInfo("[BT-AUTO] Sin dispositivos pendientes; esperando reconexion entrante.");
                                 }
-                                if (sd.hasLinkKey) {
-                                    btDriver.SetStoredLinkKey(target.bdAddr, sd.linkKey);
-                                }
-                                if (btDriver.StartConnectDevice(target, false)) {
-                                    ++s_autoAttempts;
-                                    if ((s_autoAttempts % 4) == 1) {
-                                        LogInfo("[BT-AUTO] Intento silencioso de reconexion a %s [%s] (%s).",
-                                                target.name, target.macStr, pickHid ? "HID" : "audio");
-                                    }
+                            } else {
+                                const SavedBtDevice& sd = cfgSnap.savedDevices[pick];
+                                BtDiscoveredDevice target;
+                                memset(&target, 0, sizeof(target));
+                                if (ParseBtMacString(sd.macStr, target.bdAddr)) {
+                                    _snprintf(target.macStr, sizeof(target.macStr) - 1, "%s", sd.macStr);
+                                    target.macStr[sizeof(target.macStr) - 1] = '\0';
+                                    _snprintf(target.name, sizeof(target.name) - 1, "%s",
+                                              (sd.name[0] != '\0') ? sd.name : sd.macStr);
+                                    target.name[sizeof(target.name) - 1] = '\0';
                                     if (pickHid) {
-                                        // Los mandos suelen paginar al host: no saturar
-                                        // con pages salientes cada 20 s.
-                                        s_nextAutoConnectMs = nowMs + 60000u;
+                                        // CoD de periferico HID para que el stack abra
+                                        // HIDP (PSM 0x11/0x13) y no AVDTP.
+                                        const u32 codMajor = (sd.classOfDevice >> 8) & 0x1Fu;
+                                        target.classOfDevice = (sd.classOfDevice != 0u && codMajor == 0x05u)
+                                            ? sd.classOfDevice : 0x002508u;
+                                        target.isAudioDevice = false;
+                                    } else {
+                                        target.classOfDevice = (sd.classOfDevice != 0u) ? sd.classOfDevice : 0x240404u;
+                                        target.isAudioDevice = true;
+                                    }
+                                    if (sd.hasLinkKey) {
+                                        btDriver.SetStoredLinkKey(target.bdAddr, sd.linkKey);
+                                    }
+                                    if (btDriver.StartConnectDevice(target, false)) {
+                                        ++s_autoAttempts;
+                                        if ((s_autoAttempts % 4) == 1) {
+                                            LogInfo("[BT-AUTO] Intento silencioso de reconexion a %s [%s] (%s).",
+                                                    target.name, target.macStr, pickHid ? "HID" : "audio");
+                                        }
+                                        if (pickHid) {
+                                            // Los mandos suelen paginar al host: no saturar
+                                            // con pages salientes cada 20 s.
+                                            s_nextAutoConnectMs = nowMs + 60000u;
+                                        }
                                     }
                                 }
                             }
@@ -853,6 +929,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 DWORD WINAPI AnyLinkMonitorThread(LPVOID lpParam) {
     // LÍNEA 1: Prueba de vida inmediata vía NtCreateFile/NtWriteFile ANTES de boot.lock o USBD.
     WriteAliveProofRaw();
+    LogInitEarly();
 
     DWORD excCode = 0;
     void* excAddr = NULL;
@@ -1224,6 +1301,16 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetSwapAB(unsigned long ena
     Remap_SetSwapAB(enabled != 0u);
     InterlockedExchange(&g_saveRemapRequested, 1);
     return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetLsToDpad(unsigned long enabled) {
+    Remap_SetLsToDpad(enabled != 0u);
+    InterlockedExchange(&g_saveRemapRequested, 1);
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetLsToDpad() {
+    return Remap_GetLsToDpad() ? 1u : 0u;
 }
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkRemapExt* outExt) {
@@ -1691,6 +1778,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_ConnectDevice(const char* m
         }
 
         InterlockedExchange(&g_manualAudioDisconnect, 0);
+        InterlockedExchange(&g_autoConnectReset, 1);
         return g_btDriverPtr->StartConnectDevice(dev) ? 1u : 0u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -1810,6 +1898,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SaveConfig() {
         snap = g_cfg;
         LeaveCriticalSection(&g_cfgLock);
         InterlockedExchange(&g_saveConfigRequested, 0);
+        if (g_appsDir[0] == '\0') {
+            ResolveAppsConfigDir(NULL, g_appsDir, sizeof(g_appsDir));
+        }
         return SaveAnyLinkConfig(g_appsDir, snap) ? 1u : 0u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -1839,6 +1930,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_ForgetSavedDevice() {
             memset(g_cfg.savedDevices, 0, sizeof(g_cfg.savedDevices));
             AnyLinkConfig snap = g_cfg;
             LeaveCriticalSection(&g_cfgLock);
+            if (g_appsDir[0] == '\0') {
+                ResolveAppsConfigDir(NULL, g_appsDir, sizeof(g_appsDir));
+            }
             SaveAnyLinkConfig(g_appsDir, snap);
         }
         LogInfo("[BT] Dispositivo guardado y Link Key borrados por completo.");
@@ -1897,6 +1991,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_ForgetDeviceByMac(const cha
             }
             AnyLinkConfig snap = g_cfg;
             LeaveCriticalSection(&g_cfgLock);
+            if (g_appsDir[0] == '\0') {
+                ResolveAppsConfigDir(NULL, g_appsDir, sizeof(g_appsDir));
+            }
             SaveAnyLinkConfig(g_appsDir, snap);
         }
         LogInfo("[BT] Dispositivo olvidado (%s) y config.ini actualizado.", macStr);

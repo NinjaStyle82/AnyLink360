@@ -35,6 +35,7 @@ typedef struct _LDR_ENTRY_STORAGE {
 
 extern "C" {
     HRESULT __stdcall ObCreateSymbolicLink(PANSI_STRING_MIN SymbolicLinkName, PANSI_STRING_MIN DeviceName);
+    HRESULT __stdcall ObDeleteSymbolicLink(PANSI_STRING_MIN SymbolicLinkName);
     BOOLEAN __stdcall MmIsAddressValid(PVOID VirtualAddress);
 }
 #endif
@@ -48,6 +49,7 @@ struct StorageCandidate {
 
 // Orden estricto sin tocar nunca \Device\Flash (NAND)
 const StorageCandidate kStorageCandidates[] = {
+    { "Hdd1:",  "\\Device\\Harddisk0\\Partition1" },
     { "Hdd:",   "\\Device\\Harddisk0\\Partition1" },
     { "Usb0:",  "\\Device\\Mass0" },
     { "Usb1:",  "\\Device\\Mass1" },
@@ -136,10 +138,16 @@ static bool ParseHexKey32(const char* hexStr, u8 outKey[16]) {
 bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
 #ifdef _XBOX
     char rootTest[32];
+    char appsTest[48];
     _snprintf(rootTest, sizeof(rootTest), "%s\\", driveName);
+    _snprintf(appsTest, sizeof(appsTest), "%s\\Apps", driveName);
     DWORD attrs = GetFileAttributesA(rootTest);
     if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
         return true; // Ya está montado
+    }
+    attrs = GetFileAttributesA(appsTest);
+    if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        return true;
     }
 
     char linkBuf[32];
@@ -152,6 +160,21 @@ bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
     ObCreateSymbolicLink(&linkStr, &devStr);
 
     attrs = GetFileAttributesA(rootTest);
+    if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        return true;
+    }
+    // Si existia un symlink obsoleto o roto en boot temprano, recrearlo una vez.
+    ObDeleteSymbolicLink(&linkStr);
+    ObCreateSymbolicLink(&linkStr, &devStr);
+
+    attrs = GetFileAttributesA(rootTest);
+    if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        return true;
+    }
+    if (CreateDirectoryA(appsTest, NULL)) {
+        return true;
+    }
+    attrs = GetFileAttributesA(appsTest);
     return (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY));
 #else
     (void)driveName;
@@ -221,7 +244,11 @@ bool ExtractPluginLoadDrive(void* pluginModuleHandle, char* outDrive, int outDri
                 _snprintf(outDrive, outDriveSize, "Usb0:");
                 return true;
             }
-        } else if (wcsstr(wbuf, L"Harddisk0") != NULL || wcsstr(wbuf, L"Hdd:") != NULL) {
+        } else if (wcsstr(wbuf, L"Harddisk0") != NULL || wcsstr(wbuf, L"Hdd1:") != NULL || wcsstr(wbuf, L"Hdd:") != NULL) {
+            if (EnsureSymbolicLinkMounted("Hdd1:", "\\Device\\Harddisk0\\Partition1")) {
+                _snprintf(outDrive, outDriveSize, "Hdd1:");
+                return true;
+            }
             if (EnsureSymbolicLinkMounted("Hdd:", "\\Device\\Harddisk0\\Partition1")) {
                 _snprintf(outDrive, outDriveSize, "Hdd:");
                 return true;
@@ -571,6 +598,20 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     if (!appsDir || appsDir[0] == '\0') {
         return false;
     }
+
+#ifdef _XBOX
+    char dirCopy[260];
+    _snprintf(dirCopy, sizeof(dirCopy) - 1, "%s", appsDir);
+    dirCopy[sizeof(dirCopy) - 1] = '\0';
+    for (char* p = dirCopy; *p; ++p) {
+        if (*p == '\\' && p > dirCopy && *(p - 1) != ':') {
+            *p = '\0';
+            CreateDirectoryA(dirCopy, NULL);
+            *p = '\\';
+        }
+    }
+    CreateDirectoryA(dirCopy, NULL);
+#endif
 
     char path[260];
     _snprintf(path, sizeof(path), "%s\\config.ini", appsDir);

@@ -1044,8 +1044,6 @@ static void ReadPadSnapshot(const BtHidSlot& s, HidPadState& out) {
     memset(&out, 0, sizeof(out));
 }
 
-static DWORD g_axisLogMs[BT_HID_MAX_SLOTS] = {0};
-
 static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len) {
     if (!payload || len < 2u) return;
     if (payload[0] != 0xA1u) return; // HIDP DATA | INPUT
@@ -1204,19 +1202,6 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
     }
 
     if (decoded) {
-        const DWORD nowAxis = GetTickCount();
-        if (idx >= 0 && idx < BT_HID_MAX_SLOTS && (nowAxis - g_axisLogMs[idx]) >= 1000u) {
-            g_axisLogMs[idx] = nowAxis;
-            LogInfo("[BT-HID-AXIS] slot=%d fam=%s L=%d,%d R=%d,%d T=%u,%u raw=%02X %02X %02X %02X %02X %02X %02X %02X",
-                    idx, Hid_FamilyName(s.info.family),
-                    static_cast<int>(st.leftX), static_cast<int>(st.leftY),
-                    static_cast<int>(st.rightX), static_cast<int>(st.rightY),
-                    static_cast<unsigned>(st.leftTrigger), static_cast<unsigned>(st.rightTrigger),
-                    repLen > 0 ? rep[0] : 0, repLen > 1 ? rep[1] : 0,
-                    repLen > 2 ? rep[2] : 0, repLen > 3 ? rep[3] : 0,
-                    repLen > 4 ? rep[4] : 0, repLen > 5 ? rep[5] : 0,
-                    repLen > 6 ? rep[6] : 0, repLen > 7 ? rep[7] : 0);
-        }
         const u8 knownBatt = Hid_ExtractKnownBattery(s.info.vid, s.info.pid, s.info, rep, repLen);
         if (knownBatt != 0xFFu) st.battery = knownBatt;
         Remap_Apply(st);

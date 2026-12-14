@@ -1737,7 +1737,15 @@ static void install(void)
 	       d_swap.adopted ? " (adopted from an earlier build)" : "", g_xh.install_ms);
 }
 
-#define BOOT_HOLD_MS 3000
+#define BOOT_HOLD_MS 15000
+
+#ifndef HUD_HOST_TEST
+#ifdef __cplusplus
+extern "C" int aj_has_any_device(void);
+#else
+extern int aj_has_any_device(void);
+#endif
+#endif
 
 /* the stage the xbdm control asks for, acted on */
 static void stage_poll(void)
@@ -1750,6 +1758,12 @@ static void stage_poll(void)
 	 * a bad build can still be replaced over xbdm in that time */
 	if (xa_now_ms() - g_init_ms < BOOT_HOLD_MS)
 		return;
+#ifndef HUD_HOST_TEST
+	/* Lazy VdSwap hook: never hook kernel video swap during bootanim or unless an AmpJack
+	 * controller/adapter is attached (prevents Jasper RGH3 boot-logo freezes). */
+	if (g_xh.hooked == HK_NONE && !aj_has_any_device() && !g_xh.force)
+		return;
+#endif
 	if (want != g_stage) {
 		xa_log("hud: stage %u -> %u%s\n", g_stage, want,
 		       want < 2 && g_xh.hooked == HK_INSTALLED ? " (the hook stays in, passing through)"

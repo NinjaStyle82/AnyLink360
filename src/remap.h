@@ -75,6 +75,10 @@ bool Remap_GetAxisInvert(u8 axis);
 void Remap_SetSwapAB(bool enabled);
 bool Remap_GetSwapAB();
 
+// En modo Hitbox/Arcade Stick: convierte el stick izquierdo en D-Pad y limpia LS.
+void Remap_SetLsToDpad(bool enabled);
+bool Remap_GetLsToDpad();
+
 const char* Remap_TargetName(u8 target);
 
 bool Remap_Load(const char* appsDir);

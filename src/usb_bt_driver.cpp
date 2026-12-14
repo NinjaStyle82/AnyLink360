@@ -233,7 +233,7 @@ enum UsbInternalStage {
 static const int    kHciEvtRingCap   = 32;
 static const size_t kHciEvtMaxBytes  = 260u;
 static const size_t kHciEvtAccumCap  = 300u;
-static const int    kAclRxRingCap    = 8;
+static const int    kAclRxRingCap    = 32;
 static const size_t kAclMaxBytes     = 768u;
 
 struct HciEvtSlot {
@@ -317,7 +317,7 @@ struct DriverGlobalState {
     UsbControlTrb ctrlTrb;
     UsbTrb        intrTrb;
     UsbTrb        bulkInTrb;
-    UsbTrb        bulkOutTrb;
+    UsbTrb        bulkOutTrb[2];
     UsbTrb        closeTrb;
     u32           bulkInHandle;
     u32           bulkOutHandle;
@@ -356,6 +356,7 @@ struct DriverGlobalState {
     volatile LONG bulkInDepth;
     volatile LONG bulkInAgain;
     volatile LONG bulkOutPending;
+    volatile LONG bulkOutSlotBusy[2];
     volatile LONG bulkOutStatus;
     volatile LONG removing;
     volatile LONG shuttingDown;
@@ -705,9 +706,20 @@ static LONG OnBulkInCompleteCb(void* /*trb*/, LONG status) {
     return 0;
 }
 
-static LONG OnBulkOutCompleteCb(void* /*trb*/, LONG status) {
+static LONG OnBulkOutCompleteCb(void* trb, LONG status) {
+    if (trb == &g_drv.bulkOutTrb[0]) {
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[0], 0);
+    } else if (trb == &g_drv.bulkOutTrb[1]) {
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[1], 0);
+    } else {
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[0], 0);
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[1], 0);
+    }
     InterlockedExchange(&g_drv.bulkOutStatus, status);
-    InterlockedExchange(&g_drv.bulkOutPending, 0);
+    if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[0], 0, 0) == 0 &&
+        InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[1], 0, 0) == 0) {
+        InterlockedExchange(&g_drv.bulkOutPending, 0);
+    }
     if (status != 0) {
         if (InterlockedIncrement(&g_drv.bulkOutFailStreak) >= 3) {
             InterlockedExchange(&g_drv.bulkOutFailStreak, 0);
@@ -769,15 +781,18 @@ static LONG OnControlCompleteCb(void* /*trb*/, LONG status) {
                 g_drv.bulkInHandle = NT_SUCCESS(stIn) ? g_drv.bulkInTrb.endpoint : 0;
             }
             if (g_drv.adapterInfo.hasBulkOut) {
+                u32 outEp = 0;
                 NTSTATUS stOut = g_drv.p_OpenEndpoint(
                     g_drv.device,
                     USB_EP_TYPE_BULK,
                     g_drv.adapterInfo.bulkOutAddr,
                     g_drv.adapterInfo.bulkOutMaxPkt,
                     0,
-                    &g_drv.bulkOutTrb.endpoint
+                    &outEp
                 );
-                g_drv.bulkOutHandle = NT_SUCCESS(stOut) ? g_drv.bulkOutTrb.endpoint : 0;
+                g_drv.bulkOutHandle = NT_SUCCESS(stOut) ? outEp : 0;
+                g_drv.bulkOutTrb[0].endpoint = g_drv.bulkOutHandle;
+                g_drv.bulkOutTrb[1].endpoint = g_drv.bulkOutHandle;
             }
 
             g_drv.evtAccumLen = 0;
@@ -878,7 +893,8 @@ static LONG OnCloseCompleteCb(void* /*trb*/, LONG /*status*/) {
         ep = g_drv.bulkOutHandle;
         if (ep != 0) {
             g_drv.bulkOutHandle = 0;
-            g_drv.bulkOutTrb.endpoint = 0;
+            g_drv.bulkOutTrb[0].endpoint = 0;
+            g_drv.bulkOutTrb[1].endpoint = 0;
             g_drv.closeTrb.savedEndpoint = ep;
             g_drv.p_CloseEndpoint(dev, &g_drv.closeTrb.endpoint);
             return 0;
@@ -1225,7 +1241,7 @@ static bool AttachUsbDeviceInternal(void* device, bool fromUsbdAddDevice) {
         memset(&g_drv.ctrlTrb, 0, sizeof(g_drv.ctrlTrb));
         memset(&g_drv.intrTrb, 0, sizeof(g_drv.intrTrb));
         memset(&g_drv.bulkInTrb, 0, sizeof(g_drv.bulkInTrb));
-        memset(&g_drv.bulkOutTrb, 0, sizeof(g_drv.bulkOutTrb));
+        memset(g_drv.bulkOutTrb, 0, sizeof(g_drv.bulkOutTrb));
         memset(&g_drv.closeTrb, 0, sizeof(g_drv.closeTrb));
         g_drv.bulkInHandle  = 0;
         g_drv.bulkOutHandle = 0;
@@ -1237,6 +1253,8 @@ static bool AttachUsbDeviceInternal(void* device, bool fromUsbdAddDevice) {
         InterlockedExchange(&g_drv.intrArmed, 0);
         InterlockedExchange(&g_drv.bulkInArmed, 0);
         InterlockedExchange(&g_drv.bulkOutPending, 0);
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[0], 0);
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[1], 0);
 
         memset(&g_drv.adapterInfo, 0, sizeof(g_drv.adapterInfo));
         g_drv.adapterInfo.driverRegistered = (InterlockedCompareExchange(&g_drv.driverRegistered, 0, 0) != 0);
@@ -1775,9 +1793,14 @@ static void RecoverHciOnce() {
         InterlockedExchange(&g_drv.scanning, 0);
         InterlockedExchange(&g_drv.lastInquiryTimedOut, 0);
         InterlockedExchange(&g_drv.bulkOutFailStreak, 0);
-        InterlockedExchange(&g_drv.stage, USB_STAGE_READY);
+        if (g_drv.lockInit) {
+            EnterCriticalSection(&g_drv.lock);
+            g_drv.adapterInfo.hciReady = false;
+            LeaveCriticalSection(&g_drv.lock);
+        }
+        InterlockedExchange(&g_drv.stage, USB_STAGE_HCI_INIT);
         InterlockedExchange(&g_drv.adapterChangedForUi, 1);
-        LogInfo("[BT-RECOVER] HCI reiniciado; escaneo disponible de nuevo.");
+        LogInfo("[BT-RECOVER] HCI reiniciado; re-inicializando controlador antes de aceptar trafico.");
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogError("[BT-RECOVER] Excepcion: 0x%08X", static_cast<unsigned>(GetExceptionCode()));
     }
@@ -1959,7 +1982,13 @@ static bool SubmitHciCommandEp0(u16 opcode, const u8* params, u8 paramLen, DWORD
             if (g_drv.p_CancelAsyncTransfer) {
                 g_drv.p_CancelAsyncTransfer(&g_drv.ctrlTrb.trb);
             }
-            InterlockedExchange(&g_drv.ctrlPending, 0);
+            for (DWORD cw = 0; cw < 500u && InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0; cw += 10u) {
+                Sleep(10);
+            }
+            if (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0) {
+                LogError("[BT] EP0 ctrl sigue pendiente tras CancelAsyncTransfer; omitiendo reuso de TRB.");
+                return false;
+            }
         }
 
         // Formato HCI Command Packet en wire Little-Endian: [OpLo, OpHi, ParamLen, Params...]
@@ -2001,7 +2030,9 @@ static bool SubmitHciCommandEp0(u16 opcode, const u8* params, u8 paramLen, DWORD
             if (g_drv.p_CancelAsyncTransfer && g_drv.device) {
                 g_drv.p_CancelAsyncTransfer(&g_drv.ctrlTrb.trb);
             }
-            InterlockedExchange(&g_drv.ctrlPending, 0);
+            for (DWORD cw = 0; cw < 500u && InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0; cw += 10u) {
+                Sleep(10);
+            }
             return false;
         }
 
@@ -2309,12 +2340,21 @@ static bool SubmitAclPacketBulkOutInner(const u8* data, u16 len, bool asyncMode)
             }
             if (InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0) {
                 if (g_drv.p_CancelAsyncTransfer) {
-                    g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb);
+                    if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[0], 0, 0) != 0) {
+                        g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb[0]);
+                    }
+                    if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[1], 0, 0) != 0) {
+                        g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb[1]);
+                    }
                 }
-                InterlockedExchange(&g_drv.bulkOutPending, 0);
+                for (DWORD cw = 0; cw < 500u && InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0; cw += 10u) {
+                    Sleep(10);
+                }
                 SetDriverLastError(0xC00000B5u, "Timeout Bulk OUT previo (len=%u)", static_cast<unsigned>(len));
-                LogError("[BT-ACL-TX] Timeout Bulk OUT previo USBD_STATUS=0xC00000B5 (len=%u).",
-                         static_cast<unsigned>(len));
+                LogError("[BT-ACL-TX] Timeout Bulk OUT previo USBD_STATUS=0xC00000B5 (len=%u, busy=%ld/%ld).",
+                         static_cast<unsigned>(len),
+                         InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[0], 0, 0),
+                         InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[1], 0, 0));
                 return false;
             }
         }
@@ -2333,20 +2373,28 @@ static bool SubmitAclPacketBulkOutInner(const u8* data, u16 len, bool asyncMode)
             }
         }
 
-        const u32 slot = g_drv.bulkTxSlot & 1u;
-        g_drv.bulkTxSlot ^= 1u;
+        u32 slot = g_drv.bulkTxSlot & 1u;
+        if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[slot], 0, 0) != 0) {
+            slot ^= 1u;
+            if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[slot], 0, 0) != 0) {
+                LogError("[BT-ACL-TX] Ambos TRB Bulk OUT ocupados; omitiendo envio seguro.");
+                return false;
+            }
+        }
+        g_drv.bulkTxSlot = slot ^ 1u;
         memcpy(g_drv.bulkTxBuf[slot], data, len);
 
-        g_drv.bulkOutTrb.endpoint      = g_drv.bulkOutHandle;
-        g_drv.bulkOutTrb.buffer        = g_drv.bulkTxBuf[slot];
-        g_drv.bulkOutTrb.length        = len;
-        g_drv.bulkOutTrb.flags         = 1;
-        g_drv.bulkOutTrb.callback      = reinterpret_cast<u32>(OnBulkOutCompleteCb);
-        g_drv.bulkOutTrb.savedEndpoint = g_drv.bulkOutHandle;
+        g_drv.bulkOutTrb[slot].endpoint      = g_drv.bulkOutHandle;
+        g_drv.bulkOutTrb[slot].buffer        = g_drv.bulkTxBuf[slot];
+        g_drv.bulkOutTrb[slot].length        = len;
+        g_drv.bulkOutTrb[slot].flags         = 1;
+        g_drv.bulkOutTrb[slot].callback      = reinterpret_cast<u32>(OnBulkOutCompleteCb);
+        g_drv.bulkOutTrb[slot].savedEndpoint = g_drv.bulkOutHandle;
 
         InterlockedExchange(&g_drv.bulkOutStatus, 0);
+        InterlockedExchange(&g_drv.bulkOutSlotBusy[slot], 1);
         InterlockedExchange(&g_drv.bulkOutPending, 1);
-        g_drv.p_QueueAsyncTransfer(g_drv.device, &g_drv.bulkOutTrb);
+        g_drv.p_QueueAsyncTransfer(g_drv.device, &g_drv.bulkOutTrb[slot]);
 
         if (asyncMode) {
             return true;
@@ -2354,7 +2402,7 @@ static bool SubmitAclPacketBulkOutInner(const u8* data, u16 len, bool asyncMode)
 
         // Señalización L2CAP/AVDTP: esperar confirmación síncrona con QPC
         const LONGLONG waitStart = GetPerfNow();
-        while (InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0) {
+        while (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[slot], 0, 0) != 0) {
             if (InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
                 InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0) {
                 return false;
@@ -2370,14 +2418,17 @@ static bool SubmitAclPacketBulkOutInner(const u8* data, u16 len, bool asyncMode)
             }
         }
 
-        if (InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0) {
+        if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[slot], 0, 0) != 0) {
             if (g_drv.p_CancelAsyncTransfer && g_drv.device) {
-                g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb);
+                g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb[slot]);
             }
-            InterlockedExchange(&g_drv.bulkOutPending, 0);
+            for (DWORD cw = 0; cw < 500u && InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[slot], 0, 0) != 0; cw += 10u) {
+                Sleep(10);
+            }
             SetDriverLastError(0xC00000B5u, "Timeout Bulk OUT USBD_STATUS=0xC00000B5 (len=%u)", static_cast<unsigned>(len));
-            LogError("[BT-ACL-TX] Timeout enviando paquete Bulk OUT USBD_STATUS=0xC00000B5 (len=%u handle=0x%08X).",
+            LogError("[BT-ACL-TX] Timeout enviando paquete Bulk OUT USBD_STATUS=0xC00000B5 (len=%u slot=%u handle=0x%08X).",
                      static_cast<unsigned>(len),
+                     static_cast<unsigned>(slot),
                      static_cast<unsigned>(g_drv.bulkOutHandle));
             return false;
         }
@@ -2594,16 +2645,23 @@ static const char* ResolveRealtekFirmwareByVersion(u16 lmpSub, u16 hciRev) {
 // 7 bits (flag 0x80 en el ultimo). Soporta contenedores EPATCH v1 ("Realtech")
 // seleccionando el bloque segun ROM_VERSION + 1 y sustituyendo los 4 bytes
 // finales con fw_version antes de concatenar *_config.bin.
-static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom) {
-    if (g_drv.appsDir[0] == '\0' || !fwFilename || fwFilename[0] == '\0') {
-        LogError("[BT-FW] Firmware requerido pero sin ruta/nombre; omitido.");
+static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom, const char* fallbackConfigName = NULL) {
+    if (!fwFilename || fwFilename[0] == '\0') {
+        LogError("[BT-FW] Firmware requerido pero sin nombre; omitido.");
         return false;
     }
+    const char* baseAppsDir = (g_drv.appsDir[0] != '\0') ? g_drv.appsDir : "Hdd1:\\Apps\\AnyLink 360";
     char path[260];
-    _snprintf(path, sizeof(path), "%s\\firmware\\%s", g_drv.appsDir, fwFilename);
+    _snprintf(path, sizeof(path), "%s\\firmware\\%s", baseAppsDir, fwFilename);
     path[sizeof(path) - 1] = '\0';
 
     FILE* f = fopen(path, "rb");
+    if (!f && g_drv.appsDir[0] == '\0') {
+        baseAppsDir = "Hdd:\\Apps\\AnyLink 360";
+        _snprintf(path, sizeof(path), "%s\\firmware\\%s", baseAppsDir, fwFilename);
+        path[sizeof(path) - 1] = '\0';
+        f = fopen(path, "rb");
+    }
     if (!f) {
         LogError("[BT-FW] Firmware no encontrado: %s (el dongle no escaneara).", path);
         ShowConsoleNotification(LT(LT_BT_FIRMWARE_MISSING));
@@ -2649,10 +2707,24 @@ static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom) {
                 _snprintf(cfgName, sizeof(cfgName), "%.*s_config.bin", static_cast<int>(prefix), fwFilename);
                 cfgName[sizeof(cfgName) - 1] = '\0';
                 char cfgPath[260];
-                _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", g_drv.appsDir, cfgName);
+                _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", baseAppsDir, cfgName);
                 cfgPath[sizeof(cfgPath) - 1] = '\0';
                 FILE* cf = fopen(cfgPath, "rb");
                 if (cf) { cfgLen = fread(cfg, 1, sizeof(cfg), cf); fclose(cf); }
+            }
+            if (cfgLen == 0u && fallbackConfigName && fallbackConfigName[0] != '\0') {
+                _snprintf(cfgName, sizeof(cfgName), "%s", fallbackConfigName);
+                cfgName[sizeof(cfgName) - 1] = '\0';
+                char cfgPath[260];
+                _snprintf(cfgPath, sizeof(cfgPath), "%s\\firmware\\%s", baseAppsDir, cfgName);
+                cfgPath[sizeof(cfgPath) - 1] = '\0';
+                FILE* cf = fopen(cfgPath, "rb");
+                if (cf) {
+                    cfgLen = fread(cfg, 1, sizeof(cfg), cf);
+                    fclose(cf);
+                    LogInfo("[BT-FW] Usando config de respaldo %s (%u B) para %s.",
+                            cfgName, static_cast<unsigned>(cfgLen), fwFilename);
+                }
             }
 
             u8 hdr[14];
@@ -2804,21 +2876,22 @@ static bool TryLoadFirmware(const char* fwFilename, bool isBroadcom) {
 }
 
 static bool RunHciInitializationSequence() {
+    Sleep(200);
     FlushHciEvents();
 
     u8 evt[kHciEvtMaxBytes];
     u16 evtLen = 0;
 
-    // a) HCI_Reset (0x0C03) con reintentos seguros para clones CSR 4.0
+    // a) HCI_Reset (0x0C03) con reintentos seguros para clones CSR 4.0 y cold boot
     bool resetOk = false;
-    for (int attempt = 0; attempt < 3 && !resetOk; ++attempt) {
+    for (int attempt = 0; attempt < 5 && !resetOk; ++attempt) {
         if (SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500)) {
             if (evtLen >= 6 && evt[5] == 0x00u) {
                 resetOk = true;
                 break;
             }
         }
-        Sleep(100);
+        Sleep(150);
     }
     if (!resetOk) {
         LogError("[BT] HCI_Reset (0x0C03) sin respuesta.");
@@ -2871,12 +2944,13 @@ static bool RunHciInitializationSequence() {
     adVid = g_drv.adapterInfo.vendorId;
     adPid = g_drv.adapterInfo.productId;
     LeaveCriticalSection(&g_drv.lock);
-    if (g_drv.appsDir[0] != '\0' && (adVid != 0u || adPid != 0u)) {
+    if (adVid != 0u || adPid != 0u) {
+        const char* baseApps = (g_drv.appsDir[0] != '\0') ? g_drv.appsDir : "Hdd1:\\Apps\\AnyLink 360";
         char customPath[260];
         _snprintf(customFwName, sizeof(customFwName), "bt_%04x_%04x.hcd",
                   static_cast<unsigned>(adVid), static_cast<unsigned>(adPid));
         customFwName[sizeof(customFwName) - 1] = '\0';
-        _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", g_drv.appsDir, customFwName);
+        _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", baseApps, customFwName);
         customPath[sizeof(customPath) - 1] = '\0';
         FILE* cf = fopen(customPath, "rb");
         if (cf) {
@@ -2888,7 +2962,7 @@ static bool RunHciInitializationSequence() {
             _snprintf(customFwName, sizeof(customFwName), "bt_%04x_%04x_fw.bin",
                       static_cast<unsigned>(adVid), static_cast<unsigned>(adPid));
             customFwName[sizeof(customFwName) - 1] = '\0';
-            _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", g_drv.appsDir, customFwName);
+            _snprintf(customPath, sizeof(customPath), "%s\\firmware\\%s", baseApps, customFwName);
             customPath[sizeof(customPath) - 1] = '\0';
             cf = fopen(customPath, "rb");
             if (cf) {
@@ -2901,21 +2975,40 @@ static bool RunHciInitializationSequence() {
     }
 
     const BtAdapterProfile& prof = g_drv.adapterInfo.profile;
+    const char* rtlByVerFw = (gotVer && mfgId == 0x005Du)
+        ? ResolveRealtekFirmwareByVersion(lmpSub, hciRev)
+        : NULL;
+    char fallbackCfgName[64] = "";
+    if (!fwBroadcom) {
+        const char* cfgSrcFw = NULL;
+        if (prof.firmwareFilename && prof.firmwareFilename[0] != '\0' && prof.family == CHIPSET_REALTEK) {
+            cfgSrcFw = prof.firmwareFilename;
+        } else if (rtlByVerFw) {
+            cfgSrcFw = rtlByVerFw;
+        }
+        if (cfgSrcFw) {
+            const char* dot = strstr(cfgSrcFw, "_fw.");
+            if (dot) {
+                _snprintf(fallbackCfgName, sizeof(fallbackCfgName), "%.*s_config.bin",
+                          static_cast<int>(dot - cfgSrcFw), cfgSrcFw);
+                fallbackCfgName[sizeof(fallbackCfgName) - 1] = '\0';
+            }
+        }
+    }
     if (fwToLoad == NULL) {
         if ((prof.quirks & BT_QUIRK_NEEDS_FIRMWARE_UPLOAD) != 0 &&
             prof.firmwareFilename && prof.firmwareFilename[0] != '\0') {
             fwToLoad = prof.firmwareFilename;
             fwBroadcom = (prof.family == CHIPSET_BROADCOM);
-        } else if (gotVer && mfgId == 0x005Du) {
-            fwToLoad = ResolveRealtekFirmwareByVersion(lmpSub, hciRev);
-            if (fwToLoad) {
-                LogInfo("[BT-FW] Realtek detectado por LocalVersion (lmpSub=0x%04X hciRev=0x%04X) -> %s",
-                        static_cast<unsigned>(lmpSub), static_cast<unsigned>(hciRev), fwToLoad);
-            }
+        } else if (rtlByVerFw) {
+            fwToLoad = rtlByVerFw;
+            LogInfo("[BT-FW] Realtek detectado por LocalVersion (lmpSub=0x%04X hciRev=0x%04X) -> %s",
+                    static_cast<unsigned>(lmpSub), static_cast<unsigned>(hciRev), fwToLoad);
         }
     }
 
-    if (fwToLoad != NULL && TryLoadFirmware(fwToLoad, fwBroadcom)) {
+    if (fwToLoad != NULL && TryLoadFirmware(fwToLoad, fwBroadcom,
+                                            (!fwBroadcom && fallbackCfgName[0] != '\0') ? fallbackCfgName : NULL)) {
         SendHciCommandAndWaitComplete(HCI_OP_RESET_CTRL, NULL, 0, evt, evtLen, 1500);
         Sleep(150);
         if (SendHciCommandAndWaitComplete(HCI_OP_READ_LOCAL_VER, NULL, 0, evt, evtLen, 1200) &&
@@ -4145,8 +4238,9 @@ void UsbBtDriver::WorkerThreadLoop() {
             const bool aclBusy =
                 (InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0) ||
                 (g_hidTxHead != g_hidTxTail) || (g_audioTxHead != g_audioTxTail);
+            const bool hidActive = (BtHid_GetDeviceCount() > 0u) || BleHogp_IsPadReady();
             PumpAclTx();
-            Sleep(g_drv.btStack.IsStreamActive() ? 2 : (aclBusy ? 2 : 25));
+            Sleep(g_drv.btStack.IsStreamActive() ? 2 : (aclBusy ? 2 : (hidActive ? 4 : 25)));
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogError("[BT] Excepcion controlada en HciWorkerThreadProc: 0x%08X",
@@ -4351,7 +4445,17 @@ void UsbBtDriver::Shutdown() {
                 g_drv.p_CancelAsyncTransfer(&g_drv.bulkInTrb);
             }
             if (g_drv.bulkOutHandle != 0) {
-                g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb);
+                if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[0], 0, 0) != 0) {
+                    g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb[0]);
+                }
+                if (InterlockedCompareExchange(&g_drv.bulkOutSlotBusy[1], 0, 0) != 0) {
+                    g_drv.p_CancelAsyncTransfer(&g_drv.bulkOutTrb[1]);
+                }
+            }
+            for (DWORD sw = 0; sw < 300u &&
+                 (InterlockedCompareExchange(&g_drv.ctrlPending, 0, 0) != 0 ||
+                  InterlockedCompareExchange(&g_drv.bulkOutPending, 0, 0) != 0); sw += 10u) {
+                Sleep(10);
             }
         }
 

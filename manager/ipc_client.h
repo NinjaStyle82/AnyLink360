@@ -35,6 +35,8 @@ public:
     bool SaveRemap();
     bool SetRemapAxis(unsigned long axis, unsigned long source, unsigned long invert);
     bool SetSwapAB(unsigned long enabled);
+    bool SetLsToDpad(unsigned long enabled);
+    bool GetLsToDpad(bool& outEnabled);
     bool GetRemapExt(AnyLinkRemapExt& outExt);
     bool SetLanguage(unsigned long language);
     bool SetTheme(unsigned long theme);
@@ -124,4 +126,6 @@ private:
     FnUlong      m_pRemoveTitleException;
     FnNoArg      m_pGetCurrentTitleId;
     FnUlong      m_pSetGuideSuppress;
+    FnUlong      m_pSetLsToDpad;
+    FnNoArg      m_pGetLsToDpad;
 };

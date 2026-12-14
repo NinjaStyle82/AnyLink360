@@ -1,5 +1,6 @@
 #pragma once
 
+void LogInitEarly();
 void LogInit(const char* logFilePath);
 void LogInfo(const char* fmt, ...);
 void LogError(const char* fmt, ...);

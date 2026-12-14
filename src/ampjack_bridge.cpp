@@ -62,6 +62,7 @@ static volatile LONG g_ajInited = 0;
 static volatile LONG g_ajThreadsRunning = 0;
 static volatile LONG g_ajStopRequested = 0;
 static volatile LONG g_ajHooksEnabled = 0;
+static volatile LONG g_ajAttachedCount = 0;
 
 static HANDLE g_ajDriverThread = NULL;
 static HANDLE g_ajXamThread = NULL;
@@ -485,6 +486,7 @@ void AmpJack_Initialize(bool safeMode) {
     g_ajNotifyMask = 0;
     g_ajPendingKind = 0;
     g_ajHooksEnabled = (safeMode || !Is17559Kernel()) ? 0 : 1;
+    InterlockedExchange(&g_ajAttachedCount, 0);
 
     KeInitializeEvent(&g_ajXamEvent, 1 /* SynchronizationEvent */, FALSE);
 
@@ -616,8 +618,10 @@ int AmpJack_ConsumePendingMatch(u16 vid, u16 pid) {
 
 void AmpJack_AddDevice(void* deviceNode, int matchKind) {
     if (matchKind == 2) {
+        InterlockedIncrement(&g_ajAttachedCount);
         xa_bridge_add_device(deviceNode);
     } else if (matchKind == 1) {
+        InterlockedIncrement(&g_ajAttachedCount);
         xw_bridge_add_device(deviceNode);
     }
 }
@@ -628,12 +632,26 @@ bool AmpJack_IsDevice(void* deviceNode) {
 
 void AmpJack_RemoveDevice(void* deviceNode) {
     if (xa_bridge_is_device(deviceNode)) {
+        if (InterlockedDecrement(&g_ajAttachedCount) < 0) InterlockedExchange(&g_ajAttachedCount, 0);
         xa_bridge_remove_device(deviceNode);
         return;
     }
     if (xw_bridge_is_device(deviceNode)) {
+        if (InterlockedDecrement(&g_ajAttachedCount) < 0) InterlockedExchange(&g_ajAttachedCount, 0);
         xw_bridge_remove_device(deviceNode);
     }
+}
+
+extern "C" int aj_has_any_device(void) {
+    if (InterlockedCompareExchange(&g_ajAttachedCount, 0, 0) > 0) {
+        return 1;
+    }
+    for (int i = 0; i < kMaxAjPads; ++i) {
+        if (InterlockedCompareExchange(&g_ajSlots[i].allocated, 0, 0) != 0) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 bool AmpJack_IsSlotReady(int slot) {

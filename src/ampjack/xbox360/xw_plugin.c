@@ -1964,7 +1964,7 @@ static void *find_unrecognized_device(void)
 		const u8 *dd;
 		u8 devClass;
 		u16 vid, pid;
-		bool isMt76, isKnownGipVid;
+		bool isMt76, isKnownMsGip, isKnownGipVid;
 
 		if (!node || !MmIsAddressValid(node))
 			continue;
@@ -1978,10 +1978,16 @@ static void *find_unrecognized_device(void)
 		vid = (u16)(dd[8] | ((u16)dd[9] << 8));
 		pid = (u16)(dd[10] | ((u16)dd[11] << 8));
 		isMt76 = (vid == 0x045Eu && (pid == 0x02FEu || pid == 0x02E6u));
+		isKnownMsGip = (vid == 0x045Eu &&
+				(pid == 0x02DDu || pid == 0x02E3u || pid == 0x02EAu ||
+				 pid == 0x0B00u || pid == 0x0B12u || pid == 0x0B13u ||
+				 pid == 0x0B20u || pid == 0x0B22u));
 		isKnownGipVid = (vid == 0x1532u || vid == 0x20D6u || vid == 0x24C6u ||
 				 vid == 0x0E6Fu || vid == 0x0F0Du || vid == 0x2E95u ||
 				 vid == 0x3537u || vid == 0x10F5u);
-		if (devClass == 0xFFu || isMt76 || isKnownGipVid)
+		/* Never trigger global USBD rescan on generic vendor class 0xFF (matches
+		 * Phat Xbox 360 external Wi-Fi adapters and non-controller USB devices). */
+		if (isKnownMsGip || isMt76 || isKnownGipVid)
 			return node;
 	}
 	return NULL;
@@ -2165,6 +2171,9 @@ void xw_bridge_boot_rescan(void)
 #if ANYLINK_INCLUDE_USBDSEC
 	if (g_xw_ready && xw_boot_grab) {
 		wait_for_title_switch();
+		/* Wait at least 20 s total from start so bootanim -> Dash transition
+		 * completes before any USBD rescan runs on Jasper/RGH3 consoles. */
+		wait_ms(20000);
 		grab_present_controllers();
 	}
 #endif

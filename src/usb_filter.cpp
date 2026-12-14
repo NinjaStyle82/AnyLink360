@@ -8,7 +8,11 @@
 static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid, u8 devClass) {
     if (vid == 0x045Eu) return false; // nunca interceptar mandos Microsoft XInput oficiales
     if (vid == 0x2563u && pid == 0x0404u) return true; // shanwan iPega PG-9218 (issue #24)
-    if (vid == 0x3537u && pid == 0x100Bu) return true; // GameSir Cyclone 2 (issue #25)
+    if (vid == 0x3537u &&
+        (pid == 0x100Au || pid == 0x100Bu || pid == 0x100Cu ||
+         pid == 0x1034u || pid == 0x1035u || pid == 0x103Eu || pid == 0x10B8u)) {
+        return true; // GameSir Cyclone 2 (issue #25/#29), Super Nova y G7 Pro 2.4 GHz
+    }
     if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi Vader / Apex 2.4 GHz
     if (vid == 0x2F24u) return true;                    // Flydigi 2.4 GHz / receptores
     if (vid == 0x2DC8u &&

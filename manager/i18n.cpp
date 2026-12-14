@@ -114,7 +114,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "TARGET SKIPPED (OFF)", "TARGET RESET (AUTO)",
         "EXCEPTION REMOVED", "TITLE EXCLUDED (EMULATION OFF)",
         "LIST UPDATED", "HOLD START+BACK 2S: CANCEL  |  WAIT 8S: SKIP",
-        "DS4 AUDIO"
+        "DS4 AUDIO",
+        "LEFT STICK -> D-PAD (HITBOX)",
+        "LEFT STICK -> D-PAD ON",
+        "LEFT STICK -> D-PAD OFF"
     },
     // ---------------------------------------------------------------- ES
     {
@@ -228,7 +231,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "BOTON OMITIDO (OFF)", "BOTON RESTABLECIDO (AUTO)",
         "EXCEPCION ELIMINADA", "TITULO EXCLUIDO (EMULACION OFF)",
         "LISTA ACTUALIZADA", "MANTEN START+BACK 2S: CANCELAR  |  ESPERA 8S: OMITIR",
-        "AUDIO DS4"
+        "AUDIO DS4",
+        "STICK IZQ -> CRUCETA (HITBOX)",
+        "STICK IZQ -> CRUCETA ON",
+        "STICK IZQ -> CRUCETA OFF"
     },
     // ---------------------------------------------------------------- PT
     {
@@ -342,7 +348,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "BOTAO OMITIDO (OFF)", "BOTAO REPOSTO (AUTO)",
         "EXCECAO REMOVIDA", "TITULO EXCLUIDO (EMULACAO OFF)",
         "LISTA ATUALIZADA", "SEGURE START+BACK 2S: CANCELAR  |  ESPERE 8S: OMITIR",
-        "AUDIO DS4"
+        "AUDIO DS4",
+        "STICK ESQ -> D-PAD (HITBOX)",
+        "STICK ESQ -> D-PAD ON",
+        "STICK ESQ -> D-PAD OFF"
     },
     // ---------------------------------------------------------------- FR
     {
@@ -456,7 +465,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "BOUTON IGNORE (OFF)", "BOUTON REINITIALISE (AUTO)",
         "EXCEPTION SUPPRIMEE", "TITRE EXCLU (EMULATION OFF)",
         "LISTE MISE A JOUR", "MAINTENEZ START+BACK 2S : ANNULER  |  8S : IGNORER",
-        "AUDIO DS4"
+        "AUDIO DS4",
+        "STICK GAUCHE -> CROIX (HITBOX)",
+        "STICK GAUCHE -> CROIX ON",
+        "STICK GAUCHE -> CROIX OFF"
     },
     // ---------------------------------------------------------------- RU
     {
@@ -570,7 +582,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "KNOPKA PROPUSHCHENA (OFF)", "KNOPKA SBROSHENA (AUTO)",
         "ISKLYUCHENIE UDALENO", "IGRA ISKLYUCHENA (EMULYACIYA OFF)",
         "SPISOK OBNOVLEN", "UDERZH. START+BACK 2S: OTMENA  |  8S: PROPUSTIT",
-        "AUDIO DS4"
+        "AUDIO DS4",
+        "LEVYY STIK -> KRESTOVINA (HITBOX)",
+        "LEVYY STIK -> KRESTOVINA VKL",
+        "LEVYY STIK -> KRESTOVINA VYKL"
     },
     // ---------------------------------------------------------------- PL
     {
@@ -683,7 +698,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "CEL POMINIĘTY (WYŁ.)", "CEL ZRESETOWANY (AUTO)",
         "WYJĄTEK USUNIĘTY", "TYTUŁ WYŁĄCZONY (EMULACJA WYŁ.)",
         "LISTA ZAKTUALIZOWANA", "PRZYTRZYMAJ START+BACK 2S: ANULUJ | 8S: POMIŃ",
-        "AUDIO DS4"
+        "AUDIO DS4",
+        "LEWY DRAZEK -> KRZYZAK (HITBOX)",
+        "LEWY DRAZEK -> KRZYZAK WL.",
+        "LEWY DRAZEK -> KRZYZAK WYL."
     },
     // ---------------------------------------------------------------- DE
     {
@@ -796,7 +814,10 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "ZIEL ÜBERSPRUNGEN (AUS)", "ZIEL ZURÜCKGESETZT (AUTO)",
         "AUSNAHME ENTFERNT", "TITEL AUSGESCHLOSSEN (EMULATION AUS)",
         "LISTE AKTUALISIERT", "START+BACK 2S HALTEN: ABBRECHEN | 8S: ÜBERSPRINGEN",
-        "DS4-AUDIO"
+        "DS4-AUDIO",
+        "LINKER STICK -> STEUERKREUZ (HITBOX)",
+        "LINKER STICK -> STEUERKREUZ AN",
+        "LINKER STICK -> STEUERKREUZ AUS"
     }
 };
 

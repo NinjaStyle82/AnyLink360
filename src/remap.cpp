@@ -40,6 +40,7 @@ u8 g_map[REMAP_COUNT];
 u8 g_axisSrc[REMAP_AXIS_COUNT];
 u8 g_axisInv[REMAP_AXIS_COUNT];
 u8 g_swapAB;
+u8 g_lsToDpad;
 
 const char* kAxisKeys[REMAP_AXIS_COUNT] = { "axis_lx", "axis_ly", "axis_rx", "axis_ry" };
 
@@ -50,6 +51,7 @@ void Remap_Reset() {
     memset(g_axisSrc, 0, sizeof(g_axisSrc));
     memset(g_axisInv, 0, sizeof(g_axisInv));
     g_swapAB = 0;
+    g_lsToDpad = 0;
 }
 
 void Remap_Init() {
@@ -142,6 +144,17 @@ void Remap_Apply(HidPadState& pad) {
             default: break;
         }
     }
+
+    // En modo Hitbox / Arcade Stick: mapea stick izquierdo al D-Pad y anula LS.
+    if (g_lsToDpad != 0u) {
+        const int kThresh = 16384;
+        if (pad.leftY >=  kThresh) pad.buttons = static_cast<u16>(pad.buttons | 0x0001u); // D-PAD UP
+        if (pad.leftY <= -kThresh) pad.buttons = static_cast<u16>(pad.buttons | 0x0002u); // D-PAD DOWN
+        if (pad.leftX <= -kThresh) pad.buttons = static_cast<u16>(pad.buttons | 0x0004u); // D-PAD LEFT
+        if (pad.leftX >=  kThresh) pad.buttons = static_cast<u16>(pad.buttons | 0x0008u); // D-PAD RIGHT
+        pad.leftX = 0;
+        pad.leftY = 0;
+    }
 }
 
 void Remap_SetAxis(u8 axis, u8 source, bool invert) {
@@ -176,6 +189,14 @@ void Remap_SetSwapAB(bool enabled) {
 
 bool Remap_GetSwapAB() {
     return g_swapAB != 0u;
+}
+
+void Remap_SetLsToDpad(bool enabled) {
+    g_lsToDpad = enabled ? 1u : 0u;
+}
+
+bool Remap_GetLsToDpad() {
+    return g_lsToDpad != 0u;
 }
 
 const char* Remap_TargetName(u8 target) {
@@ -231,6 +252,9 @@ bool Remap_Load(const char* appsDir) {
         int v = -1;
         if (sscanf(line, "swap_ab=%d", &v) == 1) {
             g_swapAB = (v != 0) ? 1u : 0u;
+        } else if (sscanf(line, "ls_to_dpad=%d", &v) == 1) {
+            g_lsToDpad = (v != 0) ? 1u : 0u;
+            ++loaded;
         } else {
             for (int ax = 0; ax < REMAP_AXIS_COUNT; ++ax) {
                 char key[32];
@@ -298,6 +322,7 @@ bool Remap_Save(const char* appsDir) {
         fprintf(f, "%s=%u\n", kTargetKeys[t], static_cast<unsigned>(g_map[t]));
     }
     fprintf(f, "swap_ab=%u\n", static_cast<unsigned>(g_swapAB));
+    fprintf(f, "ls_to_dpad=%u\n", static_cast<unsigned>(g_lsToDpad));
     for (int ax = 0; ax < REMAP_AXIS_COUNT; ++ax) {
         fprintf(f, "%s=%u\n", kAxisKeys[ax], static_cast<unsigned>(g_axisSrc[ax]));
         fprintf(f, "%s_inv=%u\n", kAxisKeys[ax], static_cast<unsigned>(g_axisInv[ax]));

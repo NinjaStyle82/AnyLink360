@@ -36,6 +36,7 @@ namespace AnyLink360Installer
         private Label lblP1FwHint;
         private Button btnBtFwTool;
         private Label lblP1BtFwStatus;
+        private CheckBox chkBtFwOnly;
         private readonly Dictionary<string, byte[]> customBtFirmwares = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         // Paso 2: destino
         private RadioButton rbDrive, rbFtp;
@@ -46,6 +47,7 @@ namespace AnyLink360Installer
         private ListView lvConflicts;
         private CheckBox chkRemove;
         private Label lblConflictInfo;
+        private Label lblLaunchSource;
         // Paso 4: instalacion
         private ProgressBar progress;
         private TextBox txtLog;
@@ -57,9 +59,15 @@ namespace AnyLink360Installer
         private string baseDir;
         private string tempPayloadDir;
         private bool useFtp;
+        private bool ftpUsePassive = true;
         private string driveRoot = "";
         private string ftpHost = "", ftpUser = "xbox", ftpPass = "xbox";
         private string launchRaw = "";
+        private string launchBackupRaw = "";
+        private string lastLaunchStatus = "";
+        private bool launchIniFound = false;
+        private bool launchIniDownloadError = false;
+        private List<string> ftpDiscoveredRoots = new List<string>();
         private string launchFtpPath = "/Hdd1/launch.ini";
         private readonly string ftpRootPath = "/Hdd1";
         private List<Tuple<string, string>> conflicts = new List<Tuple<string, string>>(); // (slot, plugin)
@@ -112,7 +120,12 @@ namespace AnyLink360Installer
                 "Installing custom Bluetooth dongle firmware ({0})...",
                 "launch.ini saved to {0}.",
                 "WARNING: could not write {0} over FTP; saved to /Hdd1/launch.ini instead. On ABadAvatar, save launch.ini to Usb0: in DashLaunch (RB -> Usb0 -> X).",
-                "IMPORTANT for ABadAvatar + XeUnshackle:\n\nAnyLink360.xex and the Manager were installed to the internal hard drive (Hdd1:), which is correct.\n\nHowever, ABadAvatar reads launch.ini from your EXPLOIT USB DRIVE (Usb0:), NOT from Hdd1:.\n\nPlease make sure launch.ini (with plugin1 = Hdd:\\AnyLink360.xex) is saved on Usb0:\\launch.ini (in DashLaunch: press RB, select Usb0:, and press X to save) before rebooting." },
+                "IMPORTANT for ABadAvatar + XeUnshackle:\n\nAnyLink360.xex and the Manager were installed to the internal hard drive (Hdd1:), which is correct.\n\nHowever, ABadAvatar reads launch.ini from your EXPLOIT USB DRIVE (Usb0:), NOT from Hdd1:.\n\nPlease make sure launch.ini (with plugin1 = Hdd:\\AnyLink360.xex) is saved on Usb0:\\launch.ini (in DashLaunch: press RB, select Usb0:, and press X to save) before rebooting.",
+                "Firmware-only upload (do NOT modify launch.ini or existing settings)",
+                "Firmware-only mode: preserving launch.ini, plugin, and existing settings untouched.",
+                "Firmware upload complete! Existing launch.ini and Aurora settings were NOT modified.",
+                "WARNING: existing launch.ini could not be downloaded cleanly over FTP; skipped overwriting it so Aurora boot stays safe.",
+                "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}." },
             // ES
             new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -153,7 +166,12 @@ namespace AnyLink360Installer
                 "Instalando firmware personalizado de dongle Bluetooth ({0})...",
                 "launch.ini guardado en {0}.",
                 "AVISO: no se pudo escribir {0} por FTP; se guardo en /Hdd1/launch.ini. En ABadAvatar, guarda launch.ini en Usb0: dentro de DashLaunch (RB -> Usb0 -> X).",
-                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex y el Manager se instalaron en el disco duro interno (Hdd1:), lo cual es correcto.\n\nSin embargo, ABadAvatar lee launch.ini desde tu MEMORIA USB DEL EXPLOIT (Usb0:), NO desde Hdd1:.\n\nAsegurate de guardar launch.ini (con plugin1 = Hdd:\\AnyLink360.xex) en Usb0:\\launch.ini (en DashLaunch: pulsa RB, elige Usb0: y pulsa X para guardar) antes de reiniciar." },
+                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex y el Manager se instalaron en el disco duro interno (Hdd1:), lo cual es correcto.\n\nSin embargo, ABadAvatar lee launch.ini desde tu MEMORIA USB DEL EXPLOIT (Usb0:), NO desde Hdd1:.\n\nAsegurate de guardar launch.ini (con plugin1 = Hdd:\\AnyLink360.xex) en Usb0:\\launch.ini (en DashLaunch: pulsa RB, elige Usb0: y pulsa X para guardar) antes de reiniciar.",
+                "Solo subir firmware (NO modificar launch.ini ni la configuracion actual)",
+                "Modo solo firmware: conservando launch.ini, plugin y ajustes actuales intactos.",
+                "Firmware subido! launch.ini y tu configuracion de Aurora NO fueron modificados.",
+                "AVISO: no se pudo leer el launch.ini existente por FTP; se omitio sobrescribirlo para proteger tu arranque en Aurora.",
+                "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}." },
             // PT
             new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -194,7 +212,12 @@ namespace AnyLink360Installer
                 "Instalando firmware personalizado de dongle Bluetooth ({0})...",
                 "launch.ini salvo em {0}.",
                 "AVISO: nao foi possivel gravar {0} via FTP; salvo em /Hdd1/launch.ini. No ABadAvatar, salve launch.ini em Usb0: no DashLaunch (RB -> Usb0 -> X).",
-                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex e o Manager foram instalados no HD interno (Hdd1:), o que esta correto.\n\nPorem, o ABadAvatar le launch.ini do seu PEN DRIVE USB DO EXPLOIT (Usb0:), NAO do Hdd1:.\n\nCertifique-se de que launch.ini (com plugin1 = Hdd:\\AnyLink360.xex) esteja salvo em Usb0:\\launch.ini (no DashLaunch: pressione RB, selecione Usb0: e pressione X para salvar) antes de reiniciar." },
+                "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex e o Manager foram instalados no HD interno (Hdd1:), o que esta correto.\n\nPorem, o ABadAvatar le launch.ini do seu PEN DRIVE USB DO EXPLOIT (Usb0:), NAO do Hdd1:.\n\nCertifique-se de que launch.ini (com plugin1 = Hdd:\\AnyLink360.xex) esteja salvo em Usb0:\\launch.ini (no DashLaunch: pressione RB, selecione Usb0: e pressione X para salvar) antes de reiniciar.",
+                "Enviar apenas firmware (NAO alterar launch.ini nem configuracoes)",
+                "Modo apenas firmware: mantendo launch.ini, plugin e ajustes intactos.",
+                "Firmware enviado! launch.ini e Aurora NAO foram modificados.",
+                "AVISO: nao foi possivel baixar launch.ini via FTP; a gravacao foi ignorada para proteger o boot no Aurora.",
+                "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}." },
             // FR
             new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -235,7 +258,12 @@ namespace AnyLink360Installer
                 "Installation du firmware Bluetooth personnalise ({0})...",
                 "launch.ini enregistre dans {0}.",
                 "AVERTISSEMENT : impossible d'ecrire {0} par FTP ; enregistre dans /Hdd1/launch.ini. Sur ABadAvatar, enregistrez launch.ini sur Usb0: dans DashLaunch (RB -> Usb0 -> X).",
-                "IMPORTANT pour ABadAvatar + XeUnshackle :\n\nAnyLink360.xex et le Manager ont ete installes sur le disque dur interne (Hdd1:), ce qui est correct.\n\nCependant, ABadAvatar lit launch.ini depuis votre CLE USB DE L'EXPLOIT (Usb0:), PAS depuis Hdd1:.\n\nAssurez-vous que launch.ini (avec plugin1 = Hdd:\\AnyLink360.xex) soit enregistre sur Usb0:\\launch.ini (dans DashLaunch : appuyez sur RB, selectionnez Usb0: et appuyez sur X pour enregistrer) avant de redemarrer." },
+                "IMPORTANT pour ABadAvatar + XeUnshackle :\n\nAnyLink360.xex et le Manager ont ete installes sur le disque dur interne (Hdd1:), ce qui est correct.\n\nCependant, ABadAvatar lit launch.ini depuis votre CLE USB DE L'EXPLOIT (Usb0:), PAS depuis Hdd1:.\n\nAssurez-vous que launch.ini (avec plugin1 = Hdd:\\AnyLink360.xex) soit enregistre sur Usb0:\\launch.ini (dans DashLaunch : appuyez sur RB, selectionnez Usb0: et appuyez sur X pour enregistrer) avant de redemarrer.",
+                "Envoyer uniquement le firmware (NE PAS modifier launch.ini ni les reglages)",
+                "Mode firmware seul : launch.ini, plugin et reglages conserves intactes.",
+                "Firmware envoye ! launch.ini et Aurora n'ont PAS ete modifies.",
+                "AVERTISSEMENT : impossible de lire launch.ini via FTP ; ecriture annulee pour preserver votre demarrage Aurora.",
+                "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}." },
             // RU
             new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -276,7 +304,12 @@ namespace AnyLink360Installer
                 "Ustanovka polzovatelskoy proshivki Bluetooth ({0})...",
                 "launch.ini sokhranen v {0}.",
                 "PREDUZPREZHDENIE: ne udalos zapisat {0} po FTP; sokhraneno v /Hdd1/launch.ini. Na ABadAvatar sokhranite launch.ini na Usb0: v DashLaunch (RB -> Usb0 -> X).",
-                "VAZHNO dlya ABadAvatar + XeUnshackle:\n\nAnyLink360.xex i Manager ustanovleny na vnutrenniy HDD (Hdd1:) — eto pravilno.\n\nOdnako ABadAvatar chitayet launch.ini s USB-fleshki eksployta (Usb0:), a NE s Hdd1:.\n\nUbedites, chto launch.ini (s plugin1 = Hdd:\\AnyLink360.xex) sokhranen na Usb0:\\launch.ini (v DashLaunch: nazhmite RB, vyberite Usb0: i nazhmite X) pered perezagruzkoy." },
+                "VAZHNO dlya ABadAvatar + XeUnshackle:\n\nAnyLink360.xex i Manager ustanovleny na vnutrenniy HDD (Hdd1:) — eto pravilno.\n\nOdnako ABadAvatar chitayet launch.ini s USB-fleshki eksployta (Usb0:), a NE s Hdd1:.\n\nUbedites, chto launch.ini (s plugin1 = Hdd:\\AnyLink360.xex) sokhranen na Usb0:\\launch.ini (v DashLaunch: nazhmite RB, vyberite Usb0: i nazhmite X) pered perezagruzkoy.",
+                "Tolko zagruzit proshivku (NE menyat launch.ini i nastroyki)",
+                "Rezhim tolko proshivki: launch.ini, plagin i nastroyki ne izmenyayutsya.",
+                "Proshivka zagruzhena! launch.ini i nastroyki Aurora NE izmeneny.",
+                "VNIMANIE: ne udalos skachat launch.ini po FTP; perezapis otmenena dlya sokhraneniya zapuska Aurora.",
+                "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}." },
             // PL
             new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -317,7 +350,12 @@ namespace AnyLink360Installer
                 "Instalowanie wlasnego firmware Bluetooth ({0})...",
                 "launch.ini zapisany w {0}.",
                 "OSTRZEZENIE: nie udalo sie zapisac {0} przez FTP; zapisano w /Hdd1/launch.ini. Na ABadAvatar zapisz launch.ini na Usb0: w DashLaunch (RB -> Usb0 -> X).",
-                "WAZNE dla ABadAvatar + XeUnshackle:\n\nAnyLink360.xex oraz Manager zostaly zainstalowane na wewnetrznym HDD (Hdd1:), co jest poprawne.\n\nJednak ABadAvatar wczytuje launch.ini z PENDRIVE'A EXPLOITU (Usb0:), a NIE z Hdd1:.\n\nUpewnij sie, ze launch.ini (z plugin1 = Hdd:\\AnyLink360.xex) jest zapisany w Usb0:\\launch.ini (w DashLaunch: nacisnij RB, wybierz Usb0: i nacisnij X) przed ponownym uruchomieniem." },
+                "WAZNE dla ABadAvatar + XeUnshackle:\n\nAnyLink360.xex oraz Manager zostaly zainstalowane na wewnetrznym HDD (Hdd1:), co jest poprawne.\n\nJednak ABadAvatar wczytuje launch.ini z PENDRIVE'A EXPLOITU (Usb0:), a NIE z Hdd1:.\n\nUpewnij sie, ze launch.ini (z plugin1 = Hdd:\\AnyLink360.xex) jest zapisany w Usb0:\\launch.ini (w DashLaunch: nacisnij RB, wybierz Usb0: i nacisnij X) przed ponownym uruchomieniem.",
+                "Wyslij tylko firmware (NIE zmieniaj launch.ini ani ustawien)",
+                "Tryb samego firmware: zachowanie launch.ini, pluginu i ustawien bez zmian.",
+                "Firmware wyslany! Plik launch.ini i Aurora NIE zostaly zmienione.",
+                "OSTRZEZENIE: nie udalo sie pobrac launch.ini przez FTP; pominieto nadpisanie aby chronic start Aurora.",
+                "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}." },
             // DE
             new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -358,7 +396,12 @@ namespace AnyLink360Installer
                 "Installiere benutzerdefinierte Bluetooth-Firmware ({0})...",
                 "launch.ini gespeichert in {0}.",
                 "WARNUNG: {0} konnte nicht per FTP geschrieben werden; stattdessen in /Hdd1/launch.ini gespeichert. Speichern Sie launch.ini bei ABadAvatar in DashLaunch auf Usb0: (RB -> Usb0 -> X).",
-                "WICHTIG fuer ABadAvatar + XeUnshackle:\n\nAnyLink360.xex und der Manager wurden auf der internen Festplatte (Hdd1:) installiert — das ist richtig.\n\nABadAvatar liest launch.ini jedoch von Ihrem EXPLOIT-USB-STICK (Usb0:), NICHT von Hdd1:.\n\nBitte stellen Sie vor dem Neustart sicher, dass launch.ini (mit plugin1 = Hdd:\\AnyLink360.xex) auf Usb0:\\launch.ini gespeichert ist (in DashLaunch: RB druecken, Usb0: waehlen und X zum Speichern druecken)." }
+                "WICHTIG fuer ABadAvatar + XeUnshackle:\n\nAnyLink360.xex und der Manager wurden auf der internen Festplatte (Hdd1:) installiert — das ist richtig.\n\nABadAvatar liest launch.ini jedoch von Ihrem EXPLOIT-USB-STICK (Usb0:), NICHT von Hdd1:.\n\nBitte stellen Sie vor dem Neustart sicher, dass launch.ini (mit plugin1 = Hdd:\\AnyLink360.xex) auf Usb0:\\launch.ini gespeichert ist (in DashLaunch: RB druecken, Usb0: waehlen und X zum Speichern druecken).",
+                "Nur Firmware hochladen (launch.ini und Einstellungen NICHT aendern)",
+                "Nur-Firmware-Modus: launch.ini, Plugin und Einstellungen bleiben unveraendert.",
+                "Firmware-Upload abgeschlossen! launch.ini und Aurora blieben unveraendert.",
+                "WARNUNG: vorhandene launch.ini konnte per FTP nicht gelesen werden; Ueberschreiben zum Schutz von Aurora uebersprungen.",
+                "Keine launch.ini gefunden; Aurora unter {0} erkannt und als Default = {0} eingetragen." }
         };
 
         private string T(int key) { return kTr[currentLang][key]; }
@@ -387,8 +430,11 @@ namespace AnyLink360Installer
         private string ResolvePayloadDir()
         {
             string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
-            if (File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) ||
-                File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex")))
+            bool hasPlugin = File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) ||
+                             File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex"));
+            bool hasManager = File.Exists(Path.Combine(exeDir, "Apps", "AnyLink 360 Manager", "default.xex"));
+            bool hasFirmware = Directory.Exists(Path.Combine(exeDir, "firmware"));
+            if (hasPlugin && hasManager && hasFirmware)
             {
                 return exeDir;
             }
@@ -470,10 +516,10 @@ namespace AnyLink360Installer
             pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 355) };
 
             btnBack = MakeButton(T(1), new Point(24, 462), 110, Color.FromArgb(45, 52, 66), Color.White);
-            btnBack.Click += (s, e) => ShowPage(currentPage - 1);
+            btnBack.Click += (s, e) => ShowPage((currentPage == 3 && chkBtFwOnly != null && chkBtFwOnly.Checked) ? 1 : currentPage - 1);
             btnNext = MakeButton(T(2), new Point(534, 462), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
-            btnCancel = MakeButton(T(4), new Point(24, 500), 110, Color.FromArgb(60, 26, 26), Color.White);
+            btnCancel = MakeButton(T(4), new Point(144, 462), 110, Color.FromArgb(60, 26, 26), Color.White);
             btnCancel.Click += (s, e) => Close();
 
             Controls.AddRange(new Control[] { lblTitle, lblSub, cmbLang, pnlContent, btnBack, btnNext, btnCancel });
@@ -493,6 +539,7 @@ namespace AnyLink360Installer
             if (chkXboxWirelessFw != null) chkXboxWirelessFw.Text = T(46);
             if (lblP1FwHint != null) lblP1FwHint.Text = T(47);
             if (btnBtFwTool != null) btnBtFwTool.Text = T(52);
+            if (chkBtFwOnly != null) chkBtFwOnly.Text = T(59);
             UpdateBtFwStatusLabel();
             if (rbRgh != null) rbRgh.Text = T(6);
             if (rbXeu != null) rbXeu.Text = T(7);
@@ -569,19 +616,19 @@ namespace AnyLink360Installer
                 Text = T(5),
                 Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
             };
-            rbRgh = MakeRadio(T(6), new Point(16, 60));
-            rbXeu = MakeRadio(T(7), new Point(16, 110));
+            rbRgh = MakeRadio(T(6), new Point(16, 44));
+            rbXeu = MakeRadio(T(7), new Point(16, 76));
             rbRgh.Checked = true;
             lblP1Hint = new Label
             {
                 Text = T(8),
-                Location = new Point(16, 170), AutoSize = true, ForeColor = Color.LightGray
+                Location = new Point(16, 110), AutoSize = true, ForeColor = Color.LightGray
             };
             chkXboxWirelessFw = new CheckBox
             {
                 Text = T(46),
-                Location = new Point(16, 212),
-                Size = new Size(590, 38),
+                Location = new Point(16, 140),
+                Size = new Size(590, 36),
                 AutoSize = false,
                 Checked = false,
                 ForeColor = Color.White
@@ -589,22 +636,31 @@ namespace AnyLink360Installer
             lblP1FwHint = new Label
             {
                 Text = T(47),
-                Location = new Point(36, 252),
-                Size = new Size(570, 34),
+                Location = new Point(36, 178),
+                Size = new Size(570, 26),
                 ForeColor = Color.LightGray
             };
-            btnBtFwTool = MakeButton(T(52), new Point(16, 292), 480, Color.FromArgb(48, 56, 74), Amber);
+            btnBtFwTool = MakeButton(T(52), new Point(16, 210), 480, Color.FromArgb(48, 56, 74), Amber);
             btnBtFwTool.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
             btnBtFwTool.Click += (s, e) => OpenBtFirmwareTool();
             lblP1BtFwStatus = new Label
             {
                 Text = T(53),
-                Location = new Point(16, 328),
+                Location = new Point(16, 248),
                 Size = new Size(590, 22),
                 ForeColor = Color.LightGray
             };
+            chkBtFwOnly = new CheckBox
+            {
+                Text = T(59),
+                Location = new Point(16, 276),
+                Size = new Size(590, 36),
+                AutoSize = false,
+                Checked = false,
+                ForeColor = Amber
+            };
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus });
+            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly });
         }
 
         private void UpdateBtFwStatusLabel()
@@ -733,14 +789,21 @@ namespace AnyLink360Installer
         private void BuildConflictPage()
         {
             lblP3Title = new Label { Text = T(16), Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold) };
+            lblLaunchSource = new Label
+            {
+                Text = "",
+                Location = new Point(8, 36),
+                Size = new Size(600, 20),
+                ForeColor = Color.LightGray
+            };
             lvConflicts = new ListView
             {
-                Location = new Point(8, 45), Size = new Size(600, 200), View = View.Details,
+                Location = new Point(8, 60), Size = new Size(600, 185), View = View.Details,
                 FullRowSelect = true, GridLines = true, BackColor = Card, ForeColor = Color.White,
                 HideSelection = false
             };
             lvConflicts.Columns.Add("Slot", 90);
-            lvConflicts.Columns.Add(T(21), 500);
+            lvConflicts.Columns.Add("Plugin", 500);
             lvConflicts.SelectedIndexChanged += (s, e) =>
             {
                 if (lvConflicts.SelectedIndices.Count > 0)
@@ -761,7 +824,7 @@ namespace AnyLink360Installer
                 Text = T(18),
                 Location = new Point(8, 285), Size = new Size(600, 40), ForeColor = Color.LightGray
             };
-            pages[2] = WrapPage(new Control[] { lblP3Title, lvConflicts, chkRemove, lblConflictInfo });
+            pages[2] = WrapPage(new Control[] { lblP3Title, lblLaunchSource, lvConflicts, chkRemove, lblConflictInfo });
         }
 
         private void DetectConflicts()
@@ -777,15 +840,23 @@ namespace AnyLink360Installer
 
             string[] slotContent = new string[6]; // indice 1..5
             bool[] slotConflict = new bool[6];
+            int occupiedCount = 0;
             if (!string.IsNullOrEmpty(launchRaw))
             {
                 foreach (var line in launchRaw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
-                    var m = System.Text.RegularExpressions.Regex.Match(line, @"^\s*(plugin[1-5])\s*=\s*(\S.*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0 || trimmed[0] == ';' || trimmed[0] == '#') continue;
+                    var m = Regex.Match(trimmed, @"^\s*plugin\s*([1-5])\s*=\s*(.*)$", RegexOptions.IgnoreCase);
                     if (!m.Success) continue;
-                    string slotName = m.Groups[1].Value;
-                    int slotNum = int.Parse(slotName.Substring(6));
+                    int slotNum = int.Parse(m.Groups[1].Value);
+                    string slotName = "plugin" + slotNum;
                     string path = m.Groups[2].Value;
+                    int semi = path.IndexOf(';');
+                    if (semi >= 0) path = path.Substring(0, semi);
+                    path = path.Trim().Trim('"');
+                    if (string.IsNullOrEmpty(path)) continue;
+                    if (string.IsNullOrEmpty(slotContent[slotNum])) occupiedCount++;
                     slotContent[slotNum] = path;
                     if (path.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
@@ -813,6 +884,14 @@ namespace AnyLink360Installer
                         conflicts.Add(Tuple.Create(slotName, "BT360.xex (legacy)"));
                     }
                 }
+            }
+
+            if (lblLaunchSource != null)
+            {
+                lblLaunchSource.Text = string.IsNullOrEmpty(lastLaunchStatus)
+                    ? ""
+                    : (lastLaunchStatus + "  (" + occupiedCount + "/5)");
+                lblLaunchSource.ForeColor = launchIniDownloadError ? Red : (launchIniFound ? Green : Amber);
             }
 
             for (int i = 1; i <= 5; i++)
@@ -872,12 +951,24 @@ namespace AnyLink360Installer
             if (currentPage == 1)
             {
                 useFtp = rbFtp.Checked;
+                ftpDiscoveredRoots.Clear();
                 if (useFtp)
                 {
                     ftpHost = txtIp.Text.Trim();
                     ftpUser = txtUser.Text.Trim();
                     ftpPass = txtPass.Text;
                     if (string.IsNullOrEmpty(ftpHost)) { MessageBox.Show(T(41)); return; }
+                    try
+                    {
+                        FtpTestConnection(6000);
+                        ftpDiscoveredRoots = FtpListNames("/", 4000);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("FTP connection failed (" + ftpHost + "): " + ex.Message,
+                            T(44), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
                 }
                 else
                 {
@@ -894,6 +985,12 @@ namespace AnyLink360Installer
                     }
                     driveRoot = driveName + "\\";
                 }
+                if (chkBtFwOnly != null && chkBtFwOnly.Checked)
+                {
+                    ShowPage(3);
+                    RunInstall();
+                    return;
+                }
                 // Leer launch.ini
                 ReadLaunchIni();
                 DetectConflicts();
@@ -908,42 +1005,177 @@ namespace AnyLink360Installer
             }
         }
 
+        private static string DecodeTextSmart(byte[] data)
+        {
+            if (data == null || data.Length == 0) return "";
+            string s;
+            if (data.Length >= 2 && data[0] == 0xFF && data[1] == 0xFE)
+            {
+                s = Encoding.Unicode.GetString(data, 2, data.Length - 2);
+            }
+            else if (data.Length >= 2 && data[0] == 0xFE && data[1] == 0xFF)
+            {
+                s = Encoding.BigEndianUnicode.GetString(data, 2, data.Length - 2);
+            }
+            else if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF)
+            {
+                s = new UTF8Encoding(false).GetString(data, 3, data.Length - 3);
+            }
+            else
+            {
+                int sample = Math.Min(data.Length - (data.Length % 2), 128);
+                int evenNulls = 0, oddNulls = 0, pairs = sample / 2;
+                for (int i = 0; i < sample; i += 2)
+                {
+                    if (data[i] == 0) evenNulls++;
+                    if (data[i + 1] == 0) oddNulls++;
+                }
+                if (pairs >= 2 && oddNulls > pairs / 3 && evenNulls == 0)
+                    s = Encoding.Unicode.GetString(data);
+                else if (pairs >= 2 && evenNulls > pairs / 3 && oddNulls == 0)
+                    s = Encoding.BigEndianUnicode.GetString(data);
+                else
+                    s = new UTF8Encoding(false).GetString(data);
+            }
+            if (s.Length > 0 && s[0] == '\uFEFF') s = s.Substring(1);
+            return s.Replace("\0", "");
+        }
+
         private void ReadLaunchIni()
         {
             launchRaw = "";
+            launchBackupRaw = "";
+            lastLaunchStatus = "";
+            launchIniFound = false;
+            launchIniDownloadError = false;
             bool isBadAvatar = (rbXeu != null && rbXeu.Checked);
             launchFtpPath = isBadAvatar ? "/Usb0/launch.ini" : "/Hdd1/launch.ini";
             if (useFtp)
             {
-                string[] roots = isBadAvatar
-                    ? new[] { "/Usb0", "/Usb1", "/Hdd1", "/IntMu" }
-                    : new[] { "/Hdd1", "/Usb0", "/Usb1", "/IntMu" };
-                foreach (var root in roots)
+                var probeRoots = new List<string>();
+                Action<string> addProbe = (r) =>
                 {
-                    try
+                    if (string.IsNullOrWhiteSpace(r)) return;
+                    string norm = "/" + r.Trim().Trim('/', '\\');
+                    if (norm == "/" ||
+                        norm.Equals("/Flash", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("/Game", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("/DVD", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("/System", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("/SysExt", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("/HddX", StringComparison.OrdinalIgnoreCase)) return;
+                    if (!probeRoots.Any(x => string.Equals(x, norm, StringComparison.OrdinalIgnoreCase)))
+                        probeRoots.Add(norm);
+                };
+
+                string[] preferred = isBadAvatar
+                    ? new[] { "/Usb0", "/Usb1", "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Hdd" }
+                    : new[] { "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Usb0", "/Usb1", "/Hdd" };
+
+                if (ftpDiscoveredRoots.Count > 0)
+                {
+                    foreach (var p in preferred)
                     {
-                        var data = FtpDownload(root + "/launch.ini");
-                        launchRaw = System.Text.Encoding.UTF8.GetString(data);
-                        if (launchRaw.Length > 0 && launchRaw[0] == '\uFEFF') launchRaw = launchRaw.Substring(1);
-                        if (isBadAvatar && !root.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
-                        {
-                            // ABadAvatar / XeUnshackle boots from USB and reads Usb0:\launch.ini;
-                            // keep writing launch.ini to /Usb0 even if an older file only existed on /Hdd1.
-                            launchFtpPath = "/Usb0/launch.ini";
-                        }
-                        else
-                        {
-                            launchFtpPath = root + "/launch.ini";
-                        }
-                        break;
+                        var hit = ftpDiscoveredRoots.FirstOrDefault(d => string.Equals("/" + d, p, StringComparison.OrdinalIgnoreCase));
+                        if (hit != null) addProbe("/" + hit);
                     }
-                    catch { }
+                    foreach (var d in ftpDiscoveredRoots)
+                    {
+                        if (isBadAvatar && d.StartsWith("Usb", StringComparison.OrdinalIgnoreCase)) addProbe(d);
+                    }
+                    foreach (var d in ftpDiscoveredRoots) addProbe(d);
+                }
+                foreach (var p in preferred) addProbe(p);
+
+                string primaryRoot = isBadAvatar ? "/Usb0" : "/Hdd1";
+                bool hadNetworkErrorOnPrimary = false;
+                foreach (var root in probeRoots)
+                {
+                    bool isPrimary = string.Equals(root, primaryRoot, StringComparison.OrdinalIgnoreCase);
+                    int maxAttempts = isPrimary ? 2 : 1;
+                    for (int attempt = 0; attempt < maxAttempts && !launchIniFound; ++attempt)
+                    {
+                        try
+                        {
+                            var data = FtpDownload(root + "/launch.ini", 6000);
+                            launchRaw = DecodeTextSmart(data);
+                            launchBackupRaw = launchRaw;
+                            launchIniFound = true;
+                            if (isBadAvatar && !root.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // ABadAvatar / XeUnshackle boots from USB and reads Usb0:\launch.ini;
+                                // keep writing launch.ini to /Usb0 even if an older file only existed on /Hdd1.
+                                launchFtpPath = "/Usb0/launch.ini";
+                                lastLaunchStatus = "launch.ini: " + root + "/launch.ini -> save Usb0";
+                            }
+                            else
+                            {
+                                launchFtpPath = root + "/launch.ini";
+                                lastLaunchStatus = "launch.ini: " + launchFtpPath;
+                            }
+                        }
+                        catch (WebException wex) when (IsPermanentFtpError(wex))
+                        {
+                            break;
+                        }
+                        catch
+                        {
+                            if (isPrimary && attempt == maxAttempts - 1)
+                                hadNetworkErrorOnPrimary = true;
+                        }
+                    }
+                    if (launchIniFound) break;
+                }
+                if (!launchIniFound)
+                {
+                    if (hadNetworkErrorOnPrimary)
+                    {
+                        launchIniDownloadError = true;
+                        lastLaunchStatus = "WARNING: failed to read " + launchFtpPath;
+                    }
+                    else
+                    {
+                        lastLaunchStatus = "launch.ini: not found (new file will preserve Aurora)";
+                    }
                 }
             }
             else
             {
-                string p = Path.Combine(driveRoot, "launch.ini");
-                if (File.Exists(p)) launchRaw = File.ReadAllText(p);
+                string iniPath = null;
+                try
+                {
+                    foreach (var f in Directory.GetFiles(driveRoot))
+                    {
+                        if (string.Equals(Path.GetFileName(f), "launch.ini", StringComparison.OrdinalIgnoreCase))
+                        {
+                            iniPath = f;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                if (iniPath == null && File.Exists(Path.Combine(driveRoot, "launch.ini")))
+                    iniPath = Path.Combine(driveRoot, "launch.ini");
+
+                if (iniPath != null)
+                {
+                    try
+                    {
+                        launchRaw = DecodeTextSmart(File.ReadAllBytes(iniPath));
+                        launchBackupRaw = launchRaw;
+                        launchIniFound = true;
+                        lastLaunchStatus = "launch.ini: " + iniPath;
+                    }
+                    catch
+                    {
+                        launchIniDownloadError = true;
+                        lastLaunchStatus = "WARNING: failed to read " + iniPath;
+                    }
+                }
+                else
+                {
+                    lastLaunchStatus = "launch.ini: not found on " + driveRoot + " (new file will preserve Aurora)";
+                }
             }
         }
 
@@ -959,6 +1191,37 @@ namespace AnyLink360Installer
             if (txtLog != null) txtLog.Clear();
             try
             {
+                if (chkBtFwOnly != null && chkBtFwOnly.Checked)
+                {
+                    Log(T(60));
+                    foreach (var d in new[] { "Apps", "Apps/AnyLink 360", "Apps/AnyLink 360/firmware" }) EnsureDir(d);
+                    SetProgress(25);
+                    string fwOnlyDir = Path.Combine(baseDir, "firmware");
+                    if (Directory.Exists(fwOnlyDir))
+                    {
+                        Log(T(33));
+                        foreach (var f in Directory.GetFiles(fwOnlyDir))
+                            PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
+                    }
+                    SetProgress(55);
+                    if (customBtFirmwares.Count > 0)
+                    {
+                        foreach (var kv in customBtFirmwares)
+                        {
+                            Log(Tf(55, kv.Key));
+                            PutBytes(kv.Value, "Apps/AnyLink 360/firmware/" + kv.Key);
+                        }
+                    }
+                    if (chkXboxWirelessFw != null && chkXboxWirelessFw.Checked)
+                    {
+                        InstallXboxWirelessFirmware();
+                    }
+                    Log(T(61));
+                    SetProgress(100);
+                    btnNext.Text = T(4);
+                    return;
+                }
+
                 // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
                 // para que el plugin arranque con valores por defecto y no arrastre
                 // ajustes que causan fallos (mandos no detectados, bloqueos, etc.).
@@ -1124,19 +1387,73 @@ namespace AnyLink360Installer
             launchRaw = string.Join("\r\n", keep.ToArray());
         }
 
+        private string DetectAuroraDefaultPath()
+        {
+            string[] candidates = {
+                "Aurora/Aurora.xex",
+                "Apps/Aurora/Aurora.xex",
+                "AuroraLaunch/Aurora.xex",
+                "Dashboard/Aurora/Aurora.xex",
+                "Aurora 0.7b/Aurora.xex",
+                "Aurora 0.7b.2/Aurora.xex"
+            };
+            foreach (var rel in candidates)
+            {
+                string dirRel = Path.GetDirectoryName(rel).Replace('\\', '/');
+                if (useFtp)
+                {
+                    if (FtpFileExists(ftpRootPath + "/" + rel, 4000))
+                    {
+                        return "Hdd:\\" + rel.Replace('/', '\\');
+                    }
+                    var entries = FtpListNames(ftpRootPath + "/" + dirRel + "/");
+                    if (entries.Any(n => string.Equals(n, "Aurora.xex", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return "Hdd:\\" + rel.Replace('/', '\\');
+                    }
+                }
+                else
+                {
+                    if (File.Exists(Path.Combine(driveRoot, rel.Replace('/', '\\'))))
+                    {
+                        return "Hdd:\\" + rel.Replace('/', '\\');
+                    }
+                }
+            }
+            return null;
+        }
+
         private void RegisterPlugin()
         {
-            // 1. Quitar CUALQUIER entrada existente de AnyLink360 o BT360.xex (en
-            //    cualquier slot o ruta) para evitar duplicados al reinstalar.
+            if (launchIniDownloadError)
+            {
+                Log(T(62));
+                return;
+            }
+
+            // 1. Quitar CUALQUIER entrada existente de plugin1..plugin5 que apunte a
+            //    AnyLink360 o BT360.xex sin tocar nunca [Paths] / Default=.
             var keep = new List<string>();
             foreach (var line in launchRaw.Split('\n'))
             {
                 string l = line.TrimEnd('\r');
-                if (l.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                bool isPluginSlot = Regex.IsMatch(l, @"^\s*plugin[1-5]\s*=", RegexOptions.IgnoreCase);
+                if (isPluginSlot &&
+                    (l.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
+
+            if (!launchIniFound && !Regex.IsMatch(launchRaw, @"(?im)^\s*Default\s*="))
+            {
+                string auroraPath = DetectAuroraDefaultPath();
+                if (!string.IsNullOrEmpty(auroraPath))
+                {
+                    launchRaw = "[Paths]\r\nDefault = " + auroraPath + "\r\n\r\n" + launchRaw;
+                    Log(Tf(63, auroraPath));
+                }
+            }
 
             // 2. Slot objetivo: -1 = auto (primer vacio), 1..5 = manual.
             int target = selectedSlot;
@@ -1144,7 +1461,7 @@ namespace AnyLink360Installer
             {
                 for (int i = 1; i <= 5; i++)
                 {
-                    if (!System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?i)^\s*plugin" + i + @"\s*=")) { target = i; break; }
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?im)^[ \t]*plugin[ \t]*" + i + @"[ \t]*=[ \t]*[^;\r\n \t]")) { target = i; break; }
                 }
             }
             if (target <= 0 || target > 5)
@@ -1159,7 +1476,7 @@ namespace AnyLink360Installer
             foreach (var line in launchRaw.Split('\n'))
             {
                 string l = line.TrimEnd('\r');
-                if (System.Text.RegularExpressions.Regex.IsMatch(l, @"(?i)^\s*plugin" + target + @"\s*=")) continue;
+                if (System.Text.RegularExpressions.Regex.IsMatch(l, @"(?im)^\s*plugin\s*" + target + @"\s*=")) continue;
                 keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
@@ -1170,9 +1487,9 @@ namespace AnyLink360Installer
             {
                 launchRaw = "[Plugins]\r\n" + newLine + "\r\n";
             }
-            else if (System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?m)^\[Plugins\]"))
+            else if (System.Text.RegularExpressions.Regex.IsMatch(launchRaw, @"(?im)^\[Plugins\]"))
             {
-                launchRaw = System.Text.RegularExpressions.Regex.Replace(launchRaw, @"(?m)^(\[Plugins\])", "$1\r\n" + newLine);
+                launchRaw = System.Text.RegularExpressions.Regex.Replace(launchRaw, @"(?im)^(\[Plugins\])", "$1\r\n" + newLine);
             }
             else
             {
@@ -1440,10 +1757,35 @@ namespace AnyLink360Installer
             byte[] payload = new System.Text.UTF8Encoding(false).GetBytes(text);
             if (useFtp)
             {
+                if (launchIniFound && !string.IsNullOrEmpty(launchBackupRaw))
+                {
+                    try { FtpUpload(launchFtpPath + ".bak", new System.Text.UTF8Encoding(false).GetBytes(launchBackupRaw)); } catch { }
+                }
                 try
                 {
                     FtpUpload(launchFtpPath, payload);
                     Log(Tf(56, launchFtpPath));
+                    if (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            if (FtpFileExists("/Hdd1/launch.ini", 4000))
+                            {
+                                try
+                                {
+                                    byte[] hddOld = FtpDownload("/Hdd1/launch.ini", 6000);
+                                    if (hddOld != null && hddOld.Length > 0)
+                                    {
+                                        FtpUpload("/Hdd1/launch.ini.bak", hddOld);
+                                    }
+                                }
+                                catch { }
+                            }
+                            FtpUpload("/Hdd1/launch.ini", payload);
+                            Log(Tf(56, "/Hdd1/launch.ini"));
+                        }
+                        catch { }
+                    }
                 }
                 catch when (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1454,44 +1796,139 @@ namespace AnyLink360Installer
             else
             {
                 string target = Path.Combine(driveRoot, "launch.ini");
+                if (launchIniFound && !string.IsNullOrEmpty(launchBackupRaw))
+                {
+                    try { File.WriteAllText(target + ".bak", launchBackupRaw, new System.Text.UTF8Encoding(false)); } catch { }
+                }
                 File.WriteAllText(target, text, new System.Text.UTF8Encoding(false));
                 Log(Tf(56, target));
             }
         }
 
-        private FtpWebRequest MakeFtp(string path, string method)
+        private FtpWebRequest MakeFtp(string path, string method, bool passive, int timeoutMs = 15000)
         {
 #pragma warning disable SYSLIB0014
-            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + path);
+            string normPath = (path ?? "/").Replace('\\', '/');
+            if (!normPath.StartsWith("/")) normPath = "/" + normPath;
+            var req = (FtpWebRequest)WebRequest.Create("ftp://" + ftpHost + normPath);
 #pragma warning restore SYSLIB0014
             req.Credentials = new NetworkCredential(ftpUser, ftpPass);
             req.Method = method;
             req.UseBinary = true;
-            req.UsePassive = true;
+            req.UsePassive = passive;
             req.KeepAlive = false;
             req.Proxy = null;
-            req.Timeout = 15000;
-            req.ReadWriteTimeout = 15000;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
             return req;
+        }
+
+        private static bool IsPermanentFtpError(WebException wex)
+        {
+            var resp = wex.Response as FtpWebResponse;
+            if (resp == null) return false;
+            return resp.StatusCode == FtpStatusCode.NotLoggedIn ||
+                   resp.StatusCode == FtpStatusCode.ActionNotTakenFileUnavailable;
+        }
+
+        private T FtpWithPassiveFallback<T>(Func<bool, T> op)
+        {
+            try
+            {
+                return op(ftpUsePassive);
+            }
+            catch (WebException wex) when (!IsPermanentFtpError(wex))
+            {
+                bool alt = !ftpUsePassive;
+                T res = op(alt);
+                ftpUsePassive = alt;
+                return res;
+            }
         }
 
         private void FtpUpload(string path, byte[] data)
         {
-            var req = MakeFtp(path, WebRequestMethods.Ftp.UploadFile);
-            req.ContentLength = data.Length;
-            using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
-            using (var r = (FtpWebResponse)req.GetResponse()) { }
+            FtpWithPassiveFallback(passive =>
+            {
+                var req = MakeFtp(path, WebRequestMethods.Ftp.UploadFile, passive);
+                req.ContentLength = data.Length;
+                using (var s = req.GetRequestStream()) s.Write(data, 0, data.Length);
+                using (var r = (FtpWebResponse)req.GetResponse()) { }
+                return true;
+            });
         }
 
-        private byte[] FtpDownload(string path)
+        private byte[] FtpDownload(string path, int timeoutMs = 15000)
         {
-            var req = MakeFtp(path, WebRequestMethods.Ftp.DownloadFile);
-            using (var resp = (FtpWebResponse)req.GetResponse())
-            using (var ms = new MemoryStream())
+            return FtpWithPassiveFallback(passive =>
             {
-                resp.GetResponseStream().CopyTo(ms);
-                return ms.ToArray();
+                var req = MakeFtp(path, WebRequestMethods.Ftp.DownloadFile, passive, timeoutMs);
+                using (var resp = (FtpWebResponse)req.GetResponse())
+                using (var ms = new MemoryStream())
+                {
+                    resp.GetResponseStream().CopyTo(ms);
+                    return ms.ToArray();
+                }
+            });
+        }
+
+        private void FtpTestConnection(int timeoutMs = 6000)
+        {
+            var req = MakeFtp("/", WebRequestMethods.Ftp.PrintWorkingDirectory, ftpUsePassive, timeoutMs);
+            using (var resp = (FtpWebResponse)req.GetResponse()) { }
+        }
+
+        private bool FtpFileExists(string path, int timeoutMs = 4000)
+        {
+            try
+            {
+                var req = MakeFtp(path, WebRequestMethods.Ftp.GetFileSize, ftpUsePassive, timeoutMs);
+                using (var resp = (FtpWebResponse)req.GetResponse()) { return true; }
             }
+            catch { return false; }
+        }
+
+        private static string ParseFtpListName(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return "";
+            string s = line.Trim();
+            if (Regex.IsMatch(s, @"^total\s+\d+$", RegexOptions.IgnoreCase)) return "";
+            var unixMatch = Regex.Match(s, @"^[drwx\-lbcps]{10}\s+\d+\s+\S+\s+\S+\s+\d+\s+[A-Za-z]{3}\s+\d{1,2}\s+(?:\d{4}|\d{1,2}:\d{2})\s+(.+)$");
+            if (unixMatch.Success)
+            {
+                s = unixMatch.Groups[1].Value.Trim();
+            }
+            else
+            {
+                var dosMatch = Regex.Match(s, @"^\d{2}-\d{2}-\d{2,4}\s+\d{2}:\d{2}(?:AM|PM)?\s+(?:<DIR>|\d+)\s+(.+)$", RegexOptions.IgnoreCase);
+                if (dosMatch.Success) s = dosMatch.Groups[1].Value.Trim();
+            }
+            s = s.TrimEnd('/').Replace('\\', '/');
+            int slash = s.LastIndexOf('/');
+            if (slash >= 0) s = s.Substring(slash + 1);
+            if (s.Length == 0 || s == "." || s == "..") return "";
+            return s;
+        }
+
+        private List<string> FtpListNamesStrict(string dirPath, int timeoutMs = 8000)
+        {
+            return FtpWithPassiveFallback(passive =>
+            {
+                var names = new List<string>();
+                var req = MakeFtp(dirPath, WebRequestMethods.Ftp.ListDirectory, passive, timeoutMs);
+                using (var resp = (FtpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream()))
+                {
+                    string line;
+                    while ((line = sr.ReadLine()) != null)
+                    {
+                        string clean = ParseFtpListName(line);
+                        if (clean.Length == 0) continue;
+                        names.Add(clean);
+                    }
+                }
+                return names;
+            });
         }
 
         private void InstallAuroraGameDataAssets(string assetSrcDir)
@@ -1565,40 +2002,40 @@ namespace AnyLink360Installer
             }
         }
 
-        private List<string> FtpListNames(string dirPath)
+        private List<string> FtpListNames(string dirPath, int timeoutMs = 8000)
         {
-            var names = new List<string>();
             try
             {
-                var req = MakeFtp(dirPath, WebRequestMethods.Ftp.ListDirectory);
-                using (var resp = (FtpWebResponse)req.GetResponse())
-                using (var sr = new StreamReader(resp.GetResponseStream()))
-                {
-                    string line;
-                    while ((line = sr.ReadLine()) != null)
-                    {
-                        string clean = line.Trim().TrimEnd('/').Replace('\\', '/');
-                        int slash = clean.LastIndexOf('/');
-                        if (slash >= 0) clean = clean.Substring(slash + 1);
-                        if (clean.Length == 0 || clean == "." || clean == "..") continue;
-                        names.Add(clean);
-                    }
-                }
+                return FtpListNamesStrict(dirPath, timeoutMs);
             }
-            catch { }
-            return names;
+            catch
+            {
+                return new List<string>();
+            }
         }
 
         private void FtpCommand(string path, string method)
         {
-            var req = MakeFtp(path, method);
-            using (var r = (FtpWebResponse)req.GetResponse()) { }
+            FtpWithPassiveFallback(passive =>
+            {
+                var req = MakeFtp(path, method, passive);
+                using (var r = (FtpWebResponse)req.GetResponse()) { }
+                return true;
+            });
         }
 
         private void FtpDeleteFile(string path)
         {
-            var req = MakeFtp(path, WebRequestMethods.Ftp.DeleteFile);
-            try { using (var r = (FtpWebResponse)req.GetResponse()) { } } catch { }
+            try
+            {
+                FtpWithPassiveFallback(passive =>
+                {
+                    var req = MakeFtp(path, WebRequestMethods.Ftp.DeleteFile, passive);
+                    using (var r = (FtpWebResponse)req.GetResponse()) { }
+                    return true;
+                });
+            }
+            catch { }
         }
 
         private void SetProgress(int value)

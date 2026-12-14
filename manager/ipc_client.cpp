@@ -222,7 +222,9 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSetTitleException(NULL),
       m_pRemoveTitleException(NULL),
       m_pGetCurrentTitleId(NULL),
-      m_pSetGuideSuppress(NULL) {
+      m_pSetGuideSuppress(NULL),
+      m_pSetLsToDpad(NULL),
+      m_pGetLsToDpad(NULL) {
 }
 
 bool AnyLinkIpcClient::TryAttach() {
@@ -300,6 +302,8 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pRemoveTitleException  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_REMOVE_TITLE_EXCEPTION));
         m_pGetCurrentTitleId     = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_CURRENT_TITLE_ID));
         m_pSetGuideSuppress     = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_GUIDE_SUPPRESS));
+        m_pSetLsToDpad          = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_LS_TO_DPAD));
+        m_pGetLsToDpad          = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_LS_TO_DPAD));
 
         if (!m_pGetVersion || !m_pGetStatus) {
             m_attached = false;
@@ -591,6 +595,17 @@ bool AnyLinkIpcClient::SetRemapAxis(unsigned long axis, unsigned long source, un
 bool AnyLinkIpcClient::SetSwapAB(unsigned long enabled) {
     if (!m_attached || !m_pSetSwapAB) return false;
     __try { return m_pSetSwapAB(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::SetLsToDpad(unsigned long enabled) {
+    if (!m_attached || !m_pSetLsToDpad) return false;
+    __try { return m_pSetLsToDpad(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetLsToDpad(bool& outEnabled) {
+    outEnabled = false;
+    if (!m_attached || !m_pGetLsToDpad) return false;
+    __try { outEnabled = (m_pGetLsToDpad() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
 bool AnyLinkIpcClient::GetRemapExt(AnyLinkRemapExt& outExt) {

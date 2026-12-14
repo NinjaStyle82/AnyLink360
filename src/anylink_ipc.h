@@ -58,6 +58,8 @@ static const unsigned int ANYLINK_ORD_REMOVE_TITLE_EXCEPTION = 46u;
 static const unsigned int ANYLINK_ORD_GET_CURRENT_TITLE_ID   = 47u;
 static const unsigned int ANYLINK_ORD_SET_GUIDE_SUPPRESS     = 48u;
 static const unsigned int ANYLINK_ORD_SET_DS4_AUDIO          = 49u;
+static const unsigned int ANYLINK_ORD_SET_LS_TO_DPAD         = 50u;
+static const unsigned int ANYLINK_ORD_GET_LS_TO_DPAD         = 51u;
 
 #pragma pack(push, 4)
 
@@ -345,6 +347,8 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_RemoveTitleException(unsigned long tit
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetCurrentTitleId();
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetGuideSuppress(unsigned long suppress);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetDs4Audio(unsigned long enabled);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetLsToDpad(unsigned long enabled);
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetLsToDpad();
 
 #ifdef __cplusplus
 }
