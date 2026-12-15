@@ -43,6 +43,8 @@ Before installing, remove or disable other controller, Bluetooth, and USB audio 
 
 **Only use this version if you already have Peer Pressure and pploader installed.** The AnyLink installer does **not** install Peer Pressure or pploader.
 
+Peer Pressure and pploader are separate projects: [Peer Pressure](https://github.com/grimdoomer/Xbox360PeerPressure) and [pploader](https://github.com/proferabg/pploader).
+
 - Install Peer Pressure and pploader first.
 - Keep a USB stick with a working `pploader.ini` file, and back up your console.
 - The installer copies AnyLink to the Peer Pressure folder and adds it to the plugin list.
@@ -107,11 +109,20 @@ If AnyLink 360 helped you, you can support future updates on Ko-fi:
 
 ## Credits
 
-- **AmpJack**, **UsbdSecPatch**, **XInputCapsPatch**, and **hiddriver360**.
-- **t240.xex / 240p Dream**: https://github.com/Tupapa2712/xbox360-240p-plugin
-- **Peer Pressure** and **pploader**.
-- **linux-firmware** for Bluetooth firmware.
-- Everyone on Reddit and GitHub who tested builds and shared their reports.
+- **[t240.xex / 240p Dream](https://github.com/Tupapa2712/xbox360-240p-plugin)** (`Tupapa2712`) — 240p video and CRT-focused emulator frontend compatibility.
+- **[AmpJack](https://github.com/Roasted-Codes/AmpJack)** (`Roasted-Codes`) — Xbox controller and headset audio features.
+- **[UsbdSecPatch](https://github.com/InvoxiPlayGames/UsbdSecPatch)** (`InvoxiPlayGames`) — controller support on RGH/JTAG consoles.
+- **[XInputCapsPatch](https://github.com/dispew/XInputCapsPatch)** (`dispew`) — controller detection support.
+- **[hiddriver360](https://github.com/EinTim23/hiddriver360)** (`EinTim23`) — USB controller research.
+- **[linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git)** — Bluetooth firmware files.
+- **[Peer Pressure](https://github.com/grimdoomer/Xbox360PeerPressure)** (`grimdoomer`) and **[pploader](https://github.com/proferabg/pploader)** (`proferabg`) — experimental softmod and plugin loader.
+- **[XboxTLS](https://github.com/JakobRangel/XboxTLS)** (`Jakob Rangel`) and **[BearSSL](https://www.bearssl.org/)** (`Thomas Pornin`) — secure connection and file checking for the Manager updater.
+
+## Thanks
+
+- **[sebastian09781 — Blue360](https://github.com/sebastian09781/Blue360)**
+- **[TommyNps — bt360-main_clone_fix](https://github.com/TommyNps/bt360-main_clone_fix-1.0)**
+- Everyone on Reddit and GitHub who tested builds and shared logs, including the 360 Slim USB-only test with CSR 4.0 and PS4.
 
 ## Disclaimer
 
