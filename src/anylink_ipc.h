@@ -5,8 +5,23 @@ extern "C" {
 #endif
 
 static const unsigned int ANYLINK_IPC_MAGIC       = 0x414C3336u; // "AL36"
-static const unsigned int ANYLINK_IPC_VERSION     = 0x00030104u; // v3.1.4 (emulacion por titulo)
+// Protocolo de IPC estable entre las ramas 3.1.4/4.0/4.1. No cambiarlo sin
+// revisar la ABI: un Manager antiguo debe poder seguir conectandose al plugin
+// nuevo y viceversa (evita el falso "PLUGIN ON DISK - REBOOT CONSOLE").
+static const unsigned int ANYLINK_IPC_VERSION     = 0x00030104u; // protocolo 3.1.4
 static const unsigned int ANYLINK_IPC_MAX_DEVICES = 16u;
+
+// Version real del release (independiente del protocolo IPC). El Manager la
+// usa para comparar contra update.txt. Formato: MAJOR<<16 | MINOR<<8 | PATCH.
+static const unsigned int ANYLINK_RELEASE_VERSION = 0x00040100u; // 4.1.0
+static const char ANYLINK_RELEASE_VERSION_STR[] = "4.1.0";
+#define ANYLINK_RELEASE_VERSION_TEXT "4.1.0"
+
+// Variante de build reportada por el plugin activo.
+static const unsigned int ANYLINK_BUILD_VARIANT_UNKNOWN = 0u;
+static const unsigned int ANYLINK_BUILD_VARIANT_RGH     = 1u; // RGH/JTAG
+static const unsigned int ANYLINK_BUILD_VARIANT_XE      = 2u; // XeUnshackle/ABadAvatar
+static const unsigned int ANYLINK_BUILD_VARIANT_PEERPRESSURE = 3u; // Peer Pressure + pploader (experimental)
 
 // Ordinales fijos exportados por AnyLink360.xex (XexGetProcedureAddress)
 static const unsigned int ANYLINK_ORD_GET_VERSION           = 1u;
@@ -64,6 +79,9 @@ static const unsigned int ANYLINK_ORD_SET_VIBRATION_SCALE    = 52u;
 static const unsigned int ANYLINK_ORD_GET_VIBRATION_SCALE    = 53u;
 static const unsigned int ANYLINK_ORD_SET_IMPULSE_TRIGGERS   = 54u;
 static const unsigned int ANYLINK_ORD_GET_IMPULSE_TRIGGERS   = 55u;
+static const unsigned int ANYLINK_ORD_GET_RELEASE_VERSION    = 56u;
+static const unsigned int ANYLINK_ORD_GET_BUILD_VARIANT      = 57u;
+static const unsigned int ANYLINK_ORD_GET_PLUGIN_PATH        = 58u;
 
 #pragma pack(push, 4)
 
@@ -357,6 +375,12 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_SetVibrationScale(unsigned long percen
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetVibrationScale();
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetImpulseTriggers(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetImpulseTriggers();
+
+// Version del release, variante de build y ruta real del plugin cargado.
+// GetPluginPath devuelve la longitud escrita (0 si no se pudo obtener).
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetReleaseVersion();
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetBuildVariant();
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetPluginPath(char* outPath, unsigned long outSize);
 
 #ifdef __cplusplus
 }

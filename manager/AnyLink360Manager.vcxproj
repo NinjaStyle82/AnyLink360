@@ -34,13 +34,13 @@
       <StringPooling>true</StringPooling>
       <PreprocessorDefinitions>NDEBUG;_XBOX;XBOX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
-      <AdditionalIncludeDirectories>.;..\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>.;..\src;..\third_party\XboxTLS;..\third_party\XboxTLS\SSL;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalDependencies>d3d9.lib;xaudio2.lib;xmcore.lib;xapilib.lib;xboxkrnl.lib;xnet.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>..\third_party\XboxTLS\xboxtls_xbox.lib;d3d9.lib;xaudio2.lib;xmcore.lib;xapilib.lib;xboxkrnl.lib;xnet.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <StackReserveSize>262144</StackReserveSize>
       <StackCommitSize>262144</StackCommitSize>
     </Link>
@@ -62,16 +62,23 @@
     <ClInclude Include="ftp_server.h" />
     <ClInclude Include="i18n.h" />
     <ClInclude Include="ipc_client.h" />
+    <ClInclude Include="manager_https.h" />
+      <ClInclude Include="manager_update.h" />
+      <ClInclude Include="manager_firmware.h" />
     <ClInclude Include="layout_images.h" />
     <ClInclude Include="renderer.h" />
     <ClInclude Include="shaders_compiled.h" />
     <ClInclude Include="ui_audio.h" />
+    <ClInclude Include="update_trust_anchors.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="ftp_server.cpp" />
     <ClCompile Include="i18n.cpp" />
     <ClCompile Include="ipc_client.cpp" />
     <ClCompile Include="manager_app.cpp" />
+    <ClCompile Include="manager_https.cpp" />
+      <ClCompile Include="manager_update.cpp" />
+      <ClCompile Include="manager_firmware.cpp" />
     <ClCompile Include="renderer.cpp" />
     <ClCompile Include="stb_image_impl.cpp" />
     <ClCompile Include="ui_audio.cpp" />

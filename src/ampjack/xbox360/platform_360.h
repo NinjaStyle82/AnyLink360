@@ -44,6 +44,10 @@ void XaCallDpc(struct kdpc360 *dpc, void *context, void *arg1, void *arg2);
 
 /* sets up the call queue's DPC; needs ke_dpc and usbd filled in */
 void xa_usbd_calls_init(void);
+/* Modo compatible (kernels sin la direccion del DPC de Usbd): ejecuta las
+ * operaciones USBD directamente en el hilo que las pide en vez de encolarlas
+ * a un DPC de 17559. Usado por el puente xw en 17349/17489. */
+void xa_usbd_set_direct(int on);
 
 /* queue a transfer whose block is filled in; 0 or a negative error. Completion (or a
  * failure to queue) is reported through x->done and x->status. */
@@ -109,6 +113,7 @@ void aj_pad_free_slot(int slot);
 
 /* Wired GIP bridge */
 int  xw_bridge_init(void);
+void xw_bridge_set_compat_direct(int direct);
 u32  xw_bridge_match(const u8 *ifdesc, const u8 *devdesc);
 void xw_bridge_add_device(void *node);
 int  xw_bridge_is_device(void *node);

@@ -10,6 +10,7 @@
 #include <xtl.h>
 extern "C" {
     BOOLEAN __stdcall MmIsAddressValid(PVOID VirtualAddress);
+    DWORD   __stdcall XexGetModuleHandle(LPCSTR moduleName, PHANDLE hand);
 }
 #endif
 
@@ -204,6 +205,17 @@ bool Compat_HasConflict() {
 
 bool Compat_HasForeignHidDriver() {
     return g_foreignHid;
+}
+
+bool Compat_IsModuleLoaded(const char* moduleName) {
+#ifdef _XBOX
+    if (!moduleName || moduleName[0] == '\0') return false;
+    HANDLE h = NULL;
+    return (XexGetModuleHandle(moduleName, &h) >= 0 && h != NULL);
+#else
+    (void)moduleName;
+    return false;
+#endif
 }
 
 bool Compat_IsUsbdSecPatchActive() {

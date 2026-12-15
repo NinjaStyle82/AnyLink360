@@ -77,19 +77,28 @@ static bool IsNintendoOui(const u8 a[6]) {
     }
 }
 
-static bool NameHasXbox(const char* name) {    if (!name) return false;
-    static const char* kNeedle = "xbox";
+static bool NameHasAsciiNoCase(const char* name, const char* needle) {
+    if (!name || !needle || !needle[0]) return false;
     for (const char* p = name; *p; ++p) {
         int i = 0;
-        while (kNeedle[i] && p[i]) {
+        while (needle[i] && p[i]) {
             char c = p[i];
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-            if (c != kNeedle[i]) break;
+            if (c != needle[i]) break;
             ++i;
         }
-        if (!kNeedle[i]) return true;
+        if (!needle[i]) return true;
     }
     return false;
+}
+
+// Mandos que usan HOGP/BLE. Los Xbox One S / Series X|S y los Flydigi
+// Vader/Apex son los formatos que el decodificador HOGP entiende.
+static bool NameHasBleController(const char* name) {
+    return NameHasAsciiNoCase(name, "xbox") ||
+           NameHasAsciiNoCase(name, "vader") ||
+           NameHasAsciiNoCase(name, "flydigi") ||
+           NameHasAsciiNoCase(name, "apex");
 }
 
 static bool TryBleConnectXbox() {
@@ -98,7 +107,7 @@ static bool TryBleConnectXbox() {
     for (int i = 0; i < count; ++i) {
         const BleAdvInfo* a = BleLink_GetFound(i);
         if (!a || !a->hasName) continue;
-        if (!NameHasXbox(a->name)) continue;
+        if (!NameHasBleController(a->name)) continue;
         BleLink_StopScan();
         return BleHogp_StartConnect(a->addr, a->addrType);
     }
@@ -474,7 +483,7 @@ void BtStack::BindTransport(const BtStackTransport& transport) {
     hidTr.disconnectAcl      = HidDisconnectAclBridge;
     hidTr.requestAuth        = HidRequestAuthBridge;
     BtHid_BindTransport(hidTr);
-    BleLink_SetTransport(transport.sendHciCmd);
+    BleLink_SetTransport(transport.sendHciCmd, transport.sendHciCmdWait);
     BleHogp_SetTransport(transport.sendHciCmd, BleSendL2capBridge, transport.sendHciCmdWait);
     if (m_bleEnabled) {
         BleLink_StartScan();
@@ -495,7 +504,7 @@ void BtStack::SetBleEnabled(bool enabled) {
         }
         return;
     }
-    BleLink_SetTransport(m_transport.sendHciCmd);
+    BleLink_SetTransport(m_transport.sendHciCmd, m_transport.sendHciCmdWait);
     BleHogp_SetTransport(m_transport.sendHciCmd, BleSendL2capBridge, m_transport.sendHciCmdWait);
     BleLink_StartScan();
 }

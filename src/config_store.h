@@ -105,6 +105,9 @@ bool ParseBtMacString(const char* macStr, u8 outBdAddr[6]);
 // Orden: unidad de carga del plugin -> Hdd: -> Usb0: -> Usb1: -> IntMu:
 // CERO escrituras en \Device\Flash (NAND). Crea <Unidad>:\Apps\AnyLink 360 solo si no existe.
 bool ResolveAppsConfigDir(void* pluginModuleHandle, char* outDir, int outDirSize);
+// Ruta completa del XEX que cargo el plugin (ANSI, sin normalizar). La usa el
+// IPC de actualizacion para que el Manager sepa que archivo reemplazar.
+bool ExtractPluginLoadPath(void* pluginModuleHandle, char* outPath, int outPathSize);
 
 // Helpers de protección anti-bootloop (Capa 4 Fail-Safe: boot.lock)
 bool BootLockExists(const char* appsDir);

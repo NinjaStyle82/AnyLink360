@@ -4,6 +4,8 @@
 #include "i18n.h"
 #include "layout_images.h"
 #include "ftp_server.h"
+#include "manager_update.h"
+#include "manager_firmware.h"
 #include "stb_image.h"
 #include "../src/hid_parse.h"
 #include "../src/controller_layout.h"
@@ -176,8 +178,10 @@ enum AppScreen {
     SCREEN_TESTER = 8,
     SCREEN_KBM = 9,
     SCREEN_ANALOG = 10,
-    SCREEN_LAYOUTS = 11,
-    SCREEN_EXCEPTIONS = 12
+SCREEN_LAYOUTS = 11,
+SCREEN_EXCEPTIONS = 12,
+SCREEN_UPDATE = 13,
+SCREEN_FIRMWARE = 14
 };
 
 static DWORD WithAlpha(DWORD col, DWORD a) {
@@ -751,6 +755,15 @@ public:
 
     void Run() {
         ManagerLog("[MANAGER] Run enter");
+        AnyLinkUpdate_Init();
+        AnyLinkFirmware_Init();
+        {
+            char updateStartupMessage[320];
+            if (!AnyLinkUpdate_ProcessStagedSelfUpdate(updateStartupMessage, sizeof(updateStartupMessage))) {
+                ManagerLog("[UPDATE] No se pudo aplicar la actualizacion pendiente: %s",
+                           updateStartupMessage);
+            }
+        }
         __try {
             SyncAuroraAssetsToConsole();
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -831,6 +844,9 @@ public:
             UpdateKbmWizard();
             UpdateAnimations(dt);
             Ftp_Poll();
+            if (AnyLinkUpdate_HasPendingLaunch()) {
+                AnyLinkUpdate_LaunchPending();
+            }
             Render();
         }
 
@@ -1108,7 +1124,7 @@ private:
     enum CfgItemId {
         CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
         CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED, CFG_DS4_AUDIO,
-        CFG_FACTORY, CFG_EXIT, CFG_ITEM_COUNT
+        CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT, CFG_ITEM_COUNT
     };
 
     int HubItemCount() const { return m_advancedMode ? 6 : 5; }
@@ -1158,21 +1174,21 @@ private:
         return (i < 7) ? kSimple[i] : CTRL_DISCONNECT;
     }
 
-    int CfgItemCount() const { return m_advancedMode ? 12 : 8; }
+    int CfgItemCount() const { return m_advancedMode ? 14 : 10; }
 
     CfgItemId CfgItemAt(int i) const {
-        static const CfgItemId kFull[12] = {
+        static const CfgItemId kFull[14] = {
             CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
             CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE,
-            CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT
+            CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
-        static const CfgItemId kSimple[8] = {
+        static const CfgItemId kSimple[10] = {
             CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED,
-            CFG_SAVE, CFG_FACTORY, CFG_EXIT
+            CFG_SAVE, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
         if (i < 0) i = 0;
-        if (m_advancedMode) return (i < 12) ? kFull[i] : CFG_EXIT;
-        return (i < 8) ? kSimple[i] : CFG_EXIT;
+        if (m_advancedMode) return (i < 14) ? kFull[i] : CFG_EXIT;
+        return (i < 10) ? kSimple[i] : CFG_EXIT;
     }
 
     void ClampModeCursors() {
@@ -1469,6 +1485,42 @@ private:
         }
     }
 
+    void StartUpdateFromUi() {
+        if (AnyLinkFirmware_IsBusy()) {
+            ShowToast("Espera a que termine la descarga de firmware.");
+            return;
+        }
+        AnyLinkUpdatePluginInfo info;
+        memset(&info, 0, sizeof(info));
+        info.active = (m_attached && m_ipc.IsAttached());
+        if (info.active) {
+            m_ipc.GetPluginReleaseVersion(info.version);
+            m_ipc.GetPluginBuildVariant(info.variant);
+            m_ipc.GetPluginPath(info.path, sizeof(info.path));
+        }
+        AnyLinkUpdate_Start(info);
+        m_screen = SCREEN_UPDATE;
+        m_lastSubScreen = SCREEN_UPDATE;
+    }
+
+    void StartFirmwareFromUi() {
+        if (AnyLinkFirmware_IsBusy() || AnyLinkUpdate_IsBusy()) {
+            ShowToast("Espera a que termine la operacion actual.");
+            return;
+        }
+        char pluginPath[260];
+        pluginPath[0] = '\0';
+        if (m_attached) {
+            m_ipc.GetPluginPath(pluginPath, sizeof(pluginPath));
+        }
+        if (!AnyLinkFirmware_Start(pluginPath)) {
+            ShowToast("No se pudo iniciar la descarga de firmware.");
+            return;
+        }
+        m_screen = SCREEN_FIRMWARE;
+        m_lastSubScreen = SCREEN_FIRMWARE;
+    }
+
     void HandleInput(const InputState& in) {
         // Complete navigation lockout during Remap Wizard or single-button capture:
         // NO button (A, B, X, Y, D-Pad, LB/RB, sticks) may move menus or exit.
@@ -1500,6 +1552,49 @@ private:
         }
         if (m_screen == SCREEN_TESTER) {
             // El jugador se cambia con START+BACK mantenidos (ver UpdateAnimations).
+            return;
+        }
+        if (m_screen == SCREEN_FIRMWARE) {
+            if (!AnyLinkFirmware_IsBusy()) {
+                if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    m_screen = SCREEN_CONFIG;
+                    m_lastSubScreen = SCREEN_CONFIG;
+                    return;
+                }
+                if (in.pressA) {
+                    m_uiAudio.PlayClick();
+                    StartFirmwareFromUi();
+                    return;
+                }
+            }
+            return;
+        }
+        if (m_screen == SCREEN_UPDATE) {
+            if (!AnyLinkUpdate_IsBusy()) {
+                if (in.pressX) {
+                    const unsigned long cur = AnyLinkUpdate_GetManualVariant();
+                    const unsigned long next = (cur == ANYLINK_BUILD_VARIANT_RGH)
+                        ? ANYLINK_BUILD_VARIANT_XE
+                        : ((cur == ANYLINK_BUILD_VARIANT_XE)
+                            ? ANYLINK_BUILD_VARIANT_PEERPRESSURE
+                            : ((cur == ANYLINK_BUILD_VARIANT_PEERPRESSURE) ? 0u : ANYLINK_BUILD_VARIANT_RGH));
+                    AnyLinkUpdate_SetManualVariant(next);
+                    m_uiAudio.PlayClick();
+                    return;
+                }
+                if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    m_screen = SCREEN_CONFIG;
+                    m_lastSubScreen = SCREEN_CONFIG;
+                    return;
+                }
+                if (in.pressA) {
+                    m_uiAudio.PlayClick();
+                    StartUpdateFromUi();
+                    return;
+                }
+            }
             return;
         }
 
@@ -1556,7 +1651,8 @@ private:
             }
         }
 
-        if (!m_attached) {
+        if (!m_attached && m_screen != SCREEN_CONFIG && m_screen != SCREEN_UPDATE &&
+            m_screen != SCREEN_FIRMWARE) {
             // Sin plugin el Manager sigue siendo usable para reintentar o
             // salir; antes B no hacia nada y parecia colgado.
             if (in.pressB) {
@@ -1992,6 +2088,10 @@ private:
                 m_ds4Audio = !m_ds4Audio;
                 m_ipc.SetDs4Audio(m_ds4Audio ? 1u : 0u);
                 ShowToast(m_ds4Audio ? MText(MT_ADVANCED_ON) : MText(MT_ADVANCED_OFF));
+            } else if (item == CFG_UPDATE && in.pressA) {
+                StartUpdateFromUi();
+            } else if (item == CFG_FIRMWARE && in.pressA) {
+                StartFirmwareFromUi();
             } else if (in.pressA) {
                 if (item == CFG_SAVE) {
                     const bool ok = m_ipc.SaveConfig();
@@ -2081,7 +2181,7 @@ private:
         else if (m_screen == SCREEN_REMAP)     activeRow = m_remapCursor - m_remapScroll;
         else if (m_screen == SCREEN_EXCEPTIONS) activeRow = m_excCursor - m_excScroll;
         else if (m_screen == SCREEN_CONFIG)    activeRow = m_cfgCursor;
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 16; ++i) {
             const float t = (i == activeRow) ? 1.0f : 0.0f;
             m_rowLerp[i] = DampF(m_rowLerp[i], t, dt, 16.0f);
         }
@@ -2477,6 +2577,8 @@ private:
         else if (activeSub == SCREEN_EXCEPTIONS) title = "EMULACION POR TITULO";
         else if (activeSub == SCREEN_DIAG)      title = MText(MT_HUB_DIAG);
         else if (activeSub == SCREEN_CONFIG)    title = MText(MT_HUB_CONFIG);
+        else if (activeSub == SCREEN_UPDATE)    title = "ACTUALIZAR";
+        else if (activeSub == SCREEN_FIRMWARE)  title = "FIRMWARE";
 
         float hdrScale = ClampF(2.75f * u, 1.45f, 3.8f);
         float hdrY = py + 18.0f * u;
@@ -2488,7 +2590,9 @@ private:
         m_renderer.DrawLine2D(px + pw - 85.0f * u, divY, px + pw - 52.0f * u, divY - 14.0f * u, g_colPanelEdge, g_colPanelEdge);
         m_renderer.DrawLine2D(px + pw - 52.0f * u, divY - 14.0f * u, px + pw - 18.0f * u, divY - 14.0f * u, g_colPanelEdge, g_colPanelEdge);
 
-        if (!m_attached && activeSub != SCREEN_TESTER) {
+        if (!m_attached && activeSub != SCREEN_TESTER &&
+            activeSub != SCREEN_CONFIG && activeSub != SCREEN_UPDATE &&
+            activeSub != SCREEN_FIRMWARE) {
             float msgScale = ClampF(1.75f * u, 0.95f, 2.3f);
             float msgMaxW = pw - 56.0f * u;
             m_renderer.DrawBeveledPanel(px + 24.0f * u, py + 95.0f * u, pw - 48.0f * u, 128.0f * u,
@@ -2523,13 +2627,19 @@ private:
             RenderSubExceptions(px, py, pw, ph);
         } else if (activeSub == SCREEN_DIAG) {
             RenderSubDiag(px, py, pw, ph);
+        } else if (activeSub == SCREEN_UPDATE) {
+            RenderSubUpdate(px, py, pw, ph);
+        } else if (activeSub == SCREEN_FIRMWARE) {
+            RenderSubFirmware(px, py, pw, ph);
         } else {
             RenderSubConfig(px, py, pw, ph);
         }
 
         // Botones contextuales en el borde inferior seguro, alineados a la derecha
         float footerY = safeT + safeH - 18.0f * u;
-        if (activeSub != SCREEN_TESTER) {
+        if (activeSub != SCREEN_TESTER &&
+            !(activeSub == SCREEN_UPDATE && AnyLinkUpdate_IsBusy()) &&
+            !(activeSub == SCREEN_FIRMWARE && AnyLinkFirmware_IsBusy())) {
             m_renderer.DrawButtonPrompt(safeL + 16.0f * u, footerY, 'B', D3DCOLOR_ARGB(255, 215, 52, 42), MText(MT_PROMPT_BACK), u);
         }
         float promptRight = safeL + safeW;
@@ -2557,6 +2667,18 @@ private:
             DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48), "EXCLUIR / INCLUIR", u);
             DrawPromptRight(promptRight, footerY, 'X', D3DCOLOR_ARGB(255, 45, 130, 230), "QUITAR", u);
             DrawPromptRight(promptRight, footerY, 'Y', D3DCOLOR_ARGB(255, 225, 190, 38), "REFRESCAR", u);
+        } else if (activeSub == SCREEN_UPDATE) {
+            if (!AnyLinkUpdate_IsBusy()) {
+                DrawPromptRight(promptRight, footerY, 'X', D3DCOLOR_ARGB(255, 45, 130, 230),
+                                "VARIANTE", u);
+                DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48),
+                                "COMPROBAR", u);
+            }
+        } else if (activeSub == SCREEN_FIRMWARE) {
+            if (!AnyLinkFirmware_IsBusy()) {
+                DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48),
+                                "DESCARGAR", u);
+            }
         } else if (activeSub != SCREEN_TESTER && m_attached) {
             DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48), MText(MT_PROMPT_SELECT), u);
         }
@@ -2890,6 +3012,149 @@ private:
         }
     }
 
+    void RenderSubUpdate(float px, float py, float pw, float ph) {
+        const float u = m_renderer.GetUiScale();
+        AnyLinkUpdateSnapshot us;
+        AnyLinkUpdate_GetSnapshot(us);
+
+        const char* variant = "DESCONOCIDA";
+        if (us.variant == ANYLINK_BUILD_VARIANT_RGH) variant = "RGH/JTAG";
+        else if (us.variant == ANYLINK_BUILD_VARIANT_XE) variant = "XeUnshackle";
+        else if (us.variant == ANYLINK_BUILD_VARIANT_PEERPRESSURE) variant = "Peer Pressure (EXP.)";
+
+        char l1[160], l2[160], l3[160], l4[80], l5[160], l6[160];
+        _snprintf(l1, sizeof(l1) - 1, "MANAGER: v%s",
+                  us.currentManagerVersionText[0] ? us.currentManagerVersionText : ANYLINK_RELEASE_VERSION_STR);
+        if (us.currentPluginVersionText[0]) {
+            _snprintf(l2, sizeof(l2) - 1, "PLUGIN: v%s | %s",
+                      us.currentPluginVersionText, variant);
+        } else {
+            _snprintf(l2, sizeof(l2) - 1, "PLUGIN: %s | %s",
+                      us.pluginActive ? "ACTIVO" : "INACTIVO", variant);
+        }
+        const unsigned long mv = AnyLinkUpdate_GetManualVariant();
+        const char* mvText = (mv == ANYLINK_BUILD_VARIANT_RGH) ? "RGH"
+                           : ((mv == ANYLINK_BUILD_VARIANT_XE) ? "XE"
+                           : ((mv == ANYLINK_BUILD_VARIANT_PEERPRESSURE) ? "PP (EXP.)" : "AUTO"));
+        _snprintf(l3, sizeof(l3) - 1, "GITHUB RELEASES: %s | VARIANTE MANUAL: %s",
+                  us.latestVersionText[0] ? us.latestVersionText : "----", mvText);
+        _snprintf(l4, sizeof(l4) - 1, "PROGRESO: %lu%%", us.progress);
+        _snprintf(l5, sizeof(l5) - 1, "RUTA PLUGIN: %s", us.pluginPath[0] ? us.pluginPath : "----");
+        _snprintf(l6, sizeof(l6) - 1, "RUTA MANAGER: %s", us.managerPath[0] ? us.managerPath : "----");
+        l1[sizeof(l1) - 1] = l2[sizeof(l2) - 1] = l3[sizeof(l3) - 1] = '\0';
+        l4[sizeof(l4) - 1] = l5[sizeof(l5) - 1] = l6[sizeof(l6) - 1] = '\0';
+
+        const float boxX = px + 20.0f * u;
+        const float boxW = pw - 40.0f * u;
+        const float boxY = py + 64.0f * u;
+        const float boxH = ph - 78.0f * u;
+        m_renderer.DrawBeveledPanel(boxX, boxY, boxW, boxH, 10.0f * u, 10.0f * u,
+                                    D3DCOLOR_ARGB(205, 6, 30, 10), D3DCOLOR_ARGB(225, 3, 18, 6),
+                                    g_colPanelEdge, g_colPanelSheen);
+
+        const float tx = boxX + 16.0f * u;
+        const float tw = boxW - 32.0f * u;
+        const float scale = ClampF(1.55f * u, 0.90f, 2.15f);
+        float y = boxY + 14.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale, g_colTextLight, l1); y += 30.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale, g_colTextLight, l2); y += 30.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale, g_colLimeTop, l3); y += 36.0f * u;
+
+        D3DCOLOR statusCol = g_colTextLight;
+        if (us.state == ANYLINK_UPDATE_ERROR) statusCol = D3DCOLOR_ARGB(255, 255, 110, 90);
+        else if (us.state == ANYLINK_UPDATE_UP_TO_DATE) statusCol = g_colLimeTop;
+        else if (us.state == ANYLINK_UPDATE_READY || us.state == ANYLINK_UPDATE_DONE_REBOOT) statusCol = D3DCOLOR_ARGB(255, 255, 225, 110);
+
+        m_renderer.DrawTextWrapped(tx, y, tw, scale, scale * 1.35f, statusCol,
+                                   us.message[0] ? us.message : "Listo para comprobar actualizaciones.",
+                                   4);
+        y += 110.0f * u;
+
+        const float barX = tx;
+        const float barY = y;
+        const float barW = tw - 92.0f * u;
+        const float barH = 14.0f * u;
+        m_renderer.DrawRectSolid(barX, barY, barW, barH, D3DCOLOR_ARGB(255, 12, 38, 18));
+        float fillW = barW * static_cast<float>(us.progress % 101u) / 100.0f;
+        if (fillW > 0.0f) {
+            m_renderer.DrawRectSolid(barX, barY, fillW, barH,
+                                     us.state == ANYLINK_UPDATE_ERROR
+                                         ? D3DCOLOR_ARGB(255, 220, 65, 45)
+                                         : D3DCOLOR_ARGB(255, 80, 215, 70));
+        }
+        m_renderer.DrawTextTruncated(barX + barW + 10.0f * u, barY - 2.0f * u, 82.0f * u,
+                                     scale, g_colTextLight, l4);
+        y += 38.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale * 0.88f, g_colTextDim, l5); y += 24.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale * 0.88f, g_colTextDim, l6);
+    }
+
+    void RenderSubFirmware(float px, float py, float pw, float ph) {
+        const float u = m_renderer.GetUiScale();
+        AnyLinkFirmwareSnapshot fs;
+        AnyLinkFirmware_GetSnapshot(fs);
+
+        char l1[200], l2[220], l3[260], l4[80];
+        _snprintf(l1, sizeof(l1) - 1, "FIRMWARE: GitHub Releases");
+        if (fs.versionText[0]) {
+            _snprintf(l2, sizeof(l2) - 1, "PACK: v%s | ARCHIVOS: %lu",
+                      fs.versionText, fs.fileCount);
+        } else {
+            _snprintf(l2, sizeof(l2) - 1, "PACK: ---- | ARCHIVOS: ----");
+        }
+        _snprintf(l3, sizeof(l3) - 1, "DESTINO: %s",
+                  fs.firmwareDir[0] ? fs.firmwareDir : "Apps\\AnyLink 360\\firmware");
+        _snprintf(l4, sizeof(l4) - 1, "PROGRESO: %lu%%", fs.progress);
+        l1[sizeof(l1) - 1] = l2[sizeof(l2) - 1] = l3[sizeof(l3) - 1] = '\0';
+        l4[sizeof(l4) - 1] = '\0';
+
+        const float boxX = px + 20.0f * u;
+        const float boxW = pw - 40.0f * u;
+        const float boxY = py + 64.0f * u;
+        const float boxH = ph - 78.0f * u;
+        m_renderer.DrawBeveledPanel(boxX, boxY, boxW, boxH, 10.0f * u, 10.0f * u,
+                                    D3DCOLOR_ARGB(205, 6, 30, 10), D3DCOLOR_ARGB(225, 3, 18, 6),
+                                    g_colPanelEdge, g_colPanelSheen);
+
+        const float tx = boxX + 16.0f * u;
+        const float tw = boxW - 32.0f * u;
+        const float scale = ClampF(1.55f * u, 0.90f, 2.15f);
+        float y = boxY + 14.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale, g_colTextLight, l1); y += 30.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale, g_colLimeTop, l2); y += 30.0f * u;
+        m_renderer.DrawTextTruncated(tx, y, tw, scale * 0.88f, g_colTextDim, l3); y += 34.0f * u;
+
+        D3DCOLOR statusCol = g_colTextLight;
+        if (fs.state == ANYLINK_FIRMWARE_ERROR) statusCol = D3DCOLOR_ARGB(255, 255, 110, 90);
+        else if (fs.state == ANYLINK_FIRMWARE_DONE_REBOOT) statusCol = D3DCOLOR_ARGB(255, 255, 225, 110);
+
+        m_renderer.DrawTextWrapped(tx, y, tw, scale, scale * 1.35f, statusCol,
+                                   fs.message[0] ? fs.message : "Listo para descargar firmware.",
+                                   4);
+        y += 112.0f * u;
+
+        const float barX = tx;
+        const float barY = y;
+        const float barW = tw - 92.0f * u;
+        const float barH = 14.0f * u;
+        m_renderer.DrawRectSolid(barX, barY, barW, barH, D3DCOLOR_ARGB(255, 12, 38, 18));
+        float fillW = barW * static_cast<float>(fs.progress % 101u) / 100.0f;
+        if (fillW > 0.0f) {
+            m_renderer.DrawRectSolid(barX, barY, fillW, barH,
+                                     fs.state == ANYLINK_FIRMWARE_ERROR
+                                         ? D3DCOLOR_ARGB(255, 220, 65, 45)
+                                         : D3DCOLOR_ARGB(255, 80, 215, 70));
+        }
+        m_renderer.DrawTextTruncated(barX + barW + 10.0f * u, barY - 2.0f * u, 82.0f * u,
+                                     scale, g_colTextLight, l4);
+        y += 38.0f * u;
+        m_renderer.DrawTextWrapped(tx, y, tw, scale * 0.78f, scale * 1.15f, g_colTextDim,
+                                   "Solo firmware redistribuible (Realtek/Broadcom). "
+                                   "El Xbox Wireless Adapter 02FE/02E6 se instala solo "
+                                   "desde el instalador de PC.",
+                                   2);
+    }
+
     void RenderSubConfig(float px, float py, float pw, float ph) {
         const float u = m_renderer.GetUiScale();
         const int cfgCount = CfgItemCount();
@@ -2968,6 +3233,54 @@ private:
                     label = MText(MT_CFG_FACTORY_RESET);
                     badge = confirmPending ? "CONFIRM [A]" : "[ALL + BT]";
                     break;
+                case CFG_UPDATE: {
+                    label = "ACTUALIZAR (GITHUB)";
+                    AnyLinkUpdateSnapshot us;
+                    AnyLinkUpdate_GetSnapshot(us);
+                    static char updBadge[32];
+                    if (us.state == ANYLINK_UPDATE_CHECKING ||
+                        us.state == ANYLINK_UPDATE_DOWNLOADING ||
+                        us.state == ANYLINK_UPDATE_VERIFYING ||
+                        us.state == ANYLINK_UPDATE_INSTALLING) {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "%lu%%", us.progress);
+                    } else if (us.state == ANYLINK_UPDATE_READY) {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "REINICIANDO");
+                    } else if (us.state == ANYLINK_UPDATE_DONE_REBOOT) {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "REINICIAR");
+                    } else if (us.state == ANYLINK_UPDATE_ERROR) {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "ERROR");
+                    } else if (us.state == ANYLINK_UPDATE_UP_TO_DATE) {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "OK");
+                    } else {
+                        _snprintf(updBadge, sizeof(updBadge) - 1, "GITHUB");
+                    }
+                    updBadge[sizeof(updBadge) - 1] = '\0';
+                    badge = updBadge;
+                    break;
+                }
+                case CFG_FIRMWARE: {
+                    label = "FIRMWARE (GITHUB)";
+                    AnyLinkFirmwareSnapshot fw;
+                    AnyLinkFirmware_GetSnapshot(fw);
+                    static char fwBadge[32];
+                    if (fw.state == ANYLINK_FIRMWARE_CHECKING ||
+                        fw.state == ANYLINK_FIRMWARE_DOWNLOADING ||
+                        fw.state == ANYLINK_FIRMWARE_VERIFYING ||
+                        fw.state == ANYLINK_FIRMWARE_INSTALLING) {
+                        _snprintf(fwBadge, sizeof(fwBadge) - 1, "%lu%%", fw.progress);
+                    } else if (fw.state == ANYLINK_FIRMWARE_DONE_REBOOT) {
+                        _snprintf(fwBadge, sizeof(fwBadge) - 1, "REINICIAR");
+                    } else if (fw.state == ANYLINK_FIRMWARE_ERROR) {
+                        _snprintf(fwBadge, sizeof(fwBadge) - 1, "ERROR");
+                    } else if (fw.versionText[0]) {
+                        _snprintf(fwBadge, sizeof(fwBadge) - 1, "v%s", fw.versionText);
+                    } else {
+                        _snprintf(fwBadge, sizeof(fwBadge) - 1, "GITHUB");
+                    }
+                    fwBadge[sizeof(fwBadge) - 1] = '\0';
+                    badge = fwBadge;
+                    break;
+                }
                 case CFG_EXIT:
                     label = MText(MT_CFG_EXIT);
                     badge = MText(MT_PRESS_A);
@@ -5752,7 +6065,7 @@ private:
     float m_subLerp;
     float m_listKick;
     float m_hubBarLerp[6];
-    float m_rowLerp[12];
+    float m_rowLerp[16];
     float m_vuLeftSmooth;
     float m_vuRightSmooth;
     float m_vuMicSmooth;

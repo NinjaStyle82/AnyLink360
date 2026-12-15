@@ -228,7 +228,10 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSetVibrationScale(NULL),
       m_pGetVibrationScale(NULL),
       m_pSetImpulseTriggers(NULL),
-      m_pGetImpulseTriggers(NULL) {
+      m_pGetImpulseTriggers(NULL),
+      m_pGetReleaseVersion(NULL),
+      m_pGetBuildVariant(NULL),
+      m_pGetPluginPath(NULL) {
 }
 
 bool AnyLinkIpcClient::TryAttach() {
@@ -312,6 +315,9 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pGetVibrationScale    = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_VIBRATION_SCALE));
         m_pSetImpulseTriggers   = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_IMPULSE_TRIGGERS));
         m_pGetImpulseTriggers   = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_IMPULSE_TRIGGERS));
+        m_pGetReleaseVersion    = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_RELEASE_VERSION));
+        m_pGetBuildVariant      = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_BUILD_VARIANT));
+        m_pGetPluginPath        = reinterpret_cast<FnStrUlong>(ResolveProc(hMod, ANYLINK_ORD_GET_PLUGIN_PATH));
 
         if (!m_pGetVersion || !m_pGetStatus) {
             m_attached = false;
@@ -643,6 +649,31 @@ bool AnyLinkIpcClient::GetImpulseTriggers(bool& outEnabled) {
     outEnabled = true;
     if (!m_attached || !m_pGetImpulseTriggers) return false;
     __try { outEnabled = (m_pGetImpulseTriggers() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetPluginReleaseVersion(unsigned long& outVersion) {
+    outVersion = 0u;
+    if (!m_attached || !m_pGetReleaseVersion) return false;
+    __try { outVersion = m_pGetReleaseVersion(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetPluginBuildVariant(unsigned long& outVariant) {
+    outVariant = 0u;
+    if (!m_attached || !m_pGetBuildVariant) return false;
+    __try { outVariant = m_pGetBuildVariant(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetPluginPath(char* outPath, unsigned long outSize) {
+    if (!outPath || outSize < 2u) return false;
+    outPath[0] = '\0';
+    if (!m_attached || !m_pGetPluginPath) return false;
+    __try {
+        return (m_pGetPluginPath(outPath, outSize) != 0u);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        m_attached = false;
+        outPath[0] = '\0';
+        return false;
+    }
 }
 
 bool AnyLinkIpcClient::GetRemapExt(AnyLinkRemapExt& outExt) {

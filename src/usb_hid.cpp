@@ -192,6 +192,9 @@ struct HidUsbSlot {
     u8    ps5UseVibV2;
     u8    rumbleLogged;
     u8    kbmLogged;
+    u8    switchFull;      // Switch Pro: ya llegaron reportes 0x30 (modo completo)
+    u8    switchCounter;   // contador del output report 0x01
+    DWORD switchRetryMs;   // ultimo reintento de 03 30 por USB
     u16   ps5FwVersion;
     u16   lastLeftMotor;
     u16   lastRightMotor;
@@ -333,6 +336,7 @@ static volatile LONG g_initialized = 0;
 static volatile LONG g_enabled = 0;
 static volatile LONG g_genericMode = 0;
 static volatile LONG g_keyboardMouse = 0;
+static volatile LONG g_preserveNativeMouse = 0;
 static volatile LONG g_ds4AudioEnabled = 0; // experimental: audio jack DS4/DualSense por USB
 static u32 g_ds4TonePhase = 0;              // fase del tono de prueba (solo hilo trabajador)
 static AudioCapture* g_audioCapture = NULL; // PCM real de la consola (48 kHz stereo)
@@ -694,37 +698,67 @@ static void BuildDefaultName(HidUsbSlot& s) {
     s.name[sizeof(s.name) - 1] = '\0';
 }
 
-// Handshake USB del Switch Pro: envia 80 02, 80 04 y output report 0x01 con
-// subcomando 03 30 (full report mode). Prefiere Interrupt OUT (epOut) y cae a
+// Reporte de salida 0x01 del Switch Pro por USB. Debe llevar el cuerpo
+// completo de 48 bytes (contador, 8 de rumble, subcomando, argumento y
+// relleno). El firmware del Vader 4 Pro (y algunos Pro Controller) ignora
+// los reportes cortos de 11/12 bytes y sigue en modo de emparejamiento,
+// apagandose a los pocos segundos.
+static bool SendSwitchProSubcmdUsb(HidUsbSlot& s, u8 subcmd, u8 arg) {
+    if (!s.device) return false;
+    const u8 counter = static_cast<u8>(s.switchCounter++ & 0x0Fu);
+    if (s.epOut != 0u) {
+        u8 pkt[49];
+        memset(pkt, 0, sizeof(pkt));
+        pkt[0] = 0x01u;        // report ID
+        pkt[1] = counter;
+        pkt[10] = subcmd;
+        pkt[11] = arg;
+        return SendInterruptOut(s, pkt, sizeof(pkt), 900);
+    }
+
+    u8 body[48];
+    memset(body, 0, sizeof(body));
+    body[0] = counter;
+    body[9] = subcmd;
+    body[10] = arg;
+    memcpy(s.ctrlData, body, sizeof(body));
+    return CtrlTransfer(s, 0x21u, 0x09u, 0x0201u, s.ifNum, sizeof(body), s.ctrlData, 1000);
+}
+
+// Handshake USB del Switch Pro: envia 80 02, 80 04, y luego los subcomandos
+// completos de modo de reporte y LED. Prefiere Interrupt OUT (epOut) y cae a
 // control EP0 si el mando no expone endpoint OUT.
 static void SendSwitchProHandshake(HidUsbSlot& s) {
     static const u8 kHs02[2] = { 0x80u, 0x02u };
     static const u8 kHs04[2] = { 0x80u, 0x04u };
-    static const u8 kMode30[12] = {
-        0x01u, 0x00u,
-        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
-        0x03u, 0x30u
-    };
 
     if (s.epOut != 0u) {
         SendInterruptOut(s, kHs02, 2u, 600);
         Sleep(40);
         SendInterruptOut(s, kHs04, 2u, 600);
         Sleep(40);
-        SendInterruptOut(s, kMode30, 12u, 800);
-        return;
+    } else {
+        memcpy(s.ctrlData, kHs02, 2u);
+        CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 1u, s.ctrlData, 700);
+        s.ctrlData[0] = 0x80u;
+        s.ctrlData[1] = 0x04u;
+        CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 2u, s.ctrlData, 700);
     }
 
-    memcpy(s.ctrlData, kHs02, 2u);
-    CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 1u, s.ctrlData, 700);
-    s.ctrlData[0] = 0x80u;
-    s.ctrlData[1] = 0x04u;
-    CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 2u, s.ctrlData, 700);
+    SendSwitchProSubcmdUsb(s, 0x48u, 0x01u); // habilitar vibracion
+    Sleep(20);
+    SendSwitchProSubcmdUsb(s, 0x03u, 0x30u); // input report mode: full 0x30
+    Sleep(20);
+    SendSwitchProSubcmdUsb(s, 0x30u, 0x01u); // LED jugador 1
+}
 
-    memset(s.ctrlData, 0, 11u);
-    s.ctrlData[9]  = 0x03u; // subcomando: input report mode
-    s.ctrlData[10] = 0x30u; // standard full report
-    CtrlTransfer(s, 0x21u, 0x09u, 0x0201u, s.ifNum, 11u, s.ctrlData, 900);
+// Reintento ligero: solo el subcomando de modo completo. Se llama desde el
+// hilo pasivo hasta que llegue el primer reporte 0x30.
+static void RetrySwitchProMode(HidUsbSlot& s, DWORD now) {
+    if (s.info.family != HID_FAMILY_SWITCH_PRO || s.switchFull != 0u) return;
+    if (s.switchRetryMs != 0u && (now - s.switchRetryMs) < 1000u) return;
+    s.switchRetryMs = now ? now : 1u;
+    SendSwitchProSubcmdUsb(s, 0x03u, 0x30u);
 }
 
 static bool RunInitSequence(HidUsbSlot& s) {
@@ -858,6 +892,28 @@ static bool RunInitSequence(HidUsbSlot& s) {
             s.info.pid = s.pid;
             parsed = true;
             LogInfo("[HID-USB] slot %d: mando 360 por HID (%04X:%04X), layout XInput.",
+                    SlotIndex(&s), static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid));
+        }
+        // Flydigi Vader/Apex: interfaz HID vendor 2 con reporte propietario V1.
+        // El descriptor no expone Home ni los campos con usages estandar; se
+        // decodifica con la tabla conocida. En el modo XInput del mando
+        // (045E:028E) esta interfaz tambien existe y permite que el mando
+        // funcione en consolas cuyo driver XInput nativo es demasiado antiguo.
+        const bool flydigiVendorIf = (s.ifNum == 2u) &&
+            ((s.vid == 0x04B4u && s.pid == 0x2412u) ||
+             (s.vid == 0x045Eu && s.pid == 0x028Eu));
+        if (flydigiVendorIf) {
+            memset(&s.info, 0, sizeof(s.info));
+            s.info.kind = HID_KIND_GAMEPAD;
+            s.info.hasReportIds = 1u;
+            s.info.family = HID_FAMILY_FLYDIGI;
+            s.info.brand = HID_BRAND_GENERIC;
+            s.info.model = HID_MODEL_GENERIC;
+            s.info.protocol = HID_PROTO_GENERIC;
+            s.info.vid = s.vid;
+            s.info.pid = s.pid;
+            parsed = true;
+            LogInfo("[HID-USB] slot %d: Flydigi vendor if=2 (%04X:%04X), layout V1.",
                     SlotIndex(&s), static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid));
         }
         if (s.subClass == 0x01u && (s.protocol == 0x01u || s.protocol == 0x02u) &&
@@ -1215,6 +1271,10 @@ static void DecodePendingReports(HidUsbSlot& s) {
             HidPadState st;
             memset(&st, 0, sizeof(st));
             if (Hid_DecodeGamepad(s.info, data, len, st)) {
+                if (s.info.family == HID_FAMILY_SWITCH_PRO && len >= 1u &&
+                    data[0] == 0x30u) {
+                    s.switchFull = 1u;
+                }
                 const u8 knownBatt = Hid_ExtractKnownBattery(s.vid, s.pid, s.info, data, len);
                 if (knownBatt != 0xFFu) st.battery = knownBatt;
                 Remap_Apply(st);
@@ -1634,6 +1694,8 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
 
     if (InterlockedCompareExchange(&s.ready, 0, 0) != 0) {
         DecodePendingReports(s);
+        if (s.info.family == HID_FAMILY_SWITCH_PRO)
+            RetrySwitchProMode(s, now);
         ServiceWatchdog(s, now);
         ServiceSlotRumble(s, now);
         ServiceSlotDs4Audio(s);
@@ -1872,7 +1934,8 @@ bool HidUsb_Initialize() {
         // desconectarlo/reconectarlo). Si esta desactivada, nunca se reclama.
         g_enabled = g_wantEnabled;
         g_genericMode = g_wantGeneric;
-        g_keyboardMouse = g_wantKbm;
+        g_keyboardMouse = g_wantKbm &&
+            (InterlockedCompareExchange(&g_preserveNativeMouse, 0, 0) == 0);
         g_generation = 0;
         g_slotLimitPending = 0;
 
@@ -1993,6 +2056,9 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
         // Con la configuracion por defecto (hid_enabled=1) los mandos conocidos
         // se reclaman; si el usuario la desactiva, se dejan al driver nativo.
         if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0) return false;
+        const bool kbmAllowed =
+            (InterlockedCompareExchange(&g_keyboardMouse, 0, 0) != 0) &&
+            (InterlockedCompareExchange(&g_preserveNativeMouse, 0, 0) == 0);
 
         const bool isXinput = (ifDesc[5] == 0xFFu && ifDesc[6] == 0x5Du && ifDesc[7] == 0x01u);
         const bool isGip    = false; // Handled exclusively by AmpJack GIP driver
@@ -2002,7 +2068,7 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
                 vid, pid, dd->bDeviceClass,
                 ifDesc[5], ifDesc[6], ifDesc[7], ifDesc[2],
                 InterlockedCompareExchange(&g_genericMode, 0, 0) != 0,
-                InterlockedCompareExchange(&g_keyboardMouse, 0, 0) != 0,
+                kbmAllowed,
                 IsNotedAudioDevice(vid, pid),
                 Compat_IsUsbdSecPatchActive())) {
             return false;
@@ -2017,7 +2083,7 @@ bool HidUsb_MatchInterface(const u8* ifDesc, const void* devDesc) {
         if (!isXinput && !isGip && !isXid) {
             const bool isKbm = ((sub == 0x01u || sub == 0x00u) && (proto == 0x01u || proto == 0x02u));
             if (isKbm) {
-                if (InterlockedCompareExchange(&g_keyboardMouse, 0, 0) == 0) return false;
+                if (!kbmAllowed) return false;
             } else {
                 const bool known = IsKnownGamepadVid(vid);
                 if (!known && InterlockedCompareExchange(&g_genericMode, 0, 0) == 0) return false;
@@ -2230,6 +2296,9 @@ void HidUsb_AddDevice(void* device) {
         slot->ps5UseVibV2 = 0u;
         slot->rumbleLogged = 0u;
         slot->kbmLogged = 0u;
+        slot->switchFull = 0u;
+        slot->switchCounter = 0u;
+        slot->switchRetryMs = 0u;
         slot->ps5FwVersion = 0u;
         slot->lastLeftMotor = 0u;
         slot->lastRightMotor = 0u;
@@ -2456,6 +2525,16 @@ void HidUsb_SetKeyboardMouse(bool enabled) {
     InterlockedExchange(&g_keyboardMouse, enabled ? 1 : 0);
 }
 
+void HidUsb_SetPreserveNativeMouse(bool preserve) {
+    InterlockedExchange(&g_preserveNativeMouse, preserve ? 1 : 0);
+    if (preserve) {
+        InterlockedExchange(&g_keyboardMouse, 0);
+    } else {
+        InterlockedExchange(&g_keyboardMouse,
+                            InterlockedCompareExchange(&g_wantKbm, 0, 0) ? 1 : 0);
+    }
+}
+
 bool HidUsb_GetKeyboardMouse() {
     return InterlockedCompareExchange(&g_wantKbm, 0, 0) != 0 ||
            InterlockedCompareExchange(&g_keyboardMouse, 0, 0) != 0;
@@ -2493,6 +2572,7 @@ void HidUsb_BindAudioCapture(AudioCapture*) {}
 void HidUsb_SetGenericMode(bool) {}
 bool HidUsb_GetGenericMode() { return false; }
 void HidUsb_SetKeyboardMouse(bool) {}
+void HidUsb_SetPreserveNativeMouse(bool) {}
 bool HidUsb_GetKeyboardMouse() { return false; }
 
 #endif

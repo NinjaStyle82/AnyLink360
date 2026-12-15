@@ -216,6 +216,7 @@ static const HidProfileEntry kHidProfiles[] = {
     { 0x2E8Au, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // RP2040 / GP2040-CE Hitbox
     { 0x0C12u, 0x0000u, HID_BRAND_BROOK,   HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // ZeroPlus / Brook
     { 0x04B4u, 0x2412u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // Flydigi Vader / Apex 2.4G
+    { 0xD7D7u, 0x0041u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_FLYDIGI }, // Flydigi Vader 4 Pro BLE
     { 0x2F24u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }  // Flydigi
 };
 
@@ -301,6 +302,7 @@ const char* Hid_FamilyName(u8 family) {
         case HID_FAMILY_XBOX_BT:    return "Xbox BT";
         case HID_FAMILY_XBOX_XID:   return "Xbox Classic XID";
         case HID_FAMILY_WII_REMOTE: return "Wii Remote";
+        case HID_FAMILY_FLYDIGI:    return "Flydigi";
         default:                    return "HID";
     }
 }
@@ -1338,6 +1340,136 @@ bool DecodeXInput(const u8* report, u16 len, HidPadState& pad) {
     return true;
 }
 
+// Flydigi Vader/Apex DInput por USB (interfaz vendor 2). El reporte V1 ocupa
+// 32 bytes; los ejes y botones son los documentados por SDL/OpenJoystickDriver:
+//   data[9]  = hat + A/B/Back/X, data[10] = Y/Start/LB/RB/L3/R3,
+//   data[8]  bit 0x08 = Home/Guide,
+//   data[17/19] = stick izquierdo, data[21/22] = stick derecho,
+//   data[23/24] = LT/RT.
+static bool DecodeFlydigiV1Internal(const u8* r, u16 len, HidPadState& pad) {
+    if (!r || len < 25u) return false;
+    if (r[0] != 0x04u && r[0] != 0xFEu) return false;
+
+    u16 buttons = 0;
+    u32 raw = 0;
+    const u8 hatNibble = static_cast<u8>(r[9] & 0x0Fu);
+    u8 hat = 0xFF;
+    switch (hatNibble) {
+        case 0x01u: hat = 0; break; // arriba
+        case 0x03u: hat = 1; break; // arriba-derecha
+        case 0x02u: hat = 2; break; // derecha
+        case 0x06u: hat = 3; break; // abajo-derecha
+        case 0x04u: hat = 4; break; // abajo
+        case 0x0Cu: hat = 5; break; // abajo-izquierda
+        case 0x08u: hat = 6; break; // izquierda
+        case 0x09u: hat = 7; break; // arriba-izquierda
+        default: hat = 0xFF; break;
+    }
+    if (hat != 0xFF) ApplyDpadState(hat, buttons, hat);
+
+    if (r[9] & 0x10u) { buttons |= kPadA;    raw |= RAW_CROSS; }
+    if (r[9] & 0x20u) { buttons |= kPadB;    raw |= RAW_CIRCLE; }
+    if (r[9] & 0x40u) { buttons |= kPadBack; raw |= RAW_SELECT; }
+    if (r[9] & 0x80u) { buttons |= kPadX;    raw |= RAW_SQUARE; }
+    if (r[10] & 0x01u) { buttons |= kPadY;    raw |= RAW_TRIANGLE; }
+    if (r[10] & 0x02u) { buttons |= kPadStart; raw |= RAW_START; }
+    if (r[10] & 0x04u) { buttons |= kPadLB;    raw |= RAW_L1; }
+    if (r[10] & 0x08u) { buttons |= kPadRB;    raw |= RAW_R1; }
+    if (r[10] & 0x40u) { buttons |= kPadLThumb; raw |= RAW_L3; }
+    if (r[10] & 0x80u) { buttons |= kPadRThumb; raw |= RAW_R3; }
+    if (r[8] & 0x08u)  { buttons |= kPadGuide; raw |= RAW_HOME; }
+
+    // Botones extra M1-M4 y C/Z: se exponen como bits crudos 20..25 para que
+    // el asistente de mapeo pueda capturarlos. Los bits 16..19 son la cruceta.
+    if (r[7] & 0x04u) raw |= (1u << 20); // M1
+    if (r[7] & 0x08u) raw |= (1u << 21); // M2
+    if (r[7] & 0x10u) raw |= (1u << 22); // M3
+    if (r[7] & 0x20u) raw |= (1u << 23); // M4
+    if (r[7] & 0x01u) raw |= (1u << 24); // C
+    if (r[7] & 0x02u) raw |= (1u << 25); // Z
+
+    const short lx = ScaleCentered(r[17], 0, 255);
+    const short ly = InvertAxis(ScaleCentered(r[19], 0, 255));
+    const short rx = ScaleCentered(r[21], 0, 255);
+    const short ry = InvertAxis(ScaleCentered(r[22], 0, 255));
+    const u8 lt = r[23];
+    const u8 rt = r[24];
+    if (lt > 32u) raw |= RAW_L2;
+    if (rt > 32u) raw |= RAW_R2;
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons = buttons;
+    pad.rawButtons = raw;
+    pad.leftTrigger = lt;
+    pad.rightTrigger = rt;
+    pad.leftX = lx;
+    pad.leftY = ly;
+    pad.rightX = rx;
+    pad.rightY = ry;
+    pad.hat = hat;
+    pad.battery = 0xFF;
+    pad.valid = 1;
+    return true;
+}
+
+// Flydigi Vader 4 Pro por Bluetooth (BLE/HOGP, D7D7:0041). Reporte 0x01 de 15
+// bytes. El descriptor HID de algunos firmwares no expone Home; se lee de
+// offset 12 (0x80). Los sticks son de 8 bits con signo (Y negativa = arriba).
+// Uso principal: respaldo si el Report Map no esta disponible. Cuando el mapa
+// esta disponible se decodifica con el descriptor y solo se superpone Home.
+static bool DecodeFlydigiBleInternal(const u8* r, u16 len, HidPadState& pad) {
+    if (!r || len < 13u) return false;
+    if (r[0] != 0x01u) return false;
+
+    u16 buttons = 0;
+    u32 raw = 0;
+    const u8 d = static_cast<u8>(r[9] & 0x0Fu);
+    u8 hat = 0xFF;
+    if (d >= 1u && d <= 8u) {
+        hat = static_cast<u8>(d - 1u);
+        ApplyDpadState(hat, buttons, hat);
+    }
+    // OJD: 0x10 A, 0x20 B, 0x40 X, 0x80 Y.
+    if (r[9] & 0x10u) { buttons |= kPadA; raw |= RAW_CROSS; }
+    if (r[9] & 0x20u) { buttons |= kPadB; raw |= RAW_CIRCLE; }
+    if (r[9] & 0x40u) { buttons |= kPadX; raw |= RAW_SQUARE; }
+    if (r[9] & 0x80u) { buttons |= kPadY; raw |= RAW_TRIANGLE; }
+    // Byte 10: botones auxiliares. El mapa del descriptor manda cuando existe;
+    // este es el respaldo habitual de los gamepads de 15 bytes.
+    if (r[10] & 0x01u) { buttons |= kPadLB;    raw |= RAW_L1; }
+    if (r[10] & 0x02u) { buttons |= kPadRB;    raw |= RAW_R1; }
+    if (r[10] & 0x04u) { raw |= RAW_L2; }
+    if (r[10] & 0x08u) { raw |= RAW_R2; }
+    if (r[10] & 0x10u) { buttons |= kPadBack;  raw |= RAW_SELECT; }
+    if (r[10] & 0x20u) { buttons |= kPadStart; raw |= RAW_START; }
+    if (r[10] & 0x40u) { buttons |= kPadLThumb; raw |= RAW_L3; }
+    if (r[10] & 0x80u) { buttons |= kPadRThumb; raw |= RAW_R3; }
+    if (r[12] & 0x80u) { buttons |= kPadGuide; raw |= RAW_HOME; }
+
+    const short lx = ScaleCentered(static_cast<signed char>(r[1]), -128, 127);
+    const short ly = InvertAxis(ScaleCentered(static_cast<signed char>(r[2]), -128, 127));
+    const short rx = ScaleCentered(static_cast<signed char>(r[3]), -128, 127);
+    const short ry = InvertAxis(ScaleCentered(static_cast<signed char>(r[4]), -128, 127));
+    u8 lt = r[5];
+    u8 rt = r[6];
+    if ((r[10] & 0x04u) && lt < 200u) lt = 255u;
+    if ((r[10] & 0x08u) && rt < 200u) rt = 255u;
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons = buttons;
+    pad.rawButtons = raw;
+    pad.leftTrigger = lt;
+    pad.rightTrigger = rt;
+    pad.leftX = lx;
+    pad.leftY = ly;
+    pad.rightX = rx;
+    pad.rightY = ry;
+    pad.hat = hat;
+    pad.battery = 0xFF;
+    pad.valid = 1;
+    return true;
+}
+
 // Xbox One / Series X|S GIP USB (0xFF/0x47/0xD0): comando 0x20 (min 18 bytes).
 static bool DecodeXboxGipInternal(const u8* report, u16 len, HidPadState& pad) {
     if (!report || len < 18u) return false;
@@ -1577,6 +1709,10 @@ bool DecodeXboxBt(const u8* data, u16 dataLen, HidPadState& pad) {
     return DecodeXboxBtInternal(data, dataLen, pad);
 }
 
+bool DecodeFlydigiBle(const u8* report, u16 len, HidPadState& pad) {
+    return DecodeFlydigiBleInternal(report, len, pad);
+}
+
 bool DecodeXboxXid(const u8* report, u16 len, HidPadState& pad) {
     return DecodeXboxXidInternal(report, len, pad);
 }
@@ -1602,6 +1738,17 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
     }
     if (info.family == HID_FAMILY_WII_REMOTE) {
         return DecodeWiiRemoteInternal(report, len, pad);
+    }
+    if (info.family == HID_FAMILY_FLYDIGI) {
+        if (report && len >= 25u && (report[0] == 0x04u || report[0] == 0xFEu)) {
+            if (DecodeFlydigiV1Internal(report, len, pad)) return true;
+        }
+        // El reporte BLE (15 bytes) solo se decodifica aqui si no hay Report
+        // Map del descriptor; si el descriptor existe se usa mas abajo para
+        // no pisar botones/ejes que el mapa conoce mejor.
+        if (report && len >= 13u && report[0] == 0x01u && info.fieldCount == 0u) {
+            if (DecodeFlydigiBleInternal(report, len, pad)) return true;
+        }
     }
 
     // Microsoft: usar el layout nativo (ejes signed con Y positivo arriba)
@@ -1727,6 +1874,21 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
         pad.rawButtons |= RAW_HOME;
     }
     pad.buttons = buttons;
+
+    // Flydigi Vader por Bluetooth (reporte 0x01 de 15 bytes): Home vive en
+    // byte 12 (0x80) y suele quedar fuera del Report Map. Se superpone aqui
+    // para que tambien funcione por HID clasico y para que el asistente de
+    // mapeo vea el boton fisico (RAW_HOME).
+    if (info.family == HID_FAMILY_FLYDIGI && report && len >= 13u && report[0] == 0x01u) {
+        if ((report[12] & 0x80u) != 0u) {
+            buttons |= kPadGuide;
+            pad.rawButtons |= RAW_HOME;
+        } else {
+            buttons = static_cast<u16>(buttons & ~kPadGuide);
+            pad.rawButtons &= ~RAW_HOME;
+        }
+        pad.buttons = buttons;
+    }
 
     pad.battery = 0xFF;
     if (a.hasBatt) pad.battery = static_cast<u8>(ClampI(ScaleUnsigned(a.battRaw, a.battMin, a.battMax), 0, 100));

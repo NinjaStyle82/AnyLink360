@@ -21,5 +21,12 @@ copy /Y "build\AnyLink360.xex" "build\AnyLink360_XeUnshackle.xex" >nul
 if errorlevel 1 exit /b 1
 copy /Y "Release\AnyLink360.dll" "build\AnyLink360_XeUnshackle.dll" >nul
 
+echo === VARIANTE Peer Pressure + pploader (RGH config, experimental) ===
+%MSB% "AnyLink360.sln" /p:Configuration=Release /p:Platform="Xbox 360" /p:AnyLinkUsbdSec=1 /p:AnyLinkPeerPressure=1 /t:Rebuild /v:minimal /m
+if errorlevel 1 exit /b 1
+copy /Y "build\AnyLink360.xex" "build\AnyLink360_PeerPressure.xex" >nul
+if errorlevel 1 exit /b 1
+copy /Y "Release\AnyLink360.dll" "build\AnyLink360_PeerPressure.dll" >nul
+
 echo BUILD_VARIANTS_OK
 exit /b 0

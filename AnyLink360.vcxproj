@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Release|Xbox 360">
@@ -26,6 +26,7 @@
     <!-- 1 = RGH/JTAG (aplica UsbdSecPatch si falta)
          0 = ABadAvatar/XeUnshackle (solo detecta; no toca el del sistema) -->
     <AnyLinkUsbdSec Condition="'$(AnyLinkUsbdSec)'==''">1</AnyLinkUsbdSec>
+    <AnyLinkPeerPressure Condition="'$(AnyLinkPeerPressure)'==''">0</AnyLinkPeerPressure>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Xbox 360'">
     <ClCompile>
@@ -33,7 +34,7 @@
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <StringPooling>true</StringPooling>
-      <PreprocessorDefinitions>NDEBUG;_XBOX;XBOX;ANYLINK_INCLUDE_USBDSEC=$(AnyLinkUsbdSec);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+        <PreprocessorDefinitions>NDEBUG;_XBOX;XBOX;ANYLINK_INCLUDE_USBDSEC=$(AnyLinkUsbdSec);ANYLINK_PEERPRESSURE=$(AnyLinkPeerPressure);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>

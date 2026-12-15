@@ -55,3 +55,6 @@ EXPORTS
     AnyLink360_GetVibrationScale      @53
     AnyLink360_SetImpulseTriggers     @54
     AnyLink360_GetImpulseTriggers     @55
+    AnyLink360_GetReleaseVersion       @56
+    AnyLink360_GetBuildVariant         @57
+    AnyLink360_GetPluginPath           @58

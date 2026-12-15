@@ -7,9 +7,11 @@ build/
 *.ilk
 *.log
 *.lib
+!third_party/XboxTLS/xboxtls_xbox.lib
 *.exp
 *.dll
 *.exe
+!tools/xextool.exe
 *.xex
 *.zip
 *.sdf
@@ -18,11 +20,11 @@ build/
 *.opensdf
 ipch/
 dist/
-manual_build.bat
-manual_build_manager.bat
-manual_build_xeunshackle.bat
-manager_xex.bat
 installer/bin/
 installer/obj/
 installer/publish/
 Apps/
+# generated release manifests/assets
+update.txt
+firmware.txt
+AnyLink360_firmware.pack

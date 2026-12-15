@@ -41,6 +41,9 @@ public:
     bool GetVibrationScale(unsigned long& outPercent);
     bool SetImpulseTriggers(unsigned long enabled);
     bool GetImpulseTriggers(bool& outEnabled);
+    bool GetPluginReleaseVersion(unsigned long& outVersion);
+    bool GetPluginBuildVariant(unsigned long& outVariant);
+    bool GetPluginPath(char* outPath, unsigned long outSize);
     bool GetRemapExt(AnyLinkRemapExt& outExt);
     bool SetLanguage(unsigned long language);
     bool SetTheme(unsigned long theme);
@@ -136,4 +139,7 @@ private:
     FnNoArg      m_pGetVibrationScale;
     FnUlong      m_pSetImpulseTriggers;
     FnNoArg      m_pGetImpulseTriggers;
+    FnNoArg      m_pGetReleaseVersion;
+    FnNoArg      m_pGetBuildVariant;
+    FnStrUlong   m_pGetPluginPath;
 };

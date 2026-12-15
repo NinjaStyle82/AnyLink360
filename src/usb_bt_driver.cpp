@@ -36,7 +36,7 @@ typedef LONG NTSTATUS;
 // Kernels retail con ABI USBD/XAM estable (RGH, JTAG, cualquier metodo).
 static bool IsSupportedKernelBuild(unsigned short build) {
     switch (build) {
-        case 17559: case 17489: case 17349: case 17150: case 16747:
+        case 17559: case 17511: case 17489: case 17349: case 17150: case 16747:
         case 16537: case 16202: case 15574: case 14719: case 14699:
         case 13604: case 13599: case 12611:
             return true;
@@ -305,6 +305,8 @@ struct DriverGlobalState {
     u8                   xinObsDevProto;
     volatile LONG        ohciRescanDone;    // Re-enumeración OHCI segura ya aplicada
     DWORD                nextColdProbeMs;   // Próximo re-escaneo periódico (no invasivo)
+    void*                forceDetachDevice; // dispositivo a soltar si el reset USB no re-enumera
+    DWORD                forceDetachAtMs;   // instante a partir del cual forzar el cierre
     LONG                 coldProbeAttempts; // Nº de re-escaneos realizados
     DWORD                workerStartTicks;
     // Guard de arranque: durante el logo de Xbox no se inicializa HCI ni se
@@ -1598,8 +1600,10 @@ static u32 UsbdMatchDeviceCb(
             return 0;
         }
 
-        // 3. Interfaz 0, Alternate Setting 0 únicamente
-        if (candidateDesc[2] != 0u || candidateDesc[3] != 0u) {
+        // 3. Alternate Setting 0. Adaptadores USB compuestos (Bluetooth +
+        // Wi-Fi, p. ej. AIC8800D80 368B:8D81) pueden exponer la interfaz HCI
+        // 0xE0/01/01 en if=1/2 en vez de if=0. Se acepta cualquier interfaz.
+        if (candidateDesc[3] != 0u) {
             return 0;
         }
 
@@ -1788,6 +1792,12 @@ static bool AttachUsbDeviceInternal(void* device, bool fromUsbdAddDevice) {
         } else if (!PostBtUsbdCall(BT_USBD_OP_QUEUE_BT, device, &g_drv.ctrlTrb, BT_USBD_TAG_CTRL)) {
             InterlockedExchange(&g_drv.ctrlPending, 0);
             InterlockedExchange(&g_drv.deviceAttachLock, 0);
+            // No dejar un g_drv.device a medio adjuntar: el siguiente sondeo
+            // debe poder reintentar el reset oficial en vez de creer que ya
+            // hay un adaptador operativo.
+            g_drv.device = NULL;
+            g_drv.adapterInfo.usbAttached = false;
+            g_drv.ctrlTrb.trb.endpoint = 0;
             return false;
         }
         return true;
@@ -2357,26 +2367,7 @@ static bool ProbeAndAttachColdBootDongle() {
         InterlockedExchange(&g_drv.coldPortValid, 1);
     }
 
-    // Step 1 (fallback barato): intentar acoplar el nodo ya enumerado SIN resetear.
-    // En ABadAvatar/XeUnshackle el dongle suele estar enumerado antes de que cargue
-    // el plugin; un Attach directo evita depender de que UsbdResetDevice dispare
-    // AddDevice. Se reintenta en cada sondeo (cada 5 s) hasta que el dongle quede
-    // operativo, en vez de intentarlo UNA sola vez para siempre.
-    {
-        static u32 s_directAttachTries = 0u;
-        if (g_drv.device == NULL && s_directAttachTries < 60u) {
-            ++s_directAttachTries;
-            LogInfo("[BT-COLD] Trying direct attach fallback on BT node (intento %u)...",
-                    static_cast<unsigned>(s_directAttachTries));
-            if (AttachUsbDeviceInternal(btNode, false)) {
-                LogInfo("[BT-COLD] Direct attach fallback OK: cold-boot dongle initialized.");
-                InterlockedExchange(&g_drv.coldBootProbeActive, 0);
-                return true;
-            }
-        }
-    }
-
-    // Step 2 (surgical): reset ONLY the verified BT dongle node via UsbdResetDevice@758.
+    // Step 1 (surgical): reset ONLY the verified BT dongle node via UsbdResetDevice@758.
     // Never touches VID 0x045E, Mass Storage (0x08), root hubs, or OHCI registers.
     // Antes solo se podia resetear UNA vez en toda la vida del plugin: si el primer
     // reset llegaba demasiado pronto al arranque (ABadAvatar) el dongle nunca se
@@ -2418,6 +2409,26 @@ static bool ProbeAndAttachColdBootDongle() {
             InterlockedExchange(&g_drv.coldBootProbeActive, 0);
             return true;
         }
+        }
+    }
+
+    // Step 2 (fallback): solo si el reset oficial no produjo un AddDevice se
+    // intenta el Attach directo sobre el nodo ya enumerado. Hacerlo antes del
+    // reset podia dejar el EP0/interfaz en un estado parcial y romper el
+    // HCI_Reset de cualquier dongle en arranque en frio. Se reintenta en cada
+    // sondeo para no perder soporte de ABadAvatar/XeUnshackle cuando el reset
+    // no dispara AddDevice.
+    {
+        static u32 s_directAttachTries = 0u;
+        if (g_drv.device == NULL && s_directAttachTries < 60u) {
+            ++s_directAttachTries;
+            LogInfo("[BT-COLD] Trying direct attach fallback on BT node (intento %u)...",
+                    static_cast<unsigned>(s_directAttachTries));
+            if (AttachUsbDeviceInternal(btNode, false)) {
+                LogInfo("[BT-COLD] Direct attach fallback OK: cold-boot dongle initialized.");
+                InterlockedExchange(&g_drv.coldBootProbeActive, 0);
+                return true;
+            }
         }
     }
 
@@ -3868,6 +3879,11 @@ static bool RunHciInitializationSequence() {
     g_drv.btStack.ResetHidState();
     BtHid_Reset();
     g_drv.btStack.SetControllerBufferLimits(ctrlAclLen, ctrlAclNum);
+    // BLE se activa solo cuando el HCI ya paso Reset y la carga de firmware.
+    // Antes se activaba en Initialize(); cualquier comando/scan BLE que
+    // llegara demasiado pronto podia interferir con el primer HCI_Reset de
+    // algunos dongles en arranque en frio.
+    g_drv.btStack.SetBleEnabled(g_preInitBleEnabled);
     // BLE: no deshabilitarlo por VID/PID ni por "clon CSR". Se pregunta al
     // controlador si anuncia LE y si tiene buffers utilizables. Asi los CSR
     // que no lo soportan se desactivan solos, y adaptadores como el UB4A que
@@ -4369,6 +4385,13 @@ void UsbBtDriver::SetOhciRescanEnabled(bool enabled) {
 void UsbBtDriver::SetBleEnabled(bool enabled) {
 #ifdef _XBOX
     g_preInitBleEnabled = enabled;
+    if (!g_drv.adapterInfo.hciReady) {
+        // Guardar la preferencia y aplicarla recien al terminar la secuencia
+        // HCI (Reset + firmware). No tocar el stack BLE antes.
+        LogInfo("[BLE] Experimental %s (se aplicara al completar HCI).",
+                enabled ? "ACTIVADO" : "desactivado");
+        return;
+    }
     if (enabled && g_drv.adapterInfo.hciReady &&
         ((g_drv.adapterInfo.profile.quirks & BT_QUIRK_CSR_FAKE_CLONE) != 0 ||
          g_drv.adapterInfo.hciVersion < 0x06u)) {
@@ -4534,6 +4557,18 @@ void UsbBtDriver::WorkerThreadLoop() {
             }
 
             const bool bootReady = BootGuardReadyNow();
+            if (bootReady &&
+                g_drv.forceDetachDevice != NULL &&
+                InterlockedCompareExchange(&g_drv.stage, 0, 0) == USB_STAGE_ERROR &&
+                g_drv.device == g_drv.forceDetachDevice &&
+                static_cast<LONG>(GetTickCount() - g_drv.forceDetachAtMs) >= 0) {
+                void* devToDrop = g_drv.forceDetachDevice;
+                g_drv.forceDetachDevice = NULL;
+                InterlockedExchange(&g_drv.hciResetRecoveryDone, 0);
+                InterlockedExchange(&g_drv.hciInitRetries, 0);
+                LogInfo("[BT] El reset USB no re-enumero el dongle; cerrando el nodo y reintentando cold-probe.");
+                UsbdRemoveDeviceCb(devToDrop);
+            }
 
             if (InterlockedExchange(&g_drv.attachLogPending, 0) != 0) {
                 BtAdapterInfo snap;
@@ -4619,6 +4654,8 @@ void UsbBtDriver::WorkerThreadLoop() {
                         LogInfo("[BT] HCI sin respuesta tras reintento; aplicando reset USB quirurgico de recuperacion...");
                         void* devToReset = g_drv.device;
                         g_drv.nextColdProbeMs = (GetTickCount() - g_drv.workerStartTicks) + 4500u;
+                        g_drv.forceDetachDevice = devToReset;
+                        g_drv.forceDetachAtMs = GetTickCount() + 2500u;
                         InterlockedExchange(&g_drv.stage, USB_STAGE_ERROR);
                         __try {
                             ResetDeviceSerialized(devToReset);
@@ -5153,7 +5190,6 @@ bool UsbBtDriver::Initialize() {
         g_drv.appsDir[sizeof(g_drv.appsDir) - 1] = '\0';
         g_drv.btStack.Reset();
         g_drv.sbcEncoder.Reset();
-        g_drv.btStack.SetBleEnabled(g_preInitBleEnabled);
         g_drv.btStack.SetAudioQuality(g_preInitAudioQuality);
         g_drv.coldCtrl = g_preInitColdCtrl;
         g_drv.coldPort = g_preInitColdPort;

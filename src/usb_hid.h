@@ -82,4 +82,7 @@ void HidUsb_BindAudioCapture(AudioCapture* capture); // PCM real para el jack DS
 void HidUsb_SetGenericMode(bool enabled);
 bool HidUsb_GetGenericMode();
 void HidUsb_SetKeyboardMouse(bool enabled);
+// Si hidmouse.xex (240p Dream) esta cargado, se dejan los ratones al HID
+// nativo para que el plugin de 240p Dream pueda leerlos.
+void HidUsb_SetPreserveNativeMouse(bool preserve);
 bool HidUsb_GetKeyboardMouse();

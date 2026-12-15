@@ -1,0 +1,125 @@
+# Genera los assets del actualizador para un release de AnyLink 360.
+# Uso:
+#   powershell -ExecutionPolicy Bypass -File .\make_update_assets.ps1
+#   powershell -ExecutionPolicy Bypass -File .\make_update_assets.ps1 -Version 4.2.0
+#
+# Requiere haber compilado antes:
+#   build\AnyLink360_RGH.xex
+#   build\AnyLink360_XeUnshackle.xex
+#   build\AnyLink360_PeerPressure.xex
+#   build\AnyLink360Manager\default.xex
+param(
+    [string]$Version = "",
+    [string]$FirmwareVersion = "1.0.0"
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $root
+
+if (-not $Version) {
+    $header = Get-Content (Join-Path $root "src\anylink_ipc.h") -Raw
+    if ($header -match 'ANYLINK_RELEASE_VERSION_STR\[\]\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw "No se pudo leer ANYLINK_RELEASE_VERSION_STR de src\anylink_ipc.h"
+    }
+}
+
+$rghSrc = Join-Path $root "build\AnyLink360_RGH.xex"
+$xeSrc  = Join-Path $root "build\AnyLink360_XeUnshackle.xex"
+$ppSrc  = Join-Path $root "build\AnyLink360_PeerPressure.xex"
+$mgrSrc = Join-Path $root "build\AnyLink360Manager\default.xex"
+foreach ($p in @($rghSrc, $xeSrc, $ppSrc, $mgrSrc)) {
+    if (-not (Test-Path -LiteralPath $p)) {
+        throw "Falta $p. Compila el plugin y el Manager antes de generar los assets."
+    }
+}
+
+$rghName = "AnyLink360_RGH.xex"
+$xeName  = "AnyLink360_XeUnshackle.xex"
+$ppName  = "AnyLink360_PeerPressure.xex"
+$mgrName = "AnyLink360_Manager.xex"
+
+$rghDst = Join-Path $root $rghName
+$xeDst  = Join-Path $root $xeName
+$ppDst  = Join-Path $root $ppName
+$mgrDst = Join-Path $root $mgrName
+
+Copy-Item -LiteralPath $rghSrc -Destination $rghDst -Force
+Copy-Item -LiteralPath $xeSrc  -Destination $xeDst  -Force
+Copy-Item -LiteralPath $ppSrc  -Destination $ppDst  -Force
+Copy-Item -LiteralPath $mgrSrc -Destination $mgrDst -Force
+
+$shaRgh = (Get-FileHash -LiteralPath $rghDst -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaXe  = (Get-FileHash -LiteralPath $xeDst  -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaPp  = (Get-FileHash -LiteralPath $ppDst  -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaMgr = (Get-FileHash -LiteralPath $mgrDst -Algorithm SHA256).Hash.ToLowerInvariant()
+
+$manifest = @(
+    "manifest=1"
+    "version=$Version"
+    "rgh=$rghName"
+    "xe=$xeName"
+    "pp=$ppName"
+    "manager=$mgrName"
+    "sha256_rgh=$shaRgh"
+    "sha256_xe=$shaXe"
+    "sha256_pp=$shaPp"
+    "sha256_manager=$shaMgr"
+) -join "`r`n"
+$manifest += "`r`n"
+
+$manifestRoot = Join-Path $root "update.txt"
+[System.IO.File]::WriteAllText($manifestRoot, $manifest, [System.Text.Encoding]::ASCII)
+
+$dist = Join-Path $root ("dist\v" + $Version)
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
+$firmwareInfo = & (Join-Path $root "make_firmware_pack.ps1") -FirmwareVersion $FirmwareVersion
+if (-not $firmwareInfo -or -not (Test-Path -LiteralPath $firmwareInfo.PackPath)) {
+    throw "No se pudo generar el firmware pack"
+}
+foreach ($f in @($rghDst, $xeDst, $ppDst, $mgrDst, $manifestRoot,
+                 $firmwareInfo.ManifestPath, $firmwareInfo.PackPath)) {
+    Copy-Item -LiteralPath $f -Destination $dist -Force
+}
+
+# Copias adicionales que acompañan al release, sin ser referenciadas por update.txt.
+$jtag = Join-Path $root "AnyLink360_RGH_JTAG.xex"
+$jtagBuild = Join-Path $root "build\AnyLink360_RGH_JTAG.xex"
+if (Test-Path -LiteralPath $jtagBuild) {
+    Copy-Item -LiteralPath $jtagBuild -Destination $jtag -Force
+}
+if (Test-Path -LiteralPath $jtag) {
+    Copy-Item -LiteralPath $jtag -Destination $dist -Force
+}
+$shortVersion = $Version
+if ($Version -match '^(\d+\.\d+)') { $shortVersion = $Matches[1] }
+$managerZipCandidates = @(
+    (Join-Path $root "AnyLink360_Manager_v$Version.zip"),
+    (Join-Path $root "AnyLink360_Manager_v$shortVersion.zip")
+)
+foreach ($managerZip in $managerZipCandidates) {
+    if (Test-Path -LiteralPath $managerZip) {
+        Copy-Item -LiteralPath $managerZip -Destination $dist -Force
+        break
+    }
+}
+$installer = Join-Path $root "AnyLink360_Installer.exe"
+$installerPublished = Join-Path $root "installer\publish\AnyLink360_Installer.exe"
+if (Test-Path -LiteralPath $installerPublished) {
+    $installer = $installerPublished
+}
+if (Test-Path -LiteralPath $installer) {
+    Copy-Item -LiteralPath $installer -Destination $dist -Force
+}
+
+Write-Host "Update assets generados para v$Version"
+Write-Host "  update.txt          $manifestRoot"
+Write-Host "  $rghName  $shaRgh"
+Write-Host "  $xeName   $shaXe"
+Write-Host "  $ppName   $shaPp"
+Write-Host "  $mgrName  $shaMgr"
+Write-Host "  firmware.txt + $($firmwareInfo.PackName) ($($firmwareInfo.Files) archivos, $($firmwareInfo.Size) bytes)"
+Write-Host "  sha256_pack: $($firmwareInfo.Sha256)"
+Write-Host "  dist:               $dist"

@@ -73,6 +73,7 @@ static struct kdpc360 call_dpc;
 static struct usbd_call calls[CALL_RING];
 static volatile LONG call_head;
 static volatile u32 call_tail; /* head: multi-producer CAS, tail: the DPC's */
+static volatile u32 direct_mode; /* 1 = ejecutar en el hilo, sin DPC de 17559 */
 
 static void fail_xfer(struct xa_xfer *x, long status)
 {
@@ -141,6 +142,11 @@ void XaCallDpc(struct kdpc360 *dpc, void *context, void *arg1, void *arg2)
 	drain_calls();
 }
 
+void xa_usbd_set_direct(int on)
+{
+	direct_mode = on ? 1u : 0u;
+}
+
 void xa_usbd_calls_init(void)
 {
 	ke_dpc.initialize(&call_dpc, (void *)XaCallDpc, 0);
@@ -151,6 +157,32 @@ static void post_fn(u32 op, struct xa_usb *usb, void *node, struct xa_xfer *x,
 		    void (*fn)(void *))
 {
 	struct usbd_call *c = NULL;
+
+	if (direct_mode) {
+		bool stale = usb && (usb->gone || usb->node != node);
+
+		switch (op) {
+		case CALL_QUEUE:
+			if (stale)
+				fail_xfer(x, -XA_ENODEV);
+			else
+				usbd.queue_async_transfer(node, x);
+			break;
+		case CALL_CANCEL:
+			if (!stale)
+				usbd.cancel_async_transfer(x);
+			break;
+		case CALL_RESET:
+			if (!stale)
+				usbd.reset_device(node, 1);
+			break;
+		case CALL_RUN:
+			if (fn)
+				fn(node);
+			break;
+		}
+		return;
+	}
 
 	for (;;) {
 		LONG h = call_head;

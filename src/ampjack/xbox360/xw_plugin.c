@@ -1954,6 +1954,12 @@ volatile u32 xw_boot_grab = 0;
 #else
 volatile u32 xw_boot_grab = 1;
 #endif
+static int g_xw_compat_direct = 0;
+
+void xw_bridge_set_compat_direct(int direct)
+{
+	g_xw_compat_direct = direct ? 1 : 0;
+}
 
 static int any_port_used(void)
 {
@@ -2178,6 +2184,8 @@ static void gate(u32 n, const char *what)
 
 void xw_bridge_boot_rescan(void)
 {
+	if (g_xw_compat_direct)
+		return;
 	if (g_xw_ready && xw_boot_grab) {
 		wait_for_title_switch();
 		/* Wait at least 20 s total from start so bootanim -> Dash transition
@@ -2307,13 +2315,22 @@ int xw_bridge_init(void)
 			g_audio_kernel_ok = 1;
 		}
 	}
-	if (!check_code(0x800D6184, 0x3D60801B) || !check_code(0x800D618C, 0x3BCB8048) ||
-	    !check_code(K_WGC_DRIVER + 0x0C, 0x800F3400) ||
-	    *(volatile u16 *)K_USBD_TIMER_DPC != 0x0013)
-		return -XA_EINVAL;
+	if (!g_xw_compat_direct) {
+		if (!check_code(0x800D6184, 0x3D60801B) || !check_code(0x800D618C, 0x3BCB8048) ||
+		    !check_code(K_WGC_DRIVER + 0x0C, 0x800F3400) ||
+		    *(volatile u16 *)K_USBD_TIMER_DPC != 0x0013)
+			return -XA_EINVAL;
 
-	ke_dpc.usbd_processor = *(volatile u8 *)(K_USBD_TIMER_DPC + 3);
-	xa_usbd_calls_init();
+		ke_dpc.usbd_processor = *(volatile u8 *)(K_USBD_TIMER_DPC + 3);
+		xa_usbd_calls_init();
+	} else {
+		/* Kernel compatible (17349/17489/...): no tenemos la direccion del
+		 * DPC de Usbd de 17559. El hilo del driver llama a Usbd directamente,
+		 * igual que el resto de AnyLink en modo directo. */
+		ke_dpc.usbd_processor = 0;
+		xa_usbd_set_direct(1);
+		xa_log("xw: modo directo compatible activo (sin DPC de 17559)\n");
+	}
 	BARRIER();
 	g_xw_ready = 1;
 	g_xw.state = XW_RUNNING;

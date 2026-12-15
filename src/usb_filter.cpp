@@ -81,6 +81,14 @@ bool UsbFilter_ShouldClaim(
     const bool x360HidPad = (ifClass == 0x03u) && Hid_IsXbox360HidPad(vid, pid);
     if (vid == 0x057Eu && pid == 0x2009u && ifNumber != 0u) return false; // Switch Pro fantasma
 
+    // Flydigi Vader/Apex DInput: el mando completo (y el Home/Guide) esta en
+    // la interfaz HID vendor 2. La interfaz 0 es un HID de configuracion que
+    // hacia que el receptor se reclamara y luego se desconectara; se deja al
+    // driver nativo y solo se captura la interfaz 2.
+    if (vid == 0x04B4u && pid == 0x2412u && ifClass == 0x03u) {
+        return (ifNumber == 2u);
+    }
+
     if (devClass == 0x08u || ifClass == 0x08u) return false; // almacenamiento
     if (devClass == 0x09u || ifClass == 0x09u) return false; // hub
     if (devClass == 0xEFu && !isXinput && !isGip && ifClass != 0x03u) return false; // composite IAD

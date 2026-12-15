@@ -36,6 +36,10 @@ void Xv_SetKernelHooks(bool enabled);
 // (los hooks siguen instalados y dejan pasar el mando nativo). Cambiable en
 // caliente cuando el Title ID cambia.
 void Xv_SetTitleEmulationAllowed(bool allowed);
+    // 1 = titulo actual = Xenon Fusion (juegos Xbox clasica). Ajusta el camino de
+    // entrada al que usa el emulador (contextos virtuales 0x10000005..8 y sin el
+    // hook XamInputGetState).
+void Xv_SetXbox1ModeEnabled(bool enabled);
 
 // Suprime la apertura de la Guia Xbox al pulsar el boton Guide (para que el
 // asistente de remapeo pueda capturarlo sin abrir la Guia).

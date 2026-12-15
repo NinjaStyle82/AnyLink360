@@ -337,6 +337,19 @@ static void InferProfileFromName(const char* name, HidDeviceInfo& info) {
         info.family   = HID_FAMILY_XBOX_BT;
         info.vid      = 0x045Eu;
         info.hasReportIds = 1u;
+    } else if (ContainsNoCaseAscii(name, "Vader") ||
+               ContainsNoCaseAscii(name, "Flydigi") ||
+               ContainsNoCaseAscii(name, "APEX")) {
+        // Vader 4 Pro por Bluetooth (D7D7:0041): DInput de 15 bytes. El
+        // reporte BLE/HOGP se decodifica ademas con su Report Map; aqui se
+        // cubre el caso de un enlace HID clasico con el mismo nombre.
+        info.brand    = HID_BRAND_GENERIC;
+        info.model    = HID_MODEL_GENERIC;
+        info.protocol = HID_PROTO_GENERIC;
+        info.family   = HID_FAMILY_FLYDIGI;
+        info.vid      = 0xD7D7u;
+        info.pid      = 0x0041u;
+        info.hasReportIds = 1u;
     } else if (ContainsNoCaseAscii(name, "GameSir") ||
                ContainsNoCaseAscii(name, "ipega") ||
                ContainsNoCaseAscii(name, "PG-") ||

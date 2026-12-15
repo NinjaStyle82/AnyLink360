@@ -1,0 +1,43 @@
+@echo off
+setlocal
+set XEDK=C:\Program Files (x86)\Microsoft Xbox 360 SDK
+call "%XEDK%\bin\win32\xdkvars.bat" >nul
+set INCLUDE=%XEDK%\include\xbox;%XEDK%\include\xbox\sys
+set LIB=%XEDK%\lib\xbox
+cd /d "%~dp0"
+
+set BIN=%XEDK%\bin\win32
+set OUT=Release
+
+if not exist "%OUT%" mkdir "%OUT%"
+del /q "%OUT%\*.obj" >nul 2>&1
+if not exist build mkdir build
+
+echo === VARIANTE RGH/JTAG (UsbdSec=1) ===
+"%BIN%\cl.exe" /c /nologo /W3 /WX- /O2 /GF /Gm- /EHsc /MT /GS /Gy /fp:fast /fp:except- /Zc:wchar_t /Zc:forScope /GR- /openmp- /D NDEBUG /D _XBOX /D XBOX /D _MBCS /D ANYLINK_INCLUDE_USBDSEC=1 /Isrc /Isrc\ampjack\msvc_inc /Isrc\ampjack /Isrc\ampjack\core /Isrc\ampjack\micro-ecc /Isrc\ampjack\xbox360 /FI"%XEDK%\include\xbox\xbox_intellisense_platform.h" /Fo%OUT%\ /TP src\audio_capture.cpp src\audio_pipeline.cpp src\ble_gatt.cpp src\ble_hogp.cpp src\ble_link.cpp src\bt_chipset_db.cpp src\bt_hci_transport.cpp src\bt_hfp.cpp src\bt_hid.cpp src\bt_stack.cpp src\config_store.cpp src\compat.cpp src\hid_parse.cpp src\usb_filter.cpp src\kbm_map.cpp src\lang.cpp src\logger.cpp src\main.cpp src\overlay.cpp src\remap.cpp src\sbc_encoder.cpp src\usb_bt_detector.cpp src\usb_bt_driver.cpp src\usb_audio.cpp src\usb_hid.cpp src\xinput_virtual.cpp src\xbox_hooks.cpp src\title_gate.cpp src\ampjack_bridge.cpp
+if errorlevel 1 goto fail
+
+echo === AmpJack GIP / MT76 / DSP / HUD / TeamVoice ===
+"%BIN%\cl.exe" /c /nologo /W3 /WX- /O1 /GF /Gm- /EHsc /MT /GS /Gy /fp:fast /fp:except- /Zc:wchar_t /Zc:forScope /GR- /openmp- /D NDEBUG /D _XBOX /D XBOX /D _MBCS /D ANYLINK_INCLUDE_USBDSEC=1 /Isrc /Isrc\ampjack\msvc_inc /Isrc\ampjack /Isrc\ampjack\core /Isrc\ampjack\micro-ecc /Isrc\ampjack\xbox360 /FIaj_msvc_compat.h /Fo%OUT%\ /TP src\ampjack\core\dongle.c src\ampjack\core\gip.c src\ampjack\core\mt76.c src\ampjack\core\sha256.c src\ampjack\micro-ecc\uECC.c src\ampjack\xbox360\eq_360.c src\ampjack\xbox360\file_360.c src\ampjack\xbox360\game_360.c src\ampjack\xbox360\hud_360.c src\ampjack\xbox360\hud_panel.c src\ampjack\xbox360\micdsp_360.c src\ampjack\xbox360\mictest_360.c src\ampjack\xbox360\panel_360.c src\ampjack\xbox360\platform_360.c src\ampjack\xbox360\rumble_360.c src\ampjack\xbox360\settings_360.c src\ampjack\xbox360\side_360.c src\ampjack\xbox360\surround_360.c src\ampjack\xbox360\team_360.c src\ampjack\xbox360\voice_360.c src\ampjack\xbox360\xa_plugin.c src\ampjack\xbox360\xw_plugin.c
+if errorlevel 1 goto fail
+
+echo === Link ===
+"%BIN%\link.exe" /DLL /XEX:NO /ALIGN:128,4096 /DEF:AnyLink360.def /ENTRY:_DllMainCRTStartup /OUT:"%OUT%\AnyLink360.dll" /OPT:REF /OPT:ICF /ignore:4089 xapilib.lib xboxkrnl.lib "%OUT%\*.obj"
+if errorlevel 1 goto fail
+
+echo === imagexex ===
+"%BIN%\imagexex.exe" /nologo /config:"build\anylink.xex.xml" /out:"build\AnyLink360.xex" "%OUT%\AnyLink360.dll"
+if errorlevel 1 goto fail
+
+echo === xextool ===
+"tools\xextool.exe" -m r -e d -c u -r a "build\AnyLink360.xex"
+if errorlevel 1 goto fail
+
+copy /Y "build\AnyLink360.xex" "build\AnyLink360_RGH.xex" >nul
+copy /Y "build\AnyLink360.xex" "build\AnyLink360_RGH_JTAG.xex" >nul
+copy /Y "%OUT%\AnyLink360.dll" "build\AnyLink360_RGH.dll" >nul
+echo BUILD_OK_RGH
+exit /b 0
+:fail
+echo BUILD_FAIL
+exit /b 1

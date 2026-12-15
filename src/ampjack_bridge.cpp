@@ -36,6 +36,7 @@ extern "C" {
 #include "xbox_hooks.h"
 #include "hid_parse.h"
 #include "logger.h"
+#include "compat.h"
 
 namespace {
 
@@ -554,6 +555,10 @@ void AmpJack_Initialize(bool safeMode) {
 
     KeInitializeEvent(&g_ajXamEvent, 1 /* SynchronizationEvent */, FALSE);
 
+    // AnytLink: en kernels distintos de 17559 no existe la direccion del DPC
+    // de Usbd que usa AmpJack. El puente xw pasa a modo directo (mismas
+    // llamadas Usbd, sin DPC) para que GIP/Razer funcione tambien en 17349.
+    xw_bridge_set_compat_direct(!Is17559Kernel());
     int xwErr = xw_bridge_init();
     int xaErr = (xwErr == 0) ? xa_bridge_init() : xwErr;
     xf_init();
@@ -577,7 +582,11 @@ void AmpJack_StartHooksAndThreads() {
     if (InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0) != 0) {
         xv_init();
         panel_init();
-        hud_init();
+        if (Compat_IsModuleLoaded("t240.xex")) {
+            LogInfo("[COMPAT] t240.xex cargado: HUD VdSwap omitido para no interferir con 240p.");
+        } else {
+            hud_init();
+        }
     }
 
     DWORD tid = 0;

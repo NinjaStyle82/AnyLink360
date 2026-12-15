@@ -154,6 +154,22 @@ volatile LONG   g_autoConnectReset = 0;
 volatile LONG   g_mecResumeAtTick = 0;
 static u8       g_uiTheme = 0;
 char            g_appsDir[260] = "";
+HANDLE          g_pluginModule = NULL;
+
+#if defined(ANYLINK_PEERPRESSURE) && ANYLINK_PEERPRESSURE
+static const unsigned long kBuildVariantId = ANYLINK_BUILD_VARIANT_PEERPRESSURE;
+static const char kBuildVariantMarker[] = "ANYLINK_BUILD_VARIANT=PEERPRESSURE";
+static const char kBuildVariantName[] = "PeerPressure/pploader";
+#elif defined(ANYLINK_INCLUDE_USBDSEC) && ANYLINK_INCLUDE_USBDSEC
+static const unsigned long kBuildVariantId = ANYLINK_BUILD_VARIANT_RGH;
+static const char kBuildVariantMarker[] = "ANYLINK_BUILD_VARIANT=RGH";
+static const char kBuildVariantName[] = "RGH/JTAG";
+#else
+static const unsigned long kBuildVariantId = ANYLINK_BUILD_VARIANT_XE;
+static const char kBuildVariantMarker[] = "ANYLINK_BUILD_VARIANT=XEUNSHACKLE";
+static const char kBuildVariantName[] = "XeUnshackle/ABadAvatar";
+#endif
+static const char kReleaseMarker[] = "ANYLINK_RELEASE_VERSION=" ANYLINK_RELEASE_VERSION_TEXT;
 
 UsbBtDriver*            g_btDriverPtr     = NULL;
 AudioCapture*           g_audioCapturePtr = NULL;
@@ -347,11 +363,13 @@ static void UpdateTitleGate() {
         g_btDriverPtr->PauseForTitleChange(12000u);
     }
     Xv_SetTitleEmulationAllowed(!excluded);
+    Xv_SetXbox1ModeEnabled(titleId == 0xFFFE07D2u);
     LogInfo("[TITLE] 0x%08X (nuevo=%d). Emulacion de mando: %s.",
             titleId, isNew ? 1 : 0, excluded ? "OFF (excepcion)" : "ON");
 }
 
 static void RunAnyLinkMain(void* pluginModuleHandle) {
+    g_pluginModule = pluginModuleHandle;
     // 1. Detección temprana de unidad. En consolas solo-USB o ABadAvatar el
     // almacenamiento puede tardar varios segundos en enumerarse (DashLaunch
     // carga muy temprano). Si aún no está listo tras 10 s, NO abortamos:
@@ -374,7 +392,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         char logPath[260];
         _snprintf(logPath, sizeof(logPath), "%s\\AnyLink360.log", g_appsDir);
         LogInit(logPath);
-        LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI). Carpeta: %s", g_appsDir);
+        LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI) v%s [%s] [%s] [%s]. Carpeta: %s",
+                ANYLINK_RELEASE_VERSION_STR,
+                kBuildVariantName,
+                kBuildVariantMarker,
+                kReleaseMarker,
+                g_appsDir);
     } else {
         g_appsDir[0] = '\0';
         LogError("[STORAGE] Unidad aun no montada tras 10 s; iniciando con valores por defecto y reintentando.");
@@ -411,6 +434,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // Deteccion de conflictos (UsbdSecPatch / BT360 / drivers HID ajenos).
     Compat_Scan();
     Compat_NotifyOnce();
+    if (Compat_IsModuleLoaded("hidmouse.xex")) {
+        HidUsb_SetPreserveNativeMouse(true);
+        LogInfo("[COMPAT] hidmouse.xex cargado: raton/teclado HID nativos preservados para 240p Dream.");
+    }
 
     // 2. Protección anti-bootloop (boot.lock o combo LB + RB)
     if ((hasStorage && BootLockExists(g_appsDir)) || IsSafeModeButtonComboHeld()) {
@@ -610,7 +637,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // entre automaticamente en Modo Seguro.
     const DWORD bootDoneTick = GetTickCount();
     DWORD nextStorageRetryTick = bootDoneTick + 2000u;
-    LogInfo("Inicializacion headless completada sin errores. IPC v3.1 lista.");
+    LogInfo("Inicializacion headless completada sin errores. IPC v3.1.4 lista (AnyLink 360 v4.1).");
     ShowConsoleNotification(LT(LT_LOADED));
 
     // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetría
@@ -1016,6 +1043,29 @@ DWORD WINAPI AnyLinkMonitorThread(LPVOID lpParam) {
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetVersion() {
     return ANYLINK_IPC_VERSION;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetReleaseVersion() {
+    return ANYLINK_RELEASE_VERSION;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetBuildVariant() {
+    return kBuildVariantId;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetPluginPath(char* outPath, unsigned long outSize) {
+    if (!outPath || outSize < 2u) return 0u;
+    outPath[0] = '\0';
+#ifdef _XBOX
+    if (!g_pluginModule) return 0u;
+    char tmp[260];
+    if (!ExtractPluginLoadPath(g_pluginModule, tmp, sizeof(tmp))) return 0u;
+    if (strlen(tmp) >= outSize) return 0u;
+    strcpy(outPath, tmp);
+    return static_cast<unsigned long>(strlen(outPath));
+#else
+    return 0u;
+#endif
 }
 
 static void AppendMergedHidSlot(const HidUsbStatus& slot, u8 assignedPlayer,

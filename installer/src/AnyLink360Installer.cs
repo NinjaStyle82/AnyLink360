@@ -31,7 +31,7 @@ namespace AnyLink360Installer
         private int currentPage = 0;
 
         // Paso 1: tipo de hack
-        private RadioButton rbRgh, rbXeu;
+        private RadioButton rbRgh, rbXeu, rbPP;
         private CheckBox chkXboxWirelessFw;
         private Label lblP1FwHint;
         private Button btnBtFwTool;
@@ -58,6 +58,7 @@ namespace AnyLink360Installer
 
         private string baseDir;
         private string tempPayloadDir;
+        private string githubTempDir;
         private bool isInstalling = false;
         private bool useFtp;
         private bool ftpUsePassive = true;
@@ -65,6 +66,16 @@ namespace AnyLink360Installer
         private string ftpHost = "", ftpUser = "xbox", ftpPass = "xbox";
         private string launchRaw = "";
         private string launchBackupRaw = "";
+        private sealed class PploaderIniTarget
+        {
+            public bool IsFtp;
+            public string Path = "";
+            public string Raw = "";
+            public string UpdatedRaw = "";
+            public bool Existed;
+            public int Slot;
+        }
+        private readonly List<PploaderIniTarget> ppIniTargets = new List<PploaderIniTarget>();
         private string lastLaunchStatus = "";
         private bool launchIniFound = false;
         private bool launchIniDownloadError = false;
@@ -82,7 +93,7 @@ namespace AnyLink360Installer
         // auto, empty, conflict
         private static readonly string[][] kTr = new string[7][] {
             // EN
-            new[] { "AnyLink 360 v4.0 - Installer", "Back", "Next >", "Install", "Exit",
+            new[] { "AnyLink 360 v4.1 - Installer", "Back", "Next >", "Install", "Exit",
                 "Select your console's hack type:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (or BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "The installer will copy the correct plugin variant for your choice.",
@@ -128,7 +139,7 @@ namespace AnyLink360Installer
                 "WARNING: existing launch.ini could not be downloaded cleanly over FTP; skipped overwriting it so Aurora boot stays safe.",
                 "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}." },
             // ES
-            new[] { "AnyLink 360 v4.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
+            new[] { "AnyLink 360 v4.1 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (o BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "El instalador copiara la variante correcta del plugin segun tu eleccion.",
@@ -174,7 +185,7 @@ namespace AnyLink360Installer
                 "AVISO: no se pudo leer el launch.ini existente por FTP; se omitio sobrescribirlo para proteger tu arranque en Aurora.",
                 "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}." },
             // PT
-            new[] { "AnyLink 360 v4.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
+            new[] { "AnyLink 360 v4.1 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "O instalador copiara a variante correta do plugin conforme sua escolha.",
@@ -220,7 +231,7 @@ namespace AnyLink360Installer
                 "AVISO: nao foi possivel baixar launch.ini via FTP; a gravacao foi ignorada para proteger o boot no Aurora.",
                 "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}." },
             // FR
-            new[] { "AnyLink 360 v4.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
+            new[] { "AnyLink 360 v4.1 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "L'installateur copiera la bonne variante du plugin selon votre choix.",
@@ -266,7 +277,7 @@ namespace AnyLink360Installer
                 "AVERTISSEMENT : impossible de lire launch.ini via FTP ; ecriture annulee pour preserver votre demarrage Aurora.",
                 "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}." },
             // RU
-            new[] { "AnyLink 360 v4.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
+            new[] { "AnyLink 360 v4.1 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ili BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Ustanovshchik skopiruyet pravilnyy variant plagina.",
@@ -312,7 +323,7 @@ namespace AnyLink360Installer
                 "VNIMANIE: ne udalos skachat launch.ini po FTP; perezapis otmenena dlya sokhraneniya zapuska Aurora.",
                 "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}." },
             // PL
-            new[] { "AnyLink 360 v4.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
+            new[] { "AnyLink 360 v4.1 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (lub BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Instalator skopiuje właściwy wariant pluginu zgodnie z wyborem.",
@@ -358,7 +369,7 @@ namespace AnyLink360Installer
                 "OSTRZEZENIE: nie udalo sie pobrac launch.ini przez FTP; pominieto nadpisanie aby chronic start Aurora.",
                 "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}." },
             // DE
-            new[] { "AnyLink 360 v4.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
+            new[] { "AnyLink 360 v4.1 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (oder BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Das Installationsprogramm kopiert die richtige Plugin-Variante.",
@@ -405,12 +416,103 @@ namespace AnyLink360Installer
                 "Keine launch.ini gefunden; Aurora unter {0} erkannt und als Default = {0} eingetragen." }
         };
 
+        // Textos nuevos de la variante Peer Pressure + pploader. Se mantienen
+        // separados de kTr para no alterar los indices existentes.
+        private static readonly string[][] kPpTr = new string[7][] {
+            // EN
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            },
+            // ES
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "ADVERTENCIA: la variante Peer Pressure / pploader es experimental y no es una funcion oficial de Peer Pressure.\n\nCargar hooks de kernel/XAM mediante pploader puede causar inestabilidad, cuelgues, perdida de entrada o impedir que la consola arranque. Ten un USB con un pploader.ini limpio para recuperacion.\n\nUsalo bajo tu propio riesgo. No me hago responsable de consolas brickeadas, danos a la NAND o perdida de datos.",
+                "No se encontro Peer Pressure / pploader en Hdd:\\PeerPressure. Instala Peer Pressure y ejecuta PPLoader Installer en la consola primero.",
+                "pploader.ini ya tiene los cinco slots de plugins ocupados. Libera un slot o agrega AnyLink manualmente; el instalador no sobrescribira otro plugin.",
+                "AnyLink registrado en pploader.ini como Plugin{0}.",
+                "Instalando plugin en Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink instalado para Peer Pressure. Reinicia la consola; pploader cargara AnyLink360.xex.",
+                "Experimental. Requiere Peer Pressure + PPLoader. Se instala en Hdd:\\PeerPressure y edita pploader.ini.",
+                "Peer Pressure requiere el disco duro mecanico de la Xbox. Conecta el HDD al PC o usa el modo FTP. Un USB puede contener pploader.ini, pero el HDD debe estar presente."
+            },
+            // PT (English fallback)
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            },
+            // FR (English fallback)
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            },
+            // RU (English fallback)
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            },
+            // PL (English fallback)
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            },
+            // DE (English fallback)
+            new[] {
+                "Peer Pressure + pploader (EXPERIMENTAL)  ->  AnyLink360_PeerPressure.xex",
+                "WARNING: the Peer Pressure / pploader variant is experimental and is not an official Peer Pressure feature.\n\nLoading kernel/XAM hooks through pploader can cause instability, crashes, input loss, or prevent the console from booting. Keep a USB stick with a clean pploader.ini ready for recovery.\n\nUse at your own risk. I am not responsible for bricked consoles, NAND damage, or data loss.",
+                "Peer Pressure / pploader was not found at Hdd:\\PeerPressure. Install Peer Pressure and run the PPLoader Installer on the console first.",
+                "pploader.ini already has all five plugin slots in use. Free a slot or add AnyLink manually; the installer will not overwrite another plugin.",
+                "AnyLink registered in pploader.ini as Plugin{0}.",
+                "Installing plugin in Hdd:\\PeerPressure\\AnyLink360.xex (pploader)...",
+                "AnyLink installed for Peer Pressure. Reboot the console; pploader will load AnyLink360.xex.",
+                "Experimental. Needs Peer Pressure + PPLoader. Installs to Hdd:\\PeerPressure and edits pploader.ini.",
+                "Peer Pressure requires the Xbox mechanical HDD. Connect the HDD to the PC or use FTP mode. A USB drive can hold pploader.ini, but the HDD must be present."
+            }
+        };
+
         private string T(int key) { return kTr[currentLang][key]; }
         private string Tf(int key, params object[] args) { return string.Format(T(key), args); }
+        private string P(int key) { return kPpTr[currentLang][key]; }
+        private string Pf(int key, params object[] args) { return string.Format(P(key), args); }
 
         public InstallerForm()
         {
-            Text = "AnyLink 360 v4.0 - Installer";
+            Text = "AnyLink 360 v4.1 - Installer";
             Size = new Size(680, 560);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -432,10 +534,21 @@ namespace AnyLink360Installer
         {
             string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
             bool hasPlugin = File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) &&
-                             File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex"));
+                             File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex")) &&
+                             File.Exists(Path.Combine(exeDir, "AnyLink360_PeerPressure.xex"));
             bool hasManager = File.Exists(Path.Combine(exeDir, "Apps", "AnyLink 360 Manager", "default.xex"));
             bool hasFirmware = Directory.Exists(Path.Combine(exeDir, "firmware"));
-            if (hasPlugin && hasManager && hasFirmware)
+            // El payload embebido es la fuente de verdad del instalador. Antes se
+            // preferian los archivos que habia junto al .exe; si el usuario lo
+            // ejecutaba desde una carpeta de proyecto con un Apps/ viejo, se
+            // instalaba un Manager antiguo con el plugin nuevo y el Manager
+            // mostraba "PLUGIN ON DISK - REBOOT CONSOLE". Solo se usa el modo
+            // local si se pide expresamente para desarrollo.
+            bool useLocalPayload = string.Equals(
+                Environment.GetEnvironmentVariable("ANYLINK360_USE_LOCAL_PAYLOAD"),
+                "1",
+                StringComparison.Ordinal);
+            if (useLocalPayload && hasPlugin && hasManager && hasFirmware)
             {
                 return exeDir;
             }
@@ -472,6 +585,204 @@ namespace AnyLink360Installer
             return exeDir;
         }
 
+        private string L(string en, string es)
+        {
+            return currentLang == 1 ? es : en;
+        }
+
+        private static bool IsSafeAssetName(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length >= 128) return false;
+            if (s.Contains("..")) return false;
+            foreach (char c in s)
+            {
+                if (c == '/' || c == '\\' || c == ':' || c == '?' || c == '*' ||
+                    c == '"' || c == '<' || c == '>' || c == '|') return false;
+            }
+            return true;
+        }
+
+        private static bool IsHex64(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length != 64) return false;
+            foreach (char c in s)
+            {
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static string Sha256Hex(byte[] data)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(data);
+                var sb = new StringBuilder(h.Length * 2);
+                foreach (byte b in h) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static string LatestReleaseBaseUrl()
+        {
+            string env = Environment.GetEnvironmentVariable("ANYLINK360_GITHUB_BASE");
+            if (!string.IsNullOrWhiteSpace(env))
+            {
+                env = env.Trim();
+                return env.TrimEnd('/') + "/";
+            }
+            return "https://github.com/Tupapa2712/AnyLink360/releases/latest/download/";
+        }
+
+        private static byte[] DownloadBytesLimited(HttpClient http, string url, long maxBytes)
+        {
+            using (var resp = http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+            {
+                if (!resp.IsSuccessStatusCode)
+                    throw new Exception("HTTP " + (int)resp.StatusCode + " en " + url);
+                var len = resp.Content.Headers.ContentLength;
+                if (len.HasValue && len.Value > maxBytes)
+                    throw new Exception("Respuesta demasiado grande");
+                using (var stream = resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                using (var ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[65536];
+                    long total = 0;
+                    int n;
+                    while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > maxBytes) throw new Exception("Respuesta demasiado grande");
+                        ms.Write(buf, 0, n);
+                    }
+                    return ms.ToArray();
+                }
+            }
+        }
+
+        private static string DownloadTextLimited(HttpClient http, string url, long maxBytes)
+        {
+            return DecodeTextSmart(DownloadBytesLimited(http, url, maxBytes));
+        }
+
+        private sealed class LatestReleaseManifest
+        {
+            public string Version = "";
+            public readonly Dictionary<string, string> Values =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static LatestReleaseManifest ParseLatestReleaseManifest(string text)
+        {
+            var m = new LatestReleaseManifest();
+            foreach (var rawLine in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                int eq = line.IndexOf('=');
+                if (eq < 1) continue;
+                string key = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+                if (key.Length == 0) continue;
+                m.Values[key] = val;
+            }
+            string manifestValue;
+            if (!m.Values.TryGetValue("manifest", out manifestValue) || manifestValue != "1")
+                throw new Exception("update.txt sin manifest=1");
+            if (!m.Values.TryGetValue("version", out m.Version) || string.IsNullOrWhiteSpace(m.Version))
+                throw new Exception("update.txt sin version");
+            return m;
+        }
+
+        private bool TryDownloadLatestFromGitHub(out string pluginPath, out string managerPath, out string versionText)
+        {
+            pluginPath = null;
+            managerPath = null;
+            versionText = null;
+
+            string assetKey, shaKey;
+            if (rbPP != null && rbPP.Checked)
+            {
+                assetKey = "pp";
+                shaKey = "sha256_pp";
+            }
+            else if (rbRgh != null && rbRgh.Checked)
+            {
+                assetKey = "rgh";
+                shaKey = "sha256_rgh";
+            }
+            else
+            {
+                assetKey = "xe";
+                shaKey = "sha256_xe";
+            }
+
+            string baseUrl = LatestReleaseBaseUrl();
+            Log(L("Checking the latest release on GitHub...", "Buscando la última versión de GitHub..."));
+            string tempDir = null;
+            try
+            {
+                using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
+                {
+                    http.DefaultRequestHeaders.UserAgent.ParseAdd("AnyLink360-Installer");
+                    string manifestText = DownloadTextLimited(http, baseUrl + "update.txt", 16384);
+                    LatestReleaseManifest manifest = ParseLatestReleaseManifest(manifestText);
+
+                    string assetName, assetSha, managerName, managerSha;
+                    if (!manifest.Values.TryGetValue(assetKey, out assetName) ||
+                        !manifest.Values.TryGetValue(shaKey, out assetSha) ||
+                        !manifest.Values.TryGetValue("manager", out managerName) ||
+                        !manifest.Values.TryGetValue("sha256_manager", out managerSha))
+                    {
+                        throw new Exception("update.txt no incluye los assets necesarios");
+                    }
+                    if (!IsSafeAssetName(assetName) || !IsSafeAssetName(managerName))
+                        throw new Exception("Nombre de asset inválido");
+                    if (!IsHex64(assetSha) || !IsHex64(managerSha))
+                        throw new Exception("SHA256 inválido");
+
+                    byte[] pluginBytes = DownloadBytesLimited(http, baseUrl + assetName, 32L * 1024L * 1024L);
+                    byte[] managerBytes = DownloadBytesLimited(http, baseUrl + managerName, 32L * 1024L * 1024L);
+                    if (!string.Equals(Sha256Hex(pluginBytes), assetSha, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("SHA256 incorrecto para " + assetName);
+                    if (!string.Equals(Sha256Hex(managerBytes), managerSha, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("SHA256 incorrecto para " + managerName);
+
+                    tempDir = Path.Combine(Path.GetTempPath(), "AnyLink360_GitHub_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(tempDir);
+                    string pluginFile = Path.Combine(tempDir, assetName);
+                    string managerFile = Path.Combine(tempDir, managerName);
+                    File.WriteAllBytes(pluginFile, pluginBytes);
+                    File.WriteAllBytes(managerFile, managerBytes);
+
+                    if (!string.IsNullOrEmpty(githubTempDir))
+                    {
+                        try { if (Directory.Exists(githubTempDir)) Directory.Delete(githubTempDir, true); } catch { }
+                    }
+                    githubTempDir = tempDir;
+                    pluginPath = pluginFile;
+                    managerPath = managerFile;
+                    versionText = manifest.Version;
+                    Log(L("Using latest GitHub release v" + versionText +
+                          " (plugin + Manager, SHA256 verified).",
+                          "Usando la última versión de GitHub v" + versionText +
+                          " (plugin + Manager, SHA256 verificado)."));
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!string.IsNullOrEmpty(tempDir))
+                {
+                    try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+                }
+                Log(L("Could not use the GitHub latest release; using the embedded payload. (" + ex.Message + ")",
+                      "No se pudo usar la última versión de GitHub; se usará el payload integrado. (" + ex.Message + ")"));
+                return false;
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (isInstalling)
@@ -488,6 +799,10 @@ namespace AnyLink360Installer
             if (!string.IsNullOrEmpty(tempPayloadDir))
             {
                 try { if (Directory.Exists(tempPayloadDir)) Directory.Delete(tempPayloadDir, true); } catch { }
+            }
+            if (!string.IsNullOrEmpty(githubTempDir))
+            {
+                try { if (Directory.Exists(githubTempDir)) Directory.Delete(githubTempDir, true); } catch { }
             }
         }
 
@@ -546,7 +861,6 @@ namespace AnyLink360Installer
 
             // Actualizar textos sin reconstruir (conserva el estado del usuario).
             if (lblP1Title != null) lblP1Title.Text = T(5);
-            if (lblP1Hint != null) lblP1Hint.Text = T(8);
             if (chkXboxWirelessFw != null) chkXboxWirelessFw.Text = T(46);
             if (lblP1FwHint != null) lblP1FwHint.Text = T(47);
             if (btnBtFwTool != null) btnBtFwTool.Text = T(52);
@@ -554,6 +868,8 @@ namespace AnyLink360Installer
             UpdateBtFwStatusLabel();
             if (rbRgh != null) rbRgh.Text = T(6);
             if (rbXeu != null) rbXeu.Text = T(7);
+            if (rbPP != null) rbPP.Text = P(0);
+            RefreshVariantHint();
 
             if (lblP2Title != null) lblP2Title.Text = T(9);
             if (lblP2FtpData != null) lblP2FtpData.Text = T(12);
@@ -629,16 +945,17 @@ namespace AnyLink360Installer
             };
             rbRgh = MakeRadio(T(6), new Point(16, 44));
             rbXeu = MakeRadio(T(7), new Point(16, 76));
+            rbPP = MakeRadio(P(0), new Point(16, 108));
             rbRgh.Checked = true;
             lblP1Hint = new Label
             {
                 Text = T(8),
-                Location = new Point(16, 110), AutoSize = true, ForeColor = Color.LightGray
+                Location = new Point(16, 140), Size = new Size(590, 30), AutoSize = false, ForeColor = Color.LightGray
             };
             chkXboxWirelessFw = new CheckBox
             {
                 Text = T(46),
-                Location = new Point(16, 140),
+                Location = new Point(16, 176),
                 Size = new Size(590, 36),
                 AutoSize = false,
                 Checked = false,
@@ -647,31 +964,50 @@ namespace AnyLink360Installer
             lblP1FwHint = new Label
             {
                 Text = T(47),
-                Location = new Point(36, 178),
+                Location = new Point(36, 214),
                 Size = new Size(570, 26),
                 ForeColor = Color.LightGray
             };
-            btnBtFwTool = MakeButton(T(52), new Point(16, 210), 480, Color.FromArgb(48, 56, 74), Amber);
+            btnBtFwTool = MakeButton(T(52), new Point(16, 244), 480, Color.FromArgb(48, 56, 74), Amber);
             btnBtFwTool.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
             btnBtFwTool.Click += (s, e) => OpenBtFirmwareTool();
             lblP1BtFwStatus = new Label
             {
                 Text = T(53),
-                Location = new Point(16, 248),
+                Location = new Point(16, 280),
                 Size = new Size(590, 22),
                 ForeColor = Color.LightGray
             };
             chkBtFwOnly = new CheckBox
             {
                 Text = T(59),
-                Location = new Point(16, 276),
+                Location = new Point(16, 304),
                 Size = new Size(590, 36),
                 AutoSize = false,
                 Checked = false,
                 ForeColor = Amber
             };
+            EventHandler refreshVariantHint = (s, e) => RefreshVariantHint();
+            rbRgh.CheckedChanged += refreshVariantHint;
+            rbXeu.CheckedChanged += refreshVariantHint;
+            rbPP.CheckedChanged += refreshVariantHint;
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly });
+            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, rbPP, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly });
+        }
+
+        private void RefreshVariantHint()
+        {
+            if (lblP1Hint == null) return;
+            if (rbPP != null && rbPP.Checked)
+            {
+                lblP1Hint.Text = P(7);
+                lblP1Hint.ForeColor = Amber;
+            }
+            else
+            {
+                lblP1Hint.Text = T(8);
+                lblP1Hint.ForeColor = Color.LightGray;
+            }
         }
 
         private void UpdateBtFwStatusLabel()
@@ -982,7 +1318,16 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void OnNext()
         {
-            if (currentPage == 0) { ShowPage(1); return; }
+            if (currentPage == 0)
+            {
+                if (rbPP != null && rbPP.Checked)
+                {
+                    var risk = MessageBox.Show(P(1), T(44), MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (risk != DialogResult.Yes) return;
+                }
+                ShowPage(1);
+                return;
+            }
             if (currentPage == 1)
             {
                 useFtp = rbFtp.Checked;
@@ -1026,6 +1371,11 @@ namespace AnyLink360Installer
                     }
                     var di = new DriveInfo(driveName);
                     string cls = ClassifyDrive(di);
+                    if (rbPP != null && rbPP.Checked && (cls == "usb" || cls == "external"))
+                    {
+                        MessageBox.Show(P(8), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
                     if (cls == "usb" || cls == "external")
                     {
                         var r = MessageBox.Show(
@@ -1037,6 +1387,13 @@ namespace AnyLink360Installer
                 }
                 if (chkBtFwOnly != null && chkBtFwOnly.Checked)
                 {
+                    ShowPage(3);
+                    RunInstall();
+                    return;
+                }
+                if (rbPP != null && rbPP.Checked)
+                {
+                    if (!PreparePeerPressureInstall()) return;
                     ShowPage(3);
                     RunInstall();
                     return;
@@ -1273,10 +1630,22 @@ namespace AnyLink360Installer
                     return;
                 }
 
+                // Intentar la ultima release de GitHub. Si falla (sin red, sin
+                // update.txt, SHA invalido, etc.) se usa el payload integrado.
+                SetProgress(2);
+                string githubPlugin = null;
+                string githubManager = null;
+                string githubVersion = null;
+                TryDownloadLatestFromGitHub(out githubPlugin, out githubManager, out githubVersion);
+
                 // Verificar que exista el plugin antes de borrar la instalacion anterior.
-                string xex = rbRgh.Checked
-                    ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
-                    : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex");
+                string xex = !string.IsNullOrEmpty(githubPlugin)
+                    ? githubPlugin
+                    : ((rbPP != null && rbPP.Checked)
+                        ? Path.Combine(baseDir, "AnyLink360_PeerPressure.xex")
+                        : (rbRgh.Checked
+                            ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
+                            : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex")));
                 if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
 
                 // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
@@ -1298,20 +1667,31 @@ namespace AnyLink360Installer
                 SetProgress(18);
 
                 // Quitar conflictos
-                if (chkRemove.Checked && conflicts.Count > 0)
+                if (!(rbPP != null && rbPP.Checked) && chkRemove.Checked && conflicts.Count > 0)
                 {
                     RemoveConflicts();
                     Log(Tf(26, conflicts.Count));
                 }
 
                 // Plugin
-                Log(T(27));
-                PutFile(xex, "AnyLink360.xex");
+                if (rbPP != null && rbPP.Checked)
+                {
+                    Log(P(5));
+                    EnsureDir("PeerPressure");
+                    PutFile(xex, "PeerPressure/AnyLink360.xex");
+                }
+                else
+                {
+                    Log(T(27));
+                    PutFile(xex, "AnyLink360.xex");
+                }
                 SetProgress(30);
 
                 // Manager (default.xex + nxeart universal + aurora_assets locales)
                 string mgrDirLocal = Path.Combine(baseDir, "Apps", "AnyLink 360 Manager");
-                string mgr = Path.Combine(mgrDirLocal, "default.xex");
+                string mgr = !string.IsNullOrEmpty(githubManager)
+                    ? githubManager
+                    : Path.Combine(mgrDirLocal, "default.xex");
                 if (File.Exists(mgr))
                 {
                     Log(T(28));
@@ -1400,12 +1780,25 @@ namespace AnyLink360Installer
                 }
                 SetProgress(92);
 
-                // launch.ini
-                RegisterPlugin();
-                Log(T(34));
+                // launch.ini (DashLaunch / XeUnshackle) or pploader.ini (Peer Pressure)
+                if (rbPP != null && rbPP.Checked)
+                {
+                    RegisterPploaderPlugin();
+                    Log(P(6));
+                }
+                else
+                {
+                    RegisterPlugin();
+                    Log(T(34));
+                }
                 SetProgress(100);
                 btnNext.Text = T(4);
-                if (!useFtp && rbXeu != null && rbXeu.Checked)
+                if (rbPP != null && rbPP.Checked)
+                {
+                    Log("");
+                    MessageBox.Show(P(6), T(44), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else if (!useFtp && rbXeu != null && rbXeu.Checked)
                 {
                     Log("");
                     Log(T(58));
@@ -1479,6 +1872,362 @@ namespace AnyLink360Installer
                 }
             }
             return null;
+        }
+
+        private string PploaderDefaultIni(bool xbdmFound)
+        {
+            // pploader crea por defecto Plugin1 = xbdm. Si no hay ini,
+            // conservamos ese comportamiento y anadimos AnyLink despues.
+            return xbdmFound
+                ? "[Plugins]\r\nPlugin1 = Hdd:\\PeerPressure\\xbdm.xex\r\n"
+                : "";
+        }
+
+        private bool AddFtpPploaderTarget(string path, bool existed, string newRaw)
+        {
+            var target = new PploaderIniTarget { IsFtp = true, Path = path, Existed = existed };
+            if (existed)
+            {
+                try { target.Raw = DecodeTextSmart(FtpDownload(path, 8000)); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Could not read pploader.ini on " + path +
+                                    ". Nothing was changed.\n\n" + ex.Message,
+                        T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+            else
+            {
+                target.Raw = newRaw ?? "";
+            }
+            ppIniTargets.Add(target);
+            return true;
+        }
+
+        private bool AddDrivePploaderTarget(string path, bool existed, string newRaw)
+        {
+            var target = new PploaderIniTarget { IsFtp = false, Path = path, Existed = existed };
+            if (existed)
+            {
+                try { target.Raw = DecodeTextSmart(File.ReadAllBytes(path)); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Could not read pploader.ini on " + path +
+                                    ". Nothing was changed.\n\n" + ex.Message,
+                        T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+            else
+            {
+                target.Raw = newRaw ?? "";
+            }
+            ppIniTargets.Add(target);
+            return true;
+        }
+
+        private static bool TryFindPploaderSlot(string raw, out int slot)
+        {
+            slot = 0;
+            string[] lines = (raw ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            int header = -1;
+            for (int i = 0; i < lines.Length; ++i)
+            {
+                if (Regex.IsMatch(lines[i], @"^\s*\[\s*Plugins\s*\]\s*$", RegexOptions.IgnoreCase))
+                {
+                    header = i;
+                    break;
+                }
+            }
+            if (header < 0)
+            {
+                slot = 1;
+                return true;
+            }
+
+            bool[] occupied = new bool[5];
+            int existing = 0;
+            for (int i = header + 1; i < lines.Length; ++i)
+            {
+                if (Regex.IsMatch(lines[i], @"^\s*\[.+\]\s*$")) break;
+                var m = Regex.Match(lines[i], @"^\s*Plugin([1-5])\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                string value = m.Groups[2].Value.Trim();
+                int comment = value.IndexOfAny(new[] { ';', '#' });
+                if (comment >= 0) value = value.Substring(0, comment).Trim();
+                if (value.Length == 0) continue;
+                int n = int.Parse(m.Groups[1].Value);
+                if (value.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    value.IndexOf("BT360", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    existing = n;
+                    break;
+                }
+                if (n >= 1 && n <= 5) occupied[n - 1] = true;
+            }
+            if (existing != 0)
+            {
+                slot = existing;
+                return true;
+            }
+            for (int i = 0; i < 5; ++i)
+            {
+                if (!occupied[i])
+                {
+                    slot = i + 1;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private string BuildPploaderIniContent(string raw, int targetSlot)
+        {
+            var lines = new List<string>(
+                (raw ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'));
+
+            // Localizar lineas dentro de secciones [Plugins] antes de quitar
+            // duplicados. pploader solo lee claves PluginN dentro de [Plugins].
+            bool[] inPlugins = new bool[lines.Count];
+            bool inside = false;
+            for (int i = 0; i < lines.Count; ++i)
+            {
+                var headerMatch = Regex.Match(lines[i], @"^\s*\[\s*(.*?)\s*\]\s*$");
+                if (headerMatch.Success)
+                {
+                    inside = string.Equals(headerMatch.Groups[1].Value.Trim(),
+                        "Plugins", StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                inPlugins[i] = inside;
+            }
+
+            bool[] remove = new bool[lines.Count];
+            for (int i = 0; i < lines.Count; ++i)
+            {
+                if (!inPlugins[i]) continue;
+                var m = Regex.Match(lines[i], @"^\s*Plugin[1-5]\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                string value = m.Groups[1].Value.Trim();
+                if (value.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    value.IndexOf("BT360", StringComparison.OrdinalIgnoreCase) >= 0)
+                    remove[i] = true;
+            }
+            for (int i = lines.Count - 1; i >= 0; --i)
+            {
+                if (remove[i]) lines.RemoveAt(i);
+            }
+
+            int header = -1;
+            for (int i = 0; i < lines.Count; ++i)
+            {
+                if (Regex.IsMatch(lines[i], @"^\s*\[\s*Plugins\s*\]\s*$", RegexOptions.IgnoreCase))
+                {
+                    header = i;
+                    break;
+                }
+            }
+            if (header < 0)
+            {
+                lines.Insert(0, "[Plugins]");
+                header = 0;
+            }
+
+            int targetIndex = -1;
+            bool targetEmpty = true;
+            for (int i = header + 1; i < lines.Count; ++i)
+            {
+                if (Regex.IsMatch(lines[i], @"^\s*\[.+\]\s*$"))
+                    break;
+                var m = Regex.Match(lines[i], @"^\s*Plugin([1-5])\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                if (int.Parse(m.Groups[1].Value) != targetSlot) continue;
+                targetIndex = i;
+                string value = m.Groups[2].Value.Trim();
+                int comment = value.IndexOfAny(new[] { ';', '#' });
+                if (comment >= 0) value = value.Substring(0, comment).Trim();
+                targetEmpty = value.Length == 0;
+                break;
+            }
+
+            if (targetIndex >= 0 && !targetEmpty)
+                throw new InvalidOperationException(P(3));
+
+            string newLine = "Plugin" + targetSlot + " = Hdd:\\PeerPressure\\AnyLink360.xex";
+            if (targetIndex >= 0)
+            {
+                lines[targetIndex] = newLine;
+            }
+            else
+            {
+                int sectionEnd = lines.Count;
+                for (int i = header + 1; i < lines.Count; ++i)
+                {
+                    if (Regex.IsMatch(lines[i], @"^\s*\[.+\]\s*$"))
+                    {
+                        sectionEnd = i;
+                        break;
+                    }
+                }
+                int insertAt = header + 1;
+                for (int i = header + 1; i < sectionEnd; ++i)
+                {
+                    if (Regex.IsMatch(lines[i], @"^\s*Plugin[1-5]\s*=", RegexOptions.IgnoreCase))
+                        insertAt = i + 1;
+                }
+                lines.Insert(insertAt, newLine);
+            }
+
+            string newRaw = string.Join("\r\n", lines.ToArray());
+            if (!newRaw.EndsWith("\r\n", StringComparison.Ordinal)) newRaw += "\r\n";
+            return newRaw;
+        }
+
+        private bool PreparePeerPressureInstall()
+        {
+            ppIniTargets.Clear();
+
+            bool pploaderFound;
+            bool xbdmFound;
+            if (useFtp)
+            {
+                pploaderFound = false;
+                try { pploaderFound = FtpFileExists("/Hdd1/PeerPressure/pploader.xex", 5000); } catch { }
+                if (!pploaderFound)
+                {
+                    MessageBox.Show(P(2), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+
+                bool usbIni = false, hddIni = false;
+                xbdmFound = false;
+                try
+                {
+                    usbIni = FtpFileExists("/Usb0/pploader.ini", 4000);
+                    hddIni = FtpFileExists("/Hdd1/pploader.ini", 4000);
+                    xbdmFound = FtpFileExists("/Hdd1/PeerPressure/xbdm.xex", 4000);
+                }
+                catch { }
+
+                if (usbIni)
+                {
+                    if (!AddFtpPploaderTarget("/Usb0/pploader.ini", true, "")) return false;
+                }
+                if (hddIni)
+                {
+                    if (!AddFtpPploaderTarget("/Hdd1/pploader.ini", true, "")) return false;
+                }
+                else
+                {
+                    if (!AddFtpPploaderTarget("/Hdd1/pploader.ini", false,
+                                              PploaderDefaultIni(xbdmFound))) return false;
+                }
+            }
+            else
+            {
+                pploaderFound = File.Exists(Path.Combine(driveRoot, "PeerPressure", "pploader.xex"));
+                if (!pploaderFound)
+                {
+                    MessageBox.Show(P(2), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                xbdmFound = File.Exists(Path.Combine(driveRoot, "PeerPressure", "xbdm.xex"));
+                string newHddRaw = PploaderDefaultIni(xbdmFound);
+                string selectedIni = Path.Combine(driveRoot, "pploader.ini");
+                if (File.Exists(selectedIni))
+                {
+                    if (!AddDrivePploaderTarget(selectedIni, true, "")) return false;
+                }
+                else
+                {
+                    if (!AddDrivePploaderTarget(selectedIni, false, newHddRaw)) return false;
+                }
+
+                // pploader prefiere Usb:\pploader.ini. En modo disco el usuario
+                // puede tener el HDD y el USB conectados al PC; actualizamos
+                // tambien cualquier pploader.ini de otras unidades montadas.
+                try
+                {
+                    string selectedRoot = Path.GetPathRoot(Path.GetFullPath(selectedIni));
+                    string systemRoot = Path.GetPathRoot(Environment.SystemDirectory);
+                    foreach (var d in DriveInfo.GetDrives())
+                    {
+                        if (!d.IsReady) continue;
+                        if (d.DriveType == DriveType.CDRom || d.DriveType == DriveType.Network) continue;
+                        string root = Path.GetPathRoot(d.RootDirectory.FullName);
+                        if (string.Equals(root, selectedRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (string.Equals(root, systemRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                        string extraIni = Path.Combine(d.Name, "pploader.ini");
+                        if (!File.Exists(extraIni)) continue;
+                        if (!AddDrivePploaderTarget(extraIni, true, "")) return false;
+                    }
+                }
+                catch { }
+            }
+
+            if (ppIniTargets.Count == 0)
+            {
+                MessageBox.Show(P(2), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            foreach (var target in ppIniTargets)
+            {
+                int slot;
+                if (!TryFindPploaderSlot(target.Raw, out slot))
+                {
+                    MessageBox.Show(P(3) + "\n\n" + target.Path, T(44),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                target.Slot = slot;
+                try
+                {
+                    target.UpdatedRaw = BuildPploaderIniContent(target.Raw, slot);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message + "\n\n" + target.Path, T(44),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+                if (new UTF8Encoding(false).GetByteCount(target.UpdatedRaw) >= 16384)
+                {
+                    MessageBox.Show("pploader.ini is too large (limit 16384 bytes). " +
+                                    "Reduce comments/entries in:\n\n" + target.Path,
+                        T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private void RegisterPploaderPlugin()
+        {
+            foreach (var target in ppIniTargets)
+            {
+                if (target.Slot < 1 || target.Slot > 5) continue;
+                string newRaw = target.UpdatedRaw;
+                if (string.IsNullOrEmpty(newRaw))
+                    newRaw = BuildPploaderIniContent(target.Raw, target.Slot);
+                byte[] bytes = new UTF8Encoding(false).GetBytes(newRaw);
+
+                if (target.IsFtp)
+                {
+                    if (target.Existed)
+                        FtpUpload(target.Path + ".bak", new UTF8Encoding(false).GetBytes(target.Raw));
+                    FtpUpload(target.Path, bytes);
+                }
+                else
+                {
+                    if (target.Existed)
+                        File.Copy(target.Path, target.Path + ".bak", true);
+                    File.WriteAllBytes(target.Path, bytes);
+                }
+                Log(Pf(4, target.Slot));
+                Log("  pploader.ini: " + target.Path);
+            }
         }
 
         private void RegisterPlugin()
@@ -1714,6 +2463,8 @@ namespace AnyLink360Installer
                 "AnyLink360.xex", "Plugins/AnyLink360.xex",
                 "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex",
                 "Plugins/AnyLink360_RGH.xex", "Plugins/AnyLink360_RGH_JTAG.xex", "Plugins/AnyLink360_XeUnshackle.xex",
+                "AnyLink360_PeerPressure.xex",
+                "PeerPressure/AnyLink360.xex", "PeerPressure/AnyLink360_PeerPressure.xex",
                 "BT360.xex", "Plugins/BT360.xex"
             };
             string[] cfgFiles = {

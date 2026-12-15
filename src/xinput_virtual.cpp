@@ -37,10 +37,11 @@ namespace {
 
 // Valores verificados por HidDriver360: XAM registra el dispositivo virtual
 // con estos UID/contexto y el kernel XInputdReadState recibe el contexto.
-// Valores verificados por BT360: contexto virtual fuera del rango real y UID
-// propio. Con 0x10000008 el kernel/XAM tratan el pad como un dispositivo mas.
-static const DWORD kCtxBase     = 0x10000008u;
-static const DWORD kVirtualUid  = 0xB7360100u;
+// Mismos identificadores que hiddriver360: el emulador de Xbox clasica (XeFu)
+// reconoce los mandos virtuales con contextos 0x10000005..0x10000008. Con
+// 0x10000008..0x1000000B el pad funcionaba en Xbox 360 pero XeFu no lo veia.
+static const DWORD kCtxBase     = 0x10000005u;
+static const DWORD kVirtualUid  = 0xA7553952u;
 static const DWORD kBindAddr17559 = 0x816D9060u;
 static const DWORD kBindAddr17489 = 0x817A34B8u;
 
@@ -57,7 +58,7 @@ typedef VOID  (*XamInputSendXenonButtonPress_t)(DWORD dwUserIndex);
 // Compatibilidad: builds retail conocidos con ABI USBD/XAM estable.
 bool IsSupportedKernelBuild(WORD build) {
     switch (build) {
-        case 17559: case 17489: case 17349: case 17150: case 16747:
+        case 17559: case 17511: case 17489: case 17349: case 17150: case 16747:
         case 16537: case 16202: case 15574: case 14719: case 14699:
         case 13604: case 13599: case 12611:
             return true;
@@ -165,6 +166,12 @@ static volatile LONG g_bindInvalidLogged = 0;
 // 1 = el titulo actual esta en la lista de excepciones: no se sirve el pad
 // virtual. Los hooks siguen instalados (dejan pasar el mando nativo).
 static volatile LONG g_titleBlocked = 0;
+// 1 = titulo actual = emulador Xenon Fusion (juegos Xbox clasica,
+// 0xFFFE07D2). Se relaja el hook XAM (no debe pisar el camino de XeFu) y se
+// aceptan los contextos virtuales 0x10000005..7 que usa el emulador, igual
+// que hiddriver360.
+static volatile LONG g_ogTitleMode = 0;
+static volatile LONG g_ogReadLogged = 0;
 
 static void InitXvSlots() {
     for (int i = 0; i < kMaxXvSlots; ++i) {
@@ -341,7 +348,7 @@ static bool PadHasInput(const HidPadState& st) {
     return false;
 }
 
-// Kernel state reader detour: serves virtual contexts (0x10000008..0x1000000B).
+// Kernel state reader detour: serves virtual contexts (0x10000005..0x10000008).
 // CRITICAL BARRIER: a synthetic context must NEVER reach xboxkrnl!XInputdReadState.
 static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DWORD* unk) {
     if (pad && !MmIsAddressValid(pad)) return static_cast<LONG>(0xC000000DL);
@@ -350,6 +357,10 @@ static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DW
 
     const bool virtualCtx =
         (ctx >= kCtxBase && ctx < kCtxBase + static_cast<DWORD>(kMaxXvSlots));
+    if (virtualCtx && InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_ogReadLogged, 1, 0) == 0) {
+        LogInfo("[XV] OG XInputdReadState ctx=0x%08X", static_cast<unsigned>(ctx));
+    }
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentRead, reentSlot);
@@ -363,7 +374,7 @@ static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DW
             LeaveGuard(g_reentRead, reentSlot);
             return static_cast<LONG>(0xC000000DL);
         }
-        const int v = FindSlotByContext(ctx);
+        int v = FindSlotByContext(ctx);
         if (v < 0) {
             LeaveGuard(g_reentRead, reentSlot);
             return STATUS_DEVICE_NOT_CONNECTED;
@@ -640,6 +651,19 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
         }
     }
     if (!MmIsAddressValid(state)) return ERROR_DEVICE_NOT_CONNECTED;
+    // XeFu (juegos Xbox clasica) ya se encarga de leer el estado del mando
+    // virtual por XInputdReadState. El hook de XamInputGetState estorba el
+    // camino de entrada de XeFu (es el mismo motivo por el que hiddriver360
+    // dejo de hookear XamInputGetState en 2026). En titulos OG solo se deja
+    // pasar la llamada original.
+    if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0) {
+        __try {
+            return g_origGetState ? g_origGetState(user, flags, state)
+                                  : ERROR_DEVICE_NOT_CONNECTED;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+    }
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentGetState, reentSlot);
@@ -840,12 +864,14 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
                         : (srcType == XV_SRC_BLE)     ? "BLE"
                         : (srcType == XV_SRC_KBM)     ? "KBM"
                         : (srcType == XV_SRC_AMPJACK) ? "AJ" : "USB";
-    LogInfo("[XV] Slot %d (%s #%u) active as P%d (mode %s).",
+    LogInfo("[XV] Slot %d (%s #%u) active as P%d (mode %s ctx=0x%08X uid=0x%08X).",
             v,
             srcName,
             static_cast<unsigned>(srcSlot),
             static_cast<int>(finalUser) + 1,
-            (InterlockedCompareExchange(&vs.bound, 0, 0) != 0) ? "bind+kernel" : "hook XamInputGetState");
+            (InterlockedCompareExchange(&vs.bound, 0, 0) != 0) ? "bind+kernel" : "hook XamInputGetState",
+            static_cast<unsigned>(vs.ctx),
+            static_cast<unsigned>(vs.uid));
     return true;
 }
 
@@ -1276,6 +1302,13 @@ void Xv_SetKernelHooks(bool enabled) {
     InterlockedExchange(&g_kernelHooks, enabled ? 1 : 0);
 }
 
+void Xv_SetXbox1ModeEnabled(bool enabled) {
+    const LONG previous = InterlockedExchange(&g_ogTitleMode, enabled ? 1 : 0);
+    if (previous != (enabled ? 1 : 0)) {
+        LogInfo("[XV] Modo Xbox clasico %s.", enabled ? "activado" : "desactivado");
+    }
+}
+
 void Xv_SetTitleEmulationAllowed(bool allowed) {
     const LONG wasBlocked = InterlockedExchange(&g_titleBlocked, allowed ? 0 : 1);
     if (!allowed && wasBlocked == 0) {
@@ -1366,6 +1399,7 @@ bool Xv_IsActive() { return false; }
 bool Xv_IsAvailable() { return false; }
 bool Xv_IsEnabled() { return false; }
 void Xv_SetEnabled(bool) {}
+void Xv_SetXbox1ModeEnabled(bool) {}
 u8 Xv_GetUserIndex() { return 0xFF; }
 u8 Xv_GetPlayerForSource(u8, u8) { return 0xFF; }
 bool Xv_GetSlotUidAndCtx(u8, u8, u32*, u32*) { return false; }

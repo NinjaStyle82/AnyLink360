@@ -17,7 +17,7 @@ const BtAdapterProfile kKnownAdapters[] = {
     { 0x0BDA, 0xA725, CHIPSET_REALTEK, "Realtek RTL8761BU BT 5.3",
       BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
       "rtl8761bu_fw.bin" },
-    { 0x2357, 0x0604, CHIPSET_REALTEK, "TP-Link UB500 / UB600 (Realtek RTL8761BU)",
+       { 0x2357, 0x0604, CHIPSET_REALTEK, "TP-Link UB500 / UB500 Plus / UB600 (Realtek RTL8761BU)",
       BT_QUIRK_NEEDS_FIRMWARE_UPLOAD | BT_QUIRK_NO_SUSPEND,
       "rtl8761bu_fw.bin" },
     { 0x2357, 0x0605, CHIPSET_REALTEK, "TP-Link UB600 (Realtek RTL8761BUV)",

@@ -39,10 +39,13 @@ enum HidFamily {
     HID_FAMILY_XBOX_BT     = 8,
     HID_FAMILY_XBOX_XID    = 9,
     HID_FAMILY_WII_REMOTE  = 10,
-    HID_FAMILY_COUNT       = 11
+    HID_FAMILY_FLYDIGI     = 11,
+    HID_FAMILY_COUNT       = 12
 };
 
 static const u16 HID_PAD_GUIDE_BIT = 0x0400u;
+// Bit fisico crudo de Home/Guide en HidPadState.rawButtons (ver RAW_HOME).
+static const u32 HID_RAW_HOME_BIT = 1u << 14;
 
 // Marca, modelo y protocolo de traduccion. Cada mando se identifica por
 // VID/PID y se enruta a la familia/protocolo que le corresponde; nunca se
@@ -196,6 +199,9 @@ bool DecodeXboxBt(const u8* data, u16 dataLen, HidPadState& pad);
 bool DecodeXboxGip(const u8* report, u16 len, HidPadState& pad);
 bool DecodeXboxXid(const u8* report, u16 len, HidPadState& pad);
 bool DecodeWiiRemote(const u8* report, u16 len, HidPadState& pad);
+// Flydigi Vader/Apex: reporte propietario de 32 bytes (USB) y reporte BLE de
+// 15 bytes. El reporte BLE tambien se usa como respaldo para el modo Bluetooth.
+bool DecodeFlydigiBle(const u8* report, u16 len, HidPadState& pad);
 // Codificacion del hat: 0 = DS4 oficial (0..7 + 8 neutral), 1 = clones (0 neutral, 1..8).
 u8 Hid_HatBase(const HidDeviceInfo& info);
 bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,

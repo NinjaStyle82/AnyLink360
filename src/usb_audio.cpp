@@ -24,7 +24,7 @@ typedef LONG NTSTATUS;
 
 static bool IsSupportedKernelBuildAudio(unsigned short build) {
     switch (build) {
-        case 17559: case 17489: case 17349: case 17150: case 16747:
+        case 17559: case 17511: case 17489: case 17349: case 17150: case 16747:
         case 16537: case 16202: case 15574: case 14719: case 14699:
         case 13604: case 13599: case 12611:
             return true;

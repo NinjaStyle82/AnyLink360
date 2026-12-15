@@ -65,6 +65,8 @@ static u8  g_localAddr[6];
 
 static BleGattClient g_gatt;
 static HidPadState g_pad;
+static HidDeviceInfo g_bleMap;
+static bool g_bleHaveMap = false;
 static volatile bool g_padReady = false;
 static volatile bool g_guidePending = false;
 static u32 g_idleMs = 0;
@@ -207,9 +209,28 @@ static void StartEncryption() {
 
 static void GattReportCb(const u8* report, u16 len);
 
+static void GattMapCb(const u8* map, u16 len) {
+    if (!map || len < 6u) return;
+    HidDeviceInfo info;
+    memset(&info, 0, sizeof(info));
+    if (Hid_ParseReportDescriptor(map, len, info)) {
+        info.kind = HID_KIND_GAMEPAD;
+        info.family = HID_FAMILY_GENERIC;
+        info.protocol = HID_PROTO_GENERIC;
+        g_bleMap = info;
+        g_bleHaveMap = true;
+        LogInfo("[BLE-HOGP] Report Map OK: fields=%u reportIds=%u.",
+                static_cast<unsigned>(info.fieldCount),
+                static_cast<unsigned>(info.hasReportIds));
+    } else {
+        LogInfo("[BLE-HOGP] Report Map no interpretable (%u bytes); se usan decodificadores fijos.",
+                static_cast<unsigned>(len));
+    }
+}
+
 static void StartGatt() {
     g_gatt.Reset();
-    g_gatt.SetCallbacks(SendAtt, 0, GattReportCb);
+    g_gatt.SetCallbacks(SendAtt, GattMapCb, GattReportCb);
     g_gatt.Start();
     g_state = BLE_GATT;
     LogInfo("[BLE-HOGP] Enlace cifrado; descubriendo HID/GATT.");
@@ -219,16 +240,47 @@ static void GattReportCb(const u8* report, u16 len) {
     if (!report || len == 0u) return;
 
     HidPadState st;
+    memset(&st, 0, sizeof(st));
     bool ok = false;
     // HOGP puede entregar el Report ID como primer byte o solo el payload.
     if (len >= 16u && report[0] == 0x01u) {
         ok = DecodeXboxBt(report + 1, static_cast<u16>(len - 1u), st);
+    }
+    if (!ok && g_bleHaveMap) {
+        HidPadState mapped;
+        memset(&mapped, 0, sizeof(mapped));
+        if (Hid_DecodeGamepad(g_bleMap, report, len, mapped)) {
+            st = mapped;
+            ok = true;
+        }
+    }
+    // Respaldo Flydigi Vader/Apex BLE (reporte 0x01 de 15 bytes). El mapa HID
+    // ya decodifica los botones estandar cuando esta disponible; esto cubre
+    // mandos cuyo Report Map no se pudo leer y el Home de byte 12.
+    if (!ok && len >= 13u && report[0] == 0x01u) {
+        HidPadState fg;
+        memset(&fg, 0, sizeof(fg));
+        if (DecodeFlydigiBle(report, len, fg)) {
+            st = fg;
+            ok = true;
+        }
     }
     if (!ok) {
         ok = DecodeXboxBt(report, len, st);
     }
     if (!ok) return;
 
+    // El descriptor/decodificador de Flydigi no siempre expone Home. El
+    // reporte Bluetooth DInput de 15 bytes lo lleva en byte 12 (0x80).
+    if (len >= 13u && len < 16u && report[0] == 0x01u) {
+        if ((report[12] & 0x80u) != 0u) {
+            st.buttons |= HID_PAD_GUIDE_BIT;
+            st.rawButtons |= HID_RAW_HOME_BIT;
+        } else {
+            st.buttons = static_cast<u16>(st.buttons & ~HID_PAD_GUIDE_BIT);
+            st.rawButtons &= ~HID_RAW_HOME_BIT;
+        }
+    }
     st.valid = 1u;
     if ((st.buttons & kGuideBit) != 0u && (g_pad.buttons & kGuideBit) == 0u) {
         g_guidePending = true;
@@ -346,6 +398,8 @@ void BleHogp_Reset() {
     memset(g_peerRand, 0, sizeof(g_peerRand));
     memset(g_peerConfirm, 0, sizeof(g_peerConfirm));
     g_gatt.Reset();
+    g_bleHaveMap = false;
+    memset(&g_bleMap, 0, sizeof(g_bleMap));
 }
 
 bool BleHogp_StartConnect(const u8 addr[6], u8 addrType) {

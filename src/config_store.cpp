@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
 
 #ifndef ANYLINK_INCLUDE_USBDSEC
 #define ANYLINK_INCLUDE_USBDSEC 1
@@ -37,6 +38,46 @@ extern "C" {
     HRESULT __stdcall ObCreateSymbolicLink(PANSI_STRING_MIN SymbolicLinkName, PANSI_STRING_MIN DeviceName);
     HRESULT __stdcall ObDeleteSymbolicLink(PANSI_STRING_MIN SymbolicLinkName);
     BOOLEAN __stdcall MmIsAddressValid(PVOID VirtualAddress);
+
+    typedef struct _ANSI_STRING_CFG {
+        USHORT Length;
+        USHORT MaximumLength;
+        PCHAR  Buffer;
+    } ANSI_STRING_CFG, *PANSI_STRING_CFG;
+
+    typedef struct _OBJECT_ATTRIBUTES_CFG {
+        HANDLE RootDirectory;
+        PANSI_STRING_CFG ObjectName;
+        ULONG Attributes;
+    } OBJECT_ATTRIBUTES_CFG, *POBJECT_ATTRIBUTES_CFG;
+
+    typedef struct _IO_STATUS_BLOCK_CFG {
+        union {
+            LONG Status;
+            PVOID Pointer;
+        };
+        ULONG_PTR Information;
+    } IO_STATUS_BLOCK_CFG, *PIO_STATUS_BLOCK_CFG;
+
+    LONG __stdcall NtCreateFile(
+        PHANDLE FileHandle,
+        ACCESS_MASK DesiredAccess,
+        POBJECT_ATTRIBUTES_CFG ObjectAttributes,
+        PIO_STATUS_BLOCK_CFG IoStatusBlock,
+        PLARGE_INTEGER AllocationSize,
+        ULONG FileAttributes,
+        ULONG ShareAccess,
+        ULONG CreateDisposition,
+        ULONG CreateOptions);
+    LONG __stdcall NtReadFile(
+        HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext,
+        PIO_STATUS_BLOCK_CFG IoStatusBlock, PVOID Buffer, ULONG Length,
+        PLARGE_INTEGER ByteOffset);
+    LONG __stdcall NtWriteFile(
+        HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext,
+        PIO_STATUS_BLOCK_CFG IoStatusBlock, PVOID Buffer, ULONG Length,
+        PLARGE_INTEGER ByteOffset);
+    LONG __stdcall NtClose(HANDLE Handle);
 }
 #endif
 
@@ -85,7 +126,10 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.btOhciRescan = false; // seguridad: no resetear puertos OHCI ajenos
     cfg.btLastCtrl = 0xFF;
     cfg.btLastPort = 0xFF;
-    cfg.btBleEnabled = false; // BLE/HOGP opt-in: evita saturar dongles CSR/antiguos en el arranque
+    // BLE/HOGP activo por defecto: los mandos Xbox Series/One S y muchos
+    // mandos modernos solo se anuncian por LE. El driver ya comprueba que el
+    // adaptador soporte LE y lo desactiva solo si no es utilizable.
+    cfg.btBleEnabled = true;
     // Los mandos HID conocidos se capturan por defecto para que funcionen sin
     // tener que activar nada en el Manager. Teclado/raton y HID desconocido
     // siguen siendo opt-in para no quitar la entrada nativa.
@@ -137,6 +181,188 @@ static bool ParseHexKey32(const char* hexStr, u8 outKey[16]) {
     return true;
 }
 
+#ifdef _XBOX
+// ---------------------------------------------------------------------------
+// Config por ruta NT nativa. En algunas consolas (Corona 4GB/ABadAvatar) las
+// letras Hdd1:/Usb0: no existen durante los primeros segundos y ResolveAppsConfigDir
+// falla; el logger ya escribe por \Device\... y funciona. Usamos el mismo camino
+// para config.ini, de forma que los ajustes y las Link Keys se conserven aunque
+// la unidad no tenga letra todavia.
+// ---------------------------------------------------------------------------
+static char g_cfgNtBuf[8192];
+static char g_cfgNtUsedDir[260] = "";
+
+static void EnsureNtDirConfig(const char* ntDirPath) {
+    if (!ntDirPath || ntDirPath[0] == '\0') return;
+    __try {
+        char buf[260];
+        _snprintf(buf, sizeof(buf) - 1, "%s", ntDirPath);
+        buf[sizeof(buf) - 1] = '\0';
+        ANSI_STRING_CFG objName = { static_cast<USHORT>(strlen(buf)),
+                                    static_cast<USHORT>(strlen(buf) + 1u), buf };
+        OBJECT_ATTRIBUTES_CFG objAttr = { NULL, &objName, 0x40u };
+        IO_STATUS_BLOCK_CFG ios;
+        memset(&ios, 0, sizeof(ios));
+        HANDLE hDir = NULL;
+        // FILE_OPEN_IF = 3, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT = 0x21
+        LONG st = NtCreateFile(&hDir, 0x00100001u, &objAttr, &ios, NULL,
+                               FILE_ATTRIBUTE_DIRECTORY, 3u, 3u, 0x21u);
+        if (st == 0 && hDir != NULL) NtClose(hDir);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static bool MapAppsDirToNt(const char* appsDir, char* out, int outSize) {
+    if (!appsDir || appsDir[0] == '\0' || !out || outSize <= 0) return false;
+    const char* dev = NULL;
+    const char* rest = NULL;
+    if (strncmp(appsDir, "\\\\Device\\\\", 9) == 0 ||
+        strncmp(appsDir, "\\Device\\", 8) == 0) {
+        _snprintf(out, outSize, "%s", appsDir);
+        out[outSize - 1] = '\0';
+        return true;
+    }
+    if (strncmp(appsDir, "Hdd1:", 5) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 5; }
+    else if (strncmp(appsDir, "Hdd:", 4) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 4; }
+    else if (strncmp(appsDir, "Usb0:", 5) == 0) { dev = "\\Device\\Mass0"; rest = appsDir + 5; }
+    else if (strncmp(appsDir, "Usb1:", 5) == 0) { dev = "\\Device\\Mass1"; rest = appsDir + 5; }
+    else if (strncmp(appsDir, "Usb2:", 5) == 0) { dev = "\\Device\\Mass2"; rest = appsDir + 5; }
+    else if (strncmp(appsDir, "Usb3:", 5) == 0) { dev = "\\Device\\Mass3"; rest = appsDir + 5; }
+    else if (strncmp(appsDir, "IntMu:", 6) == 0) { dev = "\\Device\\BuiltInMuSfc"; rest = appsDir + 6; }
+    else return false;
+    if (rest && rest[0] == '\\') ++rest;
+    if (rest && rest[0] == '\0') rest = "Apps\\AnyLink 360";
+    _snprintf(out, outSize, "%s\\%s", dev, rest);
+    out[outSize - 1] = '\0';
+    return true;
+}
+
+static int BuildConfigNtCandidates(const char* appsDir, char dirs[][260], int maxDirs) {
+    int n = 0;
+    char mapped[260];
+    if (MapAppsDirToNt(appsDir, mapped, sizeof(mapped)) && n < maxDirs) {
+        _snprintf(dirs[n], 260, "%s", mapped);
+        dirs[n][259] = '\0';
+        ++n;
+    }
+    if ((!appsDir || appsDir[0] == '\0') && g_cfgNtUsedDir[0] != '\0' && n < maxDirs) {
+        _snprintf(dirs[n], 260, "%s", g_cfgNtUsedDir);
+        dirs[n][259] = '\0';
+        ++n;
+    }
+    const int count = static_cast<int>(sizeof(kStorageCandidates) / sizeof(kStorageCandidates[0]));
+    for (int i = 0; i < count && n < maxDirs; ++i) {
+        char dir[260];
+        _snprintf(dir, sizeof(dir), "%s\\Apps\\AnyLink 360", kStorageCandidates[i].devicePath);
+        dir[sizeof(dir) - 1] = '\0';
+        bool dup = false;
+        for (int j = 0; j < n; ++j) {
+            if (strcmp(dirs[j], dir) == 0) { dup = true; break; }
+        }
+        if (!dup) {
+            _snprintf(dirs[n], 260, "%s", dir);
+            dirs[n][259] = '\0';
+            ++n;
+        }
+    }
+    return n;
+}
+
+static bool TryReadConfigNt(const char* appsDir, char* outBuf, int cap, int* outLen,
+                            char* outUsedDir, int outUsedSize) {
+    if (!outBuf || cap <= 1) return false;
+    char dirs[14][260];
+    const int n = BuildConfigNtCandidates(appsDir, dirs, 14);
+    for (int i = 0; i < n; ++i) {
+        char path[260];
+        _snprintf(path, sizeof(path), "%s\\config.ini", dirs[i]);
+        path[sizeof(path) - 1] = '\0';
+        __try {
+            ANSI_STRING_CFG objName = { static_cast<USHORT>(strlen(path)),
+                                        static_cast<USHORT>(strlen(path) + 1u), path };
+            OBJECT_ATTRIBUTES_CFG objAttr = { NULL, &objName, 0x40u };
+            IO_STATUS_BLOCK_CFG ios;
+            memset(&ios, 0, sizeof(ios));
+            HANDLE hFile = NULL;
+            // FILE_READ_DATA | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT
+            LONG st = NtCreateFile(&hFile, 0x00100001u, &objAttr, &ios, NULL,
+                                   FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   1u, 0x20u);
+            if (st == 0 && hFile != NULL) {
+                LARGE_INTEGER off;
+                off.HighPart = 0;
+                off.LowPart = 0;
+                memset(&ios, 0, sizeof(ios));
+                LONG rst = NtReadFile(hFile, NULL, NULL, NULL, &ios, outBuf,
+                                      static_cast<ULONG>(cap - 1), &off);
+                // STATUS_END_OF_FILE = 0xC0000011; un archivo vacio es valido.
+                if (rst == 0 || rst == static_cast<LONG>(0xC0000011)) {
+                    int len = (rst == 0) ? static_cast<int>(ios.Information) : 0;
+                    if (len < 0) len = 0;
+                    if (len >= cap) len = cap - 1;
+                    outBuf[len] = '\0';
+                    if (outLen) *outLen = len;
+                    if (outUsedDir && outUsedSize > 0) {
+                        _snprintf(outUsedDir, outUsedSize, "%s", dirs[i]);
+                        outUsedDir[outUsedSize - 1] = '\0';
+                    }
+                    _snprintf(g_cfgNtUsedDir, sizeof(g_cfgNtUsedDir), "%s", dirs[i]);
+                    g_cfgNtUsedDir[sizeof(g_cfgNtUsedDir) - 1] = '\0';
+                    NtClose(hFile);
+                    return true;
+                }
+                NtClose(hFile);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
+}
+
+static bool TryWriteConfigNt(const char* appsDir, const char* data, int len) {
+    if (!data || len <= 0) return false;
+    char dirs[14][260];
+    const int n = BuildConfigNtCandidates(appsDir, dirs, 14);
+    for (int i = 0; i < n; ++i) {
+        char parent[260];
+        _snprintf(parent, sizeof(parent), "%s", dirs[i]);
+        parent[sizeof(parent) - 1] = '\0';
+        char* last = NULL;
+        for (char* p = parent; *p; ++p) if (*p == '\\') last = p;
+        if (last) *last = '\0';
+        if (parent[0]) EnsureNtDirConfig(parent);
+        EnsureNtDirConfig(dirs[i]);
+        char path[260];
+        _snprintf(path, sizeof(path), "%s\\config.ini", dirs[i]);
+        path[sizeof(path) - 1] = '\0';
+        __try {
+            ANSI_STRING_CFG objName = { static_cast<USHORT>(strlen(path)),
+                                        static_cast<USHORT>(strlen(path) + 1u), path };
+            OBJECT_ATTRIBUTES_CFG objAttr = { NULL, &objName, 0x40u };
+            IO_STATUS_BLOCK_CFG ios;
+            memset(&ios, 0, sizeof(ios));
+            HANDLE hFile = NULL;
+            // FILE_WRITE_DATA | SYNCHRONIZE, FILE_OVERWRITE_IF, FILE_SYNCHRONOUS_IO_NONALERT
+            LONG st = NtCreateFile(&hFile, 0x00100002u, &objAttr, &ios, NULL,
+                                   FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   5u, 0x20u);
+            if (st == 0 && hFile != NULL) {
+                LARGE_INTEGER off;
+                off.HighPart = 0;
+                off.LowPart = 0;
+                memset(&ios, 0, sizeof(ios));
+                LONG wst = NtWriteFile(hFile, NULL, NULL, NULL, &ios,
+                                       const_cast<char*>(data), static_cast<ULONG>(len), &off);
+                NtClose(hFile);
+                if (wst == 0) return true;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
+}
+#endif
+
 bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
 #ifdef _XBOX
     char rootTest[32];
@@ -145,7 +371,7 @@ bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
     _snprintf(appsTest, sizeof(appsTest), "%s\\Apps", driveName);
     DWORD attrs = GetFileAttributesA(rootTest);
     if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-        return true; // Ya está montado
+        return true; // Ya estÃƒÂ¡ montado
     }
     attrs = GetFileAttributesA(appsTest);
     if (attrs != 0xFFFFFFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -279,12 +505,39 @@ bool ExtractPluginLoadDrive(void* pluginModuleHandle, char* outDrive, int outDri
 
 } // namespace
 
+bool ExtractPluginLoadPath(void* pluginModuleHandle, char* outPath, int outPathSize) {
+    if (!outPath || outPathSize <= 0) return false;
+    outPath[0] = '\0';
+#ifdef _XBOX
+    if (!pluginModuleHandle || !MmIsAddressValid(pluginModuleHandle)) return false;
+    __try {
+        PLDR_ENTRY_STORAGE ldr = reinterpret_cast<PLDR_ENTRY_STORAGE>(pluginModuleHandle);
+        if (!ldr->FullDllName.Buffer || !MmIsAddressValid(ldr->FullDllName.Buffer)) return false;
+        const int chars = static_cast<int>(ldr->FullDllName.Length / sizeof(wchar_t));
+        int i = 0;
+        for (; i < chars && i < outPathSize - 1; ++i) {
+            const wchar_t c = ldr->FullDllName.Buffer[i];
+            if (c == L'\0') break;
+            outPath[i] = (c < 0x80) ? static_cast<char>(c) : '?';
+        }
+        outPath[i] = '\0';
+        return i > 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        outPath[0] = '\0';
+        return false;
+    }
+#else
+    (void)pluginModuleHandle;
+    return false;
+#endif
+}
+
 bool ResolveAppsConfigDir(void* pluginModuleHandle, char* outDir, int outDirSize) {
     if (!outDir || outDirSize <= 0) {
         return false;
     }
 
-    // 1. Prioridad: unidad desde donde se cargó el plugin (ideal para ABadAvatar / XeUnshackle en USB)
+    // 1. Prioridad: unidad desde donde se cargÃƒÂ³ el plugin (ideal para ABadAvatar / XeUnshackle en USB)
     char loadDrive[16] = {0};
     if (ExtractPluginLoadDrive(pluginModuleHandle, loadDrive, sizeof(loadDrive))) {
         if (TryPrepareAppsDirOnDrive(loadDrive, outDir, outDirSize)) {
@@ -384,153 +637,198 @@ const char* BtDeviceKindName(u8 kind) {
     }
 }
 
-bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
-    SetDefaultConfig(outConfig);
-    if (!appsDir || appsDir[0] == '\0') {
-        return false;
-    }
+struct ConfigParseState {
+    int parsedCount;
+    bool seenHidDefaultsV2;
+    bool seenLangDefaultsV11;
+    bool seenUsbAudioDefaultV2;
+    bool seenBleDefaultV2;
+};
 
-    char path[260];
-    _snprintf(path, sizeof(path), "%s\\config.ini", appsDir);
-
-    FILE* f = fopen(path, "r");
-    if (!f) {
-        LogInfo("No existe %s aún; creando configuración por defecto.", path);
-        SaveAnyLinkConfig(appsDir, outConfig);
-        return false;
-    }
-
-    char line[256];
-    int parsedCount = 0;
-    bool seenHidDefaultsV2 = false;
-    bool seenLangDefaultsV11 = false;
-    bool seenUsbAudioDefaultV2 = false;
-    while (fgets(line, sizeof(line), f)) {
-        TrimIniValue(line);
-        int val = 0;
-        char strVal[32] = {0};
-        if (sscanf(line, "audio_volume=%d", &val) == 1) {
-            outConfig.audioVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
-        } else if (sscanf(line, "audio_muted=%d", &val) == 1) {
-            outConfig.audioMuted = (val != 0);
-        } else if (sscanf(line, "mic_volume=%d", &val) == 1) {
-            outConfig.micVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
-        } else if (sscanf(line, "mic_enabled=%d", &val) == 1) {
-            outConfig.micEnabled = (val != 0);
-        } else if (sscanf(line, "mic_muted=%d", &val) == 1) {
-            outConfig.micMuted = (val != 0);
-        } else if (sscanf(line, "audio_profile_mode=%d", &val) == 1) {
-            outConfig.audioProfileMode = (val == 1) ? 1u : 0u;
-        } else if (sscanf(line, "audio_quality=%d", &val) == 1) {
-            outConfig.audioQuality = (val == 1) ? 1u : 0u;
-        } else if (sscanf(line, "audio_low_latency=%d", &val) == 1) {
-            outConfig.audioLowLatency = (val == 1) ? 1u : 0u;
-        } else if (sscanf(line, "audio_output_mode=%d", &val) == 1) {
-            outConfig.audioOutputMode = (val >= 0 && val <= 3) ? static_cast<u8>(val) : 0u;
-        } else if (sscanf(line, "usb_volume=%d", &val) == 1) {
-            outConfig.usbVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
-        } else if (sscanf(line, "usb_muted=%d", &val) == 1) {
-            outConfig.usbMuted = (val != 0);
-        } else if (sscanf(line, "usb_audio_enabled=%d", &val) == 1) {
-            outConfig.usbAudioEnabled = (val != 0);
-        } else if (sscanf(line, "usb_channel_mode=%d", &val) == 1) {
-            outConfig.usbChannelMode = (val >= 0 && val <= 5) ? static_cast<u8>(val) : 0u;
-        } else if (sscanf(line, "auto_reconnect=%d", &val) == 1) {
-            outConfig.autoReconnect = (val != 0);
-        } else if (sscanf(line, "bt_boot_guard=%d", &val) == 1) {
-            outConfig.btBootGuard = (val != 0);
-        } else if (sscanf(line, "bt_boot_guard_sec=%d", &val) == 1) {
-            outConfig.btBootGuardSec = static_cast<u8>(val < 8 ? 8 : (val > 60 ? 60 : val));
-        } else if (sscanf(line, "bt_ohci_rescan=%d", &val) == 1) {
-            outConfig.btOhciRescan = (val != 0);
-        } else if (sscanf(line, "bt_last_ctrl=%d", &val) == 1) {
-            outConfig.btLastCtrl = (val >= 0 && val <= 3) ? static_cast<u8>(val) : 0xFF;
-        } else if (sscanf(line, "bt_last_port=%d", &val) == 1) {
-            outConfig.btLastPort = (val >= 0 && val <= 15) ? static_cast<u8>(val) : 0xFF;
-        } else if (sscanf(line, "bt_audio_enabled=%d", &val) == 1) {
-            outConfig.btAudioEnabled = (val != 0);
-        } else if (sscanf(line, "ds4_audio_enabled=%d", &val) == 1) {
-            outConfig.ds4AudioEnabled = (val != 0);
-        } else if (sscanf(line, "bt_ble_enabled=%d", &val) == 1) {
-            outConfig.btBleEnabled = (val != 0);
-        } else if (sscanf(line, "hid_enabled=%d", &val) == 1) {
-            outConfig.hidEnabled = (val != 0);
-        } else if (sscanf(line, "hid_generic=%d", &val) == 1) {
-            outConfig.hidGeneric = (val != 0);
-        } else if (sscanf(line, "hid_keyboard_mouse=%d", &val) == 1) {
-            outConfig.hidKeyboardMouse = (val != 0);
-        } else if (sscanf(line, "hid_inject=%d", &val) == 1) {
-            outConfig.hidInject = (val != 0);
-        } else if (sscanf(line, "xinput_safe_hooks=%d", &val) == 1) {
-            outConfig.xinputSafeHooks = (val != 0);
-        } else if (sscanf(line, "xinput_kernel_hooks=%d", &val) == 1) {
-            outConfig.xinputKernelHooks = (val != 0);
-        } else if (sscanf(line, "safe_mode=%d", &val) == 1) {
-            outConfig.safeMode = (val != 0);
-        } else if (sscanf(line, "hid_defaults_v2=%d", &val) == 1) {
-            seenHidDefaultsV2 = (val != 0);
-        } else if (sscanf(line, "lang_defaults_v11=%d", &val) == 1) {
-            seenLangDefaultsV11 = (val != 0);
-        } else if (sscanf(line, "usb_audio_default_v2=%d", &val) == 1) {
-            seenUsbAudioDefaultV2 = (val != 0);
-        } else if (sscanf(line, "overlay_enabled=%d", &val) == 1) {
-            outConfig.overlayEnabled = (val != 0);
-        } else if (sscanf(line, "language=%d", &val) == 1) {
-            outConfig.language = (val >= 0 && val <= 6) ? static_cast<u8>(val) : 0u;
-        } else if (sscanf(line, "theme=%d", &val) == 1) {
-            outConfig.uiTheme = (val >= 0 && val <= 4) ? static_cast<u8>(val) : 0u;
-        } else if (sscanf(line, "manager_advanced=%d", &val) == 1) {
-            outConfig.managerAdvanced = (val != 0);
-        } else if (sscanf(line, "vibration_scale=%d", &val) == 1) {
-            outConfig.vibrationScale = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
-        } else if (sscanf(line, "impulse_triggers=%d", &val) == 1) {
-            outConfig.impulseTriggers = (val != 0);
-        } else if (sscanf(line, "last_device=%17s", strVal) == 1) {
-            _snprintf(outConfig.lastDeviceAddress, sizeof(outConfig.lastDeviceAddress), "%s", strVal);
-            outConfig.lastDeviceAddress[sizeof(outConfig.lastDeviceAddress) - 1] = '\0';
-        } else if (sscanf(line, "saved_count=%d", &val) == 1) {
-            parsedCount = (val < 0) ? 0 : ((val > kMaxSavedBtDevices) ? kMaxSavedBtDevices : val);
-        } else if (strncmp(line, "saved_", 6) == 0) {
-            const char* p = line + 6;
-            int idx = 0;
-            int digits = 0;
-            while (*p >= '0' && *p <= '9' && digits < 2) {
-                idx = idx * 10 + (*p - '0');
-                ++p;
-                ++digits;
-            }
-            if (digits > 0 && *p == '_' && idx >= 0 && idx < kMaxSavedBtDevices) {
-                const char* rest = p + 1;
-                if (strncmp(rest, "mac=", 4) == 0) {
-                    _snprintf(outConfig.savedDevices[idx].macStr,
-                              sizeof(outConfig.savedDevices[idx].macStr), "%s", rest + 4);
-                    outConfig.savedDevices[idx].macStr[sizeof(outConfig.savedDevices[idx].macStr) - 1] = '\0';
-                } else if (strncmp(rest, "name=", 5) == 0) {
-                    _snprintf(outConfig.savedDevices[idx].name,
-                              sizeof(outConfig.savedDevices[idx].name), "%s", rest + 5);
-                    outConfig.savedDevices[idx].name[sizeof(outConfig.savedDevices[idx].name) - 1] = '\0';
-                } else if (strncmp(rest, "cod=", 4) == 0) {
-                    unsigned int codVal = 0;
-                    if (sscanf(rest + 4, "%x", &codVal) == 1) {
-                        outConfig.savedDevices[idx].classOfDevice = static_cast<u32>(codVal);
-                    }
-                } else if (strncmp(rest, "key=", 4) == 0) {
-                    if (ParseHexKey32(rest + 4, outConfig.savedDevices[idx].linkKey)) {
-                        outConfig.savedDevices[idx].hasLinkKey = true;
-                    }
-                } else if (strncmp(rest, "kind=", 5) == 0) {
-                    int k = 0;
-                    if (sscanf(rest + 5, "%d", &k) == 1 && k >= 0 && k <= 4) {
-                        outConfig.savedDevices[idx].kind = static_cast<u8>(k);
-                    }
+static void ApplyConfigLine(char* line, AnyLinkConfig& outConfig, ConfigParseState& st) {
+    TrimIniValue(line);
+    int val = 0;
+    char strVal[32] = {0};
+    if (sscanf(line, "audio_volume=%d", &val) == 1) {
+        outConfig.audioVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
+    } else if (sscanf(line, "audio_muted=%d", &val) == 1) {
+        outConfig.audioMuted = (val != 0);
+    } else if (sscanf(line, "mic_volume=%d", &val) == 1) {
+        outConfig.micVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
+    } else if (sscanf(line, "mic_enabled=%d", &val) == 1) {
+        outConfig.micEnabled = (val != 0);
+    } else if (sscanf(line, "mic_muted=%d", &val) == 1) {
+        outConfig.micMuted = (val != 0);
+    } else if (sscanf(line, "audio_profile_mode=%d", &val) == 1) {
+        outConfig.audioProfileMode = (val == 1) ? 1u : 0u;
+    } else if (sscanf(line, "audio_quality=%d", &val) == 1) {
+        outConfig.audioQuality = (val == 1) ? 1u : 0u;
+    } else if (sscanf(line, "audio_low_latency=%d", &val) == 1) {
+        outConfig.audioLowLatency = (val == 1) ? 1u : 0u;
+    } else if (sscanf(line, "audio_output_mode=%d", &val) == 1) {
+        outConfig.audioOutputMode = (val >= 0 && val <= 3) ? static_cast<u8>(val) : 0u;
+    } else if (sscanf(line, "usb_volume=%d", &val) == 1) {
+        outConfig.usbVolume = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
+    } else if (sscanf(line, "usb_muted=%d", &val) == 1) {
+        outConfig.usbMuted = (val != 0);
+    } else if (sscanf(line, "usb_audio_enabled=%d", &val) == 1) {
+        outConfig.usbAudioEnabled = (val != 0);
+    } else if (sscanf(line, "usb_channel_mode=%d", &val) == 1) {
+        outConfig.usbChannelMode = (val >= 0 && val <= 5) ? static_cast<u8>(val) : 0u;
+    } else if (sscanf(line, "auto_reconnect=%d", &val) == 1) {
+        outConfig.autoReconnect = (val != 0);
+    } else if (sscanf(line, "bt_boot_guard=%d", &val) == 1) {
+        outConfig.btBootGuard = (val != 0);
+    } else if (sscanf(line, "bt_boot_guard_sec=%d", &val) == 1) {
+        outConfig.btBootGuardSec = static_cast<u8>(val < 8 ? 8 : (val > 60 ? 60 : val));
+    } else if (sscanf(line, "bt_ohci_rescan=%d", &val) == 1) {
+        outConfig.btOhciRescan = (val != 0);
+    } else if (sscanf(line, "bt_last_ctrl=%d", &val) == 1) {
+        outConfig.btLastCtrl = (val >= 0 && val <= 3) ? static_cast<u8>(val) : 0xFF;
+    } else if (sscanf(line, "bt_last_port=%d", &val) == 1) {
+        outConfig.btLastPort = (val >= 0 && val <= 15) ? static_cast<u8>(val) : 0xFF;
+    } else if (sscanf(line, "bt_audio_enabled=%d", &val) == 1) {
+        outConfig.btAudioEnabled = (val != 0);
+    } else if (sscanf(line, "ds4_audio_enabled=%d", &val) == 1) {
+        outConfig.ds4AudioEnabled = (val != 0);
+    } else if (sscanf(line, "bt_ble_enabled=%d", &val) == 1) {
+        outConfig.btBleEnabled = (val != 0);
+    } else if (sscanf(line, "hid_enabled=%d", &val) == 1) {
+        outConfig.hidEnabled = (val != 0);
+    } else if (sscanf(line, "hid_generic=%d", &val) == 1) {
+        outConfig.hidGeneric = (val != 0);
+    } else if (sscanf(line, "hid_keyboard_mouse=%d", &val) == 1) {
+        outConfig.hidKeyboardMouse = (val != 0);
+    } else if (sscanf(line, "hid_inject=%d", &val) == 1) {
+        outConfig.hidInject = (val != 0);
+    } else if (sscanf(line, "xinput_safe_hooks=%d", &val) == 1) {
+        outConfig.xinputSafeHooks = (val != 0);
+    } else if (sscanf(line, "xinput_kernel_hooks=%d", &val) == 1) {
+        outConfig.xinputKernelHooks = (val != 0);
+    } else if (sscanf(line, "safe_mode=%d", &val) == 1) {
+        outConfig.safeMode = (val != 0);
+    } else if (sscanf(line, "hid_defaults_v2=%d", &val) == 1) {
+        st.seenHidDefaultsV2 = (val != 0);
+    } else if (sscanf(line, "lang_defaults_v11=%d", &val) == 1) {
+        st.seenLangDefaultsV11 = (val != 0);
+    } else if (sscanf(line, "usb_audio_default_v2=%d", &val) == 1) {
+        st.seenUsbAudioDefaultV2 = (val != 0);
+    } else if (sscanf(line, "ble_default_v2=%d", &val) == 1) {
+        st.seenBleDefaultV2 = (val != 0);
+    } else if (sscanf(line, "overlay_enabled=%d", &val) == 1) {
+        outConfig.overlayEnabled = (val != 0);
+    } else if (sscanf(line, "language=%d", &val) == 1) {
+        outConfig.language = (val >= 0 && val <= 6) ? static_cast<u8>(val) : 0u;
+    } else if (sscanf(line, "theme=%d", &val) == 1) {
+        outConfig.uiTheme = (val >= 0 && val <= 4) ? static_cast<u8>(val) : 0u;
+    } else if (sscanf(line, "manager_advanced=%d", &val) == 1) {
+        outConfig.managerAdvanced = (val != 0);
+    } else if (sscanf(line, "vibration_scale=%d", &val) == 1) {
+        outConfig.vibrationScale = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
+    } else if (sscanf(line, "impulse_triggers=%d", &val) == 1) {
+        outConfig.impulseTriggers = (val != 0);
+    } else if (sscanf(line, "last_device=%17s", strVal) == 1) {
+        _snprintf(outConfig.lastDeviceAddress, sizeof(outConfig.lastDeviceAddress), "%s", strVal);
+        outConfig.lastDeviceAddress[sizeof(outConfig.lastDeviceAddress) - 1] = '\0';
+    } else if (sscanf(line, "saved_count=%d", &val) == 1) {
+        st.parsedCount = (val < 0) ? 0 : ((val > kMaxSavedBtDevices) ? kMaxSavedBtDevices : val);
+    } else if (strncmp(line, "saved_", 6) == 0) {
+        const char* p = line + 6;
+        int idx = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9' && digits < 2) {
+            idx = idx * 10 + (*p - '0');
+            ++p;
+            ++digits;
+        }
+        if (digits > 0 && *p == '_' && idx >= 0 && idx < kMaxSavedBtDevices) {
+            const char* rest = p + 1;
+            if (strncmp(rest, "mac=", 4) == 0) {
+                _snprintf(outConfig.savedDevices[idx].macStr,
+                          sizeof(outConfig.savedDevices[idx].macStr), "%s", rest + 4);
+                outConfig.savedDevices[idx].macStr[sizeof(outConfig.savedDevices[idx].macStr) - 1] = '\0';
+            } else if (strncmp(rest, "name=", 5) == 0) {
+                _snprintf(outConfig.savedDevices[idx].name,
+                          sizeof(outConfig.savedDevices[idx].name), "%s", rest + 5);
+                outConfig.savedDevices[idx].name[sizeof(outConfig.savedDevices[idx].name) - 1] = '\0';
+            } else if (strncmp(rest, "cod=", 4) == 0) {
+                unsigned int codVal = 0;
+                if (sscanf(rest + 4, "%x", &codVal) == 1) {
+                    outConfig.savedDevices[idx].classOfDevice = static_cast<u32>(codVal);
+                }
+            } else if (strncmp(rest, "key=", 4) == 0) {
+                if (ParseHexKey32(rest + 4, outConfig.savedDevices[idx].linkKey)) {
+                    outConfig.savedDevices[idx].hasLinkKey = true;
+                }
+            } else if (strncmp(rest, "kind=", 5) == 0) {
+                int k = 0;
+                if (sscanf(rest + 5, "%d", &k) == 1 && k >= 0 && k <= 4) {
+                    outConfig.savedDevices[idx].kind = static_cast<u8>(k);
                 }
             }
         }
     }
+}
 
-    fclose(f);
+bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
+    SetDefaultConfig(outConfig);
 
-    // Compactar entradas válidas
+    char path[260] = "";
+    FILE* f = NULL;
+    if (appsDir && appsDir[0] != '\0') {
+        _snprintf(path, sizeof(path), "%s\\config.ini", appsDir);
+        path[sizeof(path) - 1] = '\0';
+        f = fopen(path, "r");
+    }
+
+    bool readNt = false;
+    int ntLen = 0;
+    char ntUsed[260] = "";
+#ifdef _XBOX
+    if (!f) {
+        readNt = TryReadConfigNt(appsDir, g_cfgNtBuf, static_cast<int>(sizeof(g_cfgNtBuf)),
+                                 &ntLen, ntUsed, sizeof(ntUsed));
+    }
+#endif
+    if (!f && !readNt) {
+        if (path[0] != '\0') {
+            LogInfo("No existe %s aun; creando configuracion por defecto.", path);
+        } else {
+            LogInfo("No existe config.ini aun (ruta NT); creando configuracion por defecto.");
+        }
+        SaveAnyLinkConfig(appsDir, outConfig);
+        return false;
+    }
+
+    ConfigParseState st;
+    memset(&st, 0, sizeof(st));
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            ApplyConfigLine(line, outConfig, st);
+        }
+        fclose(f);
+    } else {
+        char* p = g_cfgNtBuf;
+        while (*p) {
+            char line[256];
+            int n = 0;
+            while (*p && *p != '\n' && n < static_cast<int>(sizeof(line)) - 1) {
+                line[n++] = *p++;
+            }
+            line[n] = '\0';
+            if (*p == '\n') ++p;
+            ApplyConfigLine(line, outConfig, st);
+        }
+    }
+    (void)ntLen;
+    const int parsedCount = st.parsedCount;
+    const bool seenHidDefaultsV2 = st.seenHidDefaultsV2;
+    const bool seenLangDefaultsV11 = st.seenLangDefaultsV11;
+    const bool seenUsbAudioDefaultV2 = st.seenUsbAudioDefaultV2;
+    const bool seenBleDefaultV2 = st.seenBleDefaultV2;
+
+    // Compactar entradas vÃƒÂ¡lidas
     int validCount = 0;
     int scanLimit = (parsedCount > 0) ? parsedCount : kMaxSavedBtDevices;
     for (int i = 0; i < scanLimit; ++i) {
@@ -548,7 +846,7 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
     }
     outConfig.savedDeviceCount = validCount;
 
-    // Compatibilidad hacia atrás con config.ini previo que solo guardaba last_device
+    // Compatibilidad hacia atrÃƒÂ¡s con config.ini previo que solo guardaba last_device
     if (outConfig.savedDeviceCount == 0 && outConfig.lastDeviceAddress[0] != '\0') {
         u8 tmpMac[6];
         if (ParseBtMacString(outConfig.lastDeviceAddress, tmpMac)) {
@@ -592,108 +890,148 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
         LogInfo("[CFG] Migracion USB-AUDIO: ruta UAC activada por defecto.");
     }
 
+    // v4.1: BLE estaba desactivado por defecto en versiones anteriores. Los
+    // mandos Xbox Series X|S y otros mandos LE solo se anuncian por BLE, por
+    // lo que se activa una vez en configuraciones antiguas. El usuario puede
+    // volver a poner bt_ble_enabled=0; la marca evita reactivarlo despues.
+    if (!seenBleDefaultV2) {
+        outConfig.btBleEnabled = true;
+        needSaveAfterMigration = true;
+        LogInfo("[CFG] Migracion BLE: escaneo LE/HOGP activado por defecto.");
+    }
+
     if (needSaveAfterMigration) {
         SaveAnyLinkConfig(appsDir, outConfig);
     }
 
-    LogInfo("Configuración cargada desde %s.", path);
+    LogInfo("Configuracion cargada desde %s.",
+            (path[0] != '\0') ? path : ((ntUsed[0] != '\0') ? ntUsed : "(NT)"));
     return true;
 }
 
+static void AppendCfg(char* buf, size_t cap, int& len, const char* fmt, ...) {
+    if (!buf || cap == 0 || len < 0) return;
+    if (static_cast<size_t>(len) >= cap - 1) { len = static_cast<int>(cap - 1); return; }
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(buf + len, cap - static_cast<size_t>(len), fmt, ap);
+    va_end(ap);
+    buf[cap - 1] = '\0';
+    len = static_cast<int>(strlen(buf));
+}
+
 bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
-    if (!appsDir || appsDir[0] == '\0') {
-        return false;
-    }
+    char cfgBuf[8192];
+    int cfgLen = 0;
+    cfgBuf[0] = '\0';
+    char path[260] = "";
+    FILE* f = NULL;
 
 #ifdef _XBOX
-    char dirCopy[260];
-    _snprintf(dirCopy, sizeof(dirCopy) - 1, "%s", appsDir);
-    dirCopy[sizeof(dirCopy) - 1] = '\0';
-    for (char* p = dirCopy; *p; ++p) {
-        if (*p == '\\' && p > dirCopy && *(p - 1) != ':') {
-            *p = '\0';
-            CreateDirectoryA(dirCopy, NULL);
-            *p = '\\';
+    if (appsDir && appsDir[0] != '\0') {
+        char dirCopy[260];
+        _snprintf(dirCopy, sizeof(dirCopy) - 1, "%s", appsDir);
+        dirCopy[sizeof(dirCopy) - 1] = '\0';
+        for (char* p = dirCopy; *p; ++p) {
+            if (*p == '\\' && p > dirCopy && *(p - 1) != ':') {
+                *p = '\0';
+                CreateDirectoryA(dirCopy, NULL);
+                *p = '\\';
+            }
         }
+        CreateDirectoryA(dirCopy, NULL);
+        _snprintf(path, sizeof(path), "%s\\config.ini", appsDir);
+        path[sizeof(path) - 1] = '\0';
+        f = fopen(path, "w");
     }
-    CreateDirectoryA(dirCopy, NULL);
 #endif
 
-    char path[260];
-    _snprintf(path, sizeof(path), "%s\\config.ini", appsDir);
-
-    FILE* f = fopen(path, "w");
-    if (!f) {
-        LogError("No se pudo guardar la configuración en %s.", path);
-        return false;
-    }
-
-    fprintf(f, "[AnyLink360]\n");
-    fprintf(f, "audio_volume=%u\n", static_cast<unsigned>(config.audioVolume));
-    fprintf(f, "audio_muted=%d\n", config.audioMuted ? 1 : 0);
-    fprintf(f, "mic_volume=%u\n", static_cast<unsigned>(config.micVolume));
-    fprintf(f, "mic_enabled=%d\n", config.micEnabled ? 1 : 0);
-    fprintf(f, "mic_muted=%d\n", config.micMuted ? 1 : 0);
-    fprintf(f, "audio_profile_mode=%u\n", static_cast<unsigned>(config.audioProfileMode));
-    fprintf(f, "audio_quality=%u\n", static_cast<unsigned>(config.audioQuality));
-    fprintf(f, "audio_low_latency=%u\n", static_cast<unsigned>(config.audioLowLatency));
-    fprintf(f, "audio_output_mode=%u\n", static_cast<unsigned>(config.audioOutputMode));
-    fprintf(f, "usb_volume=%u\n", static_cast<unsigned>(config.usbVolume));
-    fprintf(f, "usb_muted=%d\n", config.usbMuted ? 1 : 0);
-    fprintf(f, "usb_audio_enabled=%d\n", config.usbAudioEnabled ? 1 : 0);
-    fprintf(f, "usb_audio_default_v2=1\n");
-    fprintf(f, "usb_channel_mode=%u\n", static_cast<unsigned>(config.usbChannelMode));
-    fprintf(f, "auto_reconnect=%d\n", config.autoReconnect ? 1 : 0);
-    fprintf(f, "bt_boot_guard=%d\n", config.btBootGuard ? 1 : 0);
-    fprintf(f, "bt_boot_guard_sec=%u\n", static_cast<unsigned>(config.btBootGuardSec));
-    fprintf(f, "bt_ohci_rescan=%d\n", config.btOhciRescan ? 1 : 0);
-    fprintf(f, "bt_last_ctrl=%u\n", static_cast<unsigned>(config.btLastCtrl));
-    fprintf(f, "bt_last_port=%u\n", static_cast<unsigned>(config.btLastPort));
-    fprintf(f, "bt_audio_enabled=%d\n", config.btAudioEnabled ? 1 : 0);
-    fprintf(f, "ds4_audio_enabled=%d\n", config.ds4AudioEnabled ? 1 : 0);
-    fprintf(f, "bt_ble_enabled=%d\n", config.btBleEnabled ? 1 : 0);
-    fprintf(f, "hid_enabled=%d\n", config.hidEnabled ? 1 : 0);
-    fprintf(f, "hid_generic=%d\n", config.hidGeneric ? 1 : 0);
-    fprintf(f, "hid_keyboard_mouse=%d\n", config.hidKeyboardMouse ? 1 : 0);
-    fprintf(f, "hid_inject=%d\n", config.hidInject ? 1 : 0);
-    fprintf(f, "xinput_safe_hooks=%d\n", config.xinputSafeHooks ? 1 : 0);
-    fprintf(f, "xinput_kernel_hooks=%d\n", config.xinputKernelHooks ? 1 : 0);
-    fprintf(f, "safe_mode=%d\n", config.safeMode ? 1 : 0);
-    fprintf(f, "hid_defaults_v2=1\n");
-    fprintf(f, "overlay_enabled=%d\n", config.overlayEnabled ? 1 : 0);
-    fprintf(f, "language=%u\n", static_cast<unsigned>(config.language));
-    fprintf(f, "lang_defaults_v11=1\n");
-    fprintf(f, "theme=%u\n", static_cast<unsigned>(config.uiTheme));
-    fprintf(f, "manager_advanced=%d\n", config.managerAdvanced ? 1 : 0);
-    fprintf(f, "vibration_scale=%u\n", static_cast<unsigned>(config.vibrationScale));
-    fprintf(f, "impulse_triggers=%d\n", config.impulseTriggers ? 1 : 0);
-    fprintf(f, "last_device=%s\n", config.lastDeviceAddress);
+#define CFG_APPEND(...) AppendCfg(cfgBuf, sizeof(cfgBuf), cfgLen, __VA_ARGS__)
+    CFG_APPEND( "[AnyLink360]\n");
+    CFG_APPEND( "audio_volume=%u\n", static_cast<unsigned>(config.audioVolume));
+    CFG_APPEND( "audio_muted=%d\n", config.audioMuted ? 1 : 0);
+    CFG_APPEND( "mic_volume=%u\n", static_cast<unsigned>(config.micVolume));
+    CFG_APPEND( "mic_enabled=%d\n", config.micEnabled ? 1 : 0);
+    CFG_APPEND( "mic_muted=%d\n", config.micMuted ? 1 : 0);
+    CFG_APPEND( "audio_profile_mode=%u\n", static_cast<unsigned>(config.audioProfileMode));
+    CFG_APPEND( "audio_quality=%u\n", static_cast<unsigned>(config.audioQuality));
+    CFG_APPEND( "audio_low_latency=%u\n", static_cast<unsigned>(config.audioLowLatency));
+    CFG_APPEND( "audio_output_mode=%u\n", static_cast<unsigned>(config.audioOutputMode));
+    CFG_APPEND( "usb_volume=%u\n", static_cast<unsigned>(config.usbVolume));
+    CFG_APPEND( "usb_muted=%d\n", config.usbMuted ? 1 : 0);
+    CFG_APPEND( "usb_audio_enabled=%d\n", config.usbAudioEnabled ? 1 : 0);
+    CFG_APPEND( "usb_audio_default_v2=1\n");
+    CFG_APPEND( "ble_default_v2=1\n");
+    CFG_APPEND( "usb_channel_mode=%u\n", static_cast<unsigned>(config.usbChannelMode));
+    CFG_APPEND( "auto_reconnect=%d\n", config.autoReconnect ? 1 : 0);
+    CFG_APPEND( "bt_boot_guard=%d\n", config.btBootGuard ? 1 : 0);
+    CFG_APPEND( "bt_boot_guard_sec=%u\n", static_cast<unsigned>(config.btBootGuardSec));
+    CFG_APPEND( "bt_ohci_rescan=%d\n", config.btOhciRescan ? 1 : 0);
+    CFG_APPEND( "bt_last_ctrl=%u\n", static_cast<unsigned>(config.btLastCtrl));
+    CFG_APPEND( "bt_last_port=%u\n", static_cast<unsigned>(config.btLastPort));
+    CFG_APPEND( "bt_audio_enabled=%d\n", config.btAudioEnabled ? 1 : 0);
+    CFG_APPEND( "ds4_audio_enabled=%d\n", config.ds4AudioEnabled ? 1 : 0);
+    CFG_APPEND( "bt_ble_enabled=%d\n", config.btBleEnabled ? 1 : 0);
+    CFG_APPEND( "hid_enabled=%d\n", config.hidEnabled ? 1 : 0);
+    CFG_APPEND( "hid_generic=%d\n", config.hidGeneric ? 1 : 0);
+    CFG_APPEND( "hid_keyboard_mouse=%d\n", config.hidKeyboardMouse ? 1 : 0);
+    CFG_APPEND( "hid_inject=%d\n", config.hidInject ? 1 : 0);
+    CFG_APPEND( "xinput_safe_hooks=%d\n", config.xinputSafeHooks ? 1 : 0);
+    CFG_APPEND( "xinput_kernel_hooks=%d\n", config.xinputKernelHooks ? 1 : 0);
+    CFG_APPEND( "safe_mode=%d\n", config.safeMode ? 1 : 0);
+    CFG_APPEND( "hid_defaults_v2=1\n");
+    CFG_APPEND( "overlay_enabled=%d\n", config.overlayEnabled ? 1 : 0);
+    CFG_APPEND( "language=%u\n", static_cast<unsigned>(config.language));
+    CFG_APPEND( "lang_defaults_v11=1\n");
+    CFG_APPEND( "theme=%u\n", static_cast<unsigned>(config.uiTheme));
+    CFG_APPEND( "manager_advanced=%d\n", config.managerAdvanced ? 1 : 0);
+    CFG_APPEND( "vibration_scale=%u\n", static_cast<unsigned>(config.vibrationScale));
+    CFG_APPEND( "impulse_triggers=%d\n", config.impulseTriggers ? 1 : 0);
+    CFG_APPEND( "last_device=%s\n", config.lastDeviceAddress);
 
     int saveCount = (config.savedDeviceCount < 0) ? 0 :
                     ((config.savedDeviceCount > kMaxSavedBtDevices) ? kMaxSavedBtDevices : config.savedDeviceCount);
-    fprintf(f, "saved_count=%d\n", saveCount);
+    CFG_APPEND( "saved_count=%d\n", saveCount);
     for (int i = 0; i < saveCount; ++i) {
-        fprintf(f, "saved_%d_mac=%s\n", i, config.savedDevices[i].macStr);
-        fprintf(f, "saved_%d_name=%s\n", i, config.savedDevices[i].name);
-        fprintf(f, "saved_%d_cod=0x%06X\n", i, static_cast<unsigned>(config.savedDevices[i].classOfDevice));
-        fprintf(f, "saved_%d_kind=%u\n", i, static_cast<unsigned>(config.savedDevices[i].kind));
+        CFG_APPEND( "saved_%d_mac=%s\n", i, config.savedDevices[i].macStr);
+        CFG_APPEND( "saved_%d_name=%s\n", i, config.savedDevices[i].name);
+        CFG_APPEND( "saved_%d_cod=0x%06X\n", i, static_cast<unsigned>(config.savedDevices[i].classOfDevice));
+        CFG_APPEND( "saved_%d_kind=%u\n", i, static_cast<unsigned>(config.savedDevices[i].kind));
         if (config.savedDevices[i].hasLinkKey) {
             char keyHex[33];
             for (int k = 0; k < 16; ++k) {
                 _snprintf(&keyHex[k * 2], 3, "%02X", static_cast<unsigned>(config.savedDevices[i].linkKey[k]));
             }
             keyHex[32] = '\0';
-            fprintf(f, "saved_%d_key=%s\n", i, keyHex);
+            CFG_APPEND( "saved_%d_key=%s\n", i, keyHex);
         }
     }
 
-    fflush(f);
-    fclose(f);
+#undef CFG_APPEND
 
-    LogInfo("Configuración guardada en %s.", path);
-    return true;
+    if (f) {
+        fwrite(cfgBuf, 1u, static_cast<size_t>(cfgLen), f);
+        fflush(f);
+        fclose(f);
+        LogInfo("Configuracion guardada en %s.", path);
+        return true;
+    }
+
+#ifdef _XBOX
+    if (TryWriteConfigNt(appsDir, cfgBuf, cfgLen)) {
+        const char* used = (path[0] != '\0') ? path :
+                           ((g_cfgNtUsedDir[0] != '\0') ? g_cfgNtUsedDir : "(NT)");
+        LogInfo("Configuracion guardada en %s.", used);
+        return true;
+    }
+#else
+    (void)appsDir;
+#endif
+
+    LogError("No se pudo guardar la configuracion en %s.",
+             (path[0] != '\0') ? path : "(NT)");
+    return false;
 }
-
 void ResetDefaultConfig(AnyLinkConfig& outConfig) {
     SetDefaultConfig(outConfig);
 }
