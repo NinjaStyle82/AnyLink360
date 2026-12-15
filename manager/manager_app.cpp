@@ -21,10 +21,15 @@ typedef struct _ANSI_STRING_MGR {
     PCHAR  Buffer;
 } ANSI_STRING_MGR, *PANSI_STRING_MGR;
 
-extern "C" HRESULT __stdcall ObCreateSymbolicLink(
-    PANSI_STRING_MGR SymbolicLinkName,
-    PANSI_STRING_MGR DeviceName
-);
+extern "C" {
+    HRESULT __stdcall ObCreateSymbolicLink(
+        PANSI_STRING_MGR SymbolicLinkName,
+        PANSI_STRING_MGR DeviceName
+    );
+    HRESULT __stdcall ObDeleteSymbolicLink(
+        PANSI_STRING_MGR SymbolicLinkName
+    );
+}
 
 static bool EnsureDriveLink(const char* driveName, const char* devPath) {
     char rootTest[32];
@@ -42,9 +47,44 @@ static bool EnsureDriveLink(const char* driveName, const char* devPath) {
     devBuf[sizeof(devBuf) - 1] = '\0';
     ANSI_STRING_MGR linkStr = { (USHORT)strlen(linkBuf), (USHORT)(strlen(linkBuf) + 1), linkBuf };
     ANSI_STRING_MGR devStr  = { (USHORT)strlen(devBuf),  (USHORT)(strlen(devBuf) + 1),  devBuf };
+    ObDeleteSymbolicLink(&linkStr);
     ObCreateSymbolicLink(&linkStr, &devStr);
     attrs = GetFileAttributesA(rootTest);
-    return (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u);
+    if (attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+        return true;
+    }
+    ObDeleteSymbolicLink(&linkStr);
+    return false;
+}
+
+// Resuelve una ruta de launch.ini probando tal cual y, si el alias de unidad
+// (Usb:\\ / Hdd:\\) no existe en este proceso, traduciendolo a Usb0:/Hdd1:.
+// Devuelve true solo si el archivo existe y deja en out la ruta que hay que usar.
+static bool ResolveExistingLaunchPath(const char* in, char* out, size_t outCap) {
+    if (!in || !in[0] || !out || outCap < 2u) return false;
+    _snprintf(out, outCap - 1u, "%s", in);
+    out[outCap - 1u] = '\0';
+    FILE* f = fopen(out, "rb");
+    if (f) { fclose(f); return true; }
+
+    char mapped[260];
+    mapped[0] = '\0';
+    if (_strnicmp(in, "Usb:\\", 5u) == 0 || _strnicmp(in, "Usb:/", 5u) == 0) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "Usb0:\\%s", in + 5);
+    } else if (_strnicmp(in, "Hdd:\\", 5u) == 0 || _strnicmp(in, "Hdd:/", 5u) == 0) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "Hdd1:\\%s", in + 5);
+    }
+    mapped[sizeof(mapped) - 1u] = '\0';
+    if (mapped[0] != '\0') {
+        FILE* g = fopen(mapped, "rb");
+        if (g) {
+            fclose(g);
+            _snprintf(out, outCap - 1u, "%s", mapped);
+            out[outCap - 1u] = '\0';
+            return true;
+        }
+    }
+    return false;
 }
 
 void ManagerLog(const char* fmt, ...) {
@@ -643,10 +683,13 @@ public:
           m_localHidGeneric(false),
           m_localHidKbm(false),
           m_localHidInject(true),
+          m_localHidOverlay(true),
           m_lang(0),
           m_theme(0),
           m_advancedMode(false),
           m_ds4Audio(false),
+          m_vibrationScale(100),
+          m_impulseTriggers(true),
           m_remapCursor(0),
           m_remapScroll(0),
           m_captureActive(false),
@@ -725,11 +768,12 @@ public:
         QueryPerformanceCounter(&prevLi);
         if (freqLi.QuadPart <= 0) freqLi.QuadPart = 50000000LL;
 
-        m_attached = m_ipc.TryAttach();
-        ManagerLog("[MANAGER] IPC attach=%d", m_attached ? 1 : 0);
+        m_attached = m_ipc.TryAttach() && m_ipc.PollStatus(m_status);
+        ManagerLog("[MANAGER] IPC attach+ready=%d", m_attached ? 1 : 0);
         if (m_attached) {
-            m_ipc.PollStatus(m_status);
             SyncLocalFromStatus();
+        } else {
+            memset(&m_status, 0, sizeof(m_status));
         }
 
         float ipcAccum = 0.0f;
@@ -751,9 +795,12 @@ public:
             if (!m_attached && attachAccum >= 1.0f) {
                 attachAccum = 0.0f;
                 m_pluginFileOnDisk = CheckPluginFileOnDisk();
-                m_attached = m_ipc.TryAttach();
-                if (m_attached && m_ipc.PollStatus(m_status)) {
+                m_attached = m_ipc.TryAttach() && m_ipc.PollStatus(m_status);
+                if (m_attached) {
                     SyncLocalFromStatus();
+                } else {
+                    memset(&m_status, 0, sizeof(m_status));
+                    m_prefsSyncedFromPlugin = false;
                 }
             }
             if (m_attached && ipcAccum >= 0.05f) {
@@ -761,7 +808,9 @@ public:
                 if (m_ipc.PollStatus(m_status)) {
                     SyncLocalFromStatus();
                 } else {
-                    m_attached = m_ipc.IsAttached();
+                    m_attached = false;
+                    memset(&m_status, 0, sizeof(m_status));
+                    m_prefsSyncedFromPlugin = false;
                 }
             }
 
@@ -786,15 +835,91 @@ public:
         }
 
         ManagerLog("[MANAGER] loop exit");
+        StopActiveVibration();
+        if (m_guideSuppressed) {
+            m_guideSuppressed = false;
+            m_ipc.SetGuideSuppress(0u);
+        }
         Ftp_Shutdown();
         m_uiAudio.Shutdown();
         // ReleaseLayoutTextures();
         m_renderer.Shutdown();
 
+        // Leer Default= de launch.ini si existe, y respaldar con rutas comunes de Aurora.
+        // Se recorren TODOS los launch.ini posibles y se usa el primer Default= que
+        // apunte a un archivo existente (resolviendo alias Usb:\ / Hdd:\): antes se
+        // tomaba el primero que apareciera aunque su destino no existiera, y se caia
+        // al fallback de rutas fijas (otra copia de Aurora -> lista de juegos vacia).
+        char launchDefault[260];
+        launchDefault[0] = '\0';
+        bool launchIniOnUsb = false;
+        bool usbIniSeen = false;
+        static const char* kLaunchIniPaths[] = {
+            "Usb0:\\launch.ini",
+            "Hdd1:\\launch.ini",
+            "Hdd:\\launch.ini"
+        };
+        for (size_t li = 0; li < sizeof(kLaunchIniPaths) / sizeof(kLaunchIniPaths[0]) && launchDefault[0] == '\0'; ++li) {
+            FILE* lf = fopen(kLaunchIniPaths[li], "rb");
+            if (!lf) continue;
+            if (li == 0u) usbIniSeen = true;
+            char candidate[260];
+            candidate[0] = '\0';
+            char line[320];
+            while (fgets(line, sizeof(line), lf)) {
+                char* p = line;
+                while (*p == ' ' || *p == '\t') ++p;
+                if ((p[0] == 'D' || p[0] == 'd') &&
+                    (p[1] == 'E' || p[1] == 'e') &&
+                    (p[2] == 'F' || p[2] == 'f') &&
+                    (p[3] == 'A' || p[3] == 'a') &&
+                    (p[4] == 'U' || p[4] == 'u') &&
+                    (p[5] == 'L' || p[5] == 'l') &&
+                    (p[6] == 'T' || p[6] == 't')) {
+                    p += 7;
+                    while (*p == ' ' || *p == '\t') ++p;
+                    if (*p == '=') {
+                        ++p;
+                        while (*p == ' ' || *p == '\t' || *p == '"') ++p;
+                        char* e = p + strlen(p);
+                        while (e > p && (e[-1] == '\r' || e[-1] == '\n' || e[-1] == ' ' || e[-1] == '\t' || e[-1] == '"')) --e;
+                        *e = '\0';
+                        if (p[0] != '\0') {
+                            _snprintf(candidate, sizeof(candidate) - 1, "%s", p);
+                            candidate[sizeof(candidate) - 1] = '\0';
+                            break;
+                        }
+                    }
+                }
+            }
+            fclose(lf);
+            if (candidate[0] == '\0') continue;
+            char resolved[260];
+            if (ResolveExistingLaunchPath(candidate, resolved, sizeof(resolved))) {
+                _snprintf(launchDefault, sizeof(launchDefault) - 1, "%s", resolved);
+                launchDefault[sizeof(launchDefault) - 1] = '\0';
+                launchIniOnUsb = (li == 0u);
+            }
+        }
+        if (launchIniOnUsb == false && usbIniSeen) {
+            // Aunque el Default no haya resuelto, ABadAvatar usa el USB de arranque:
+            // que el fallback busque primero la Aurora de Usb0.
+            launchIniOnUsb = true;
+        }
+
         // En BadUpdate/XeUnshackle el keyword default puede dejar pantalla
         // negra. Lanzar Aurora por ruta explicita y, si no existe, usar el
         // keyword estandar.
-        static const char* kDashPaths[] = {
+        static const char* kDashPathsHdd[] = {
+            "Hdd1:\\Aurora\\Aurora.xex",
+            "Hdd:\\Aurora\\Aurora.xex",
+            "Hdd1:\\Aurora.xex",
+            "Hdd:\\Aurora.xex",
+            "Hdd1:\\Aurora 0.7b\\Aurora.xex",
+            "Hdd:\\Aurora 0.7b\\Aurora.xex",
+            "Usb0:\\Aurora\\Aurora.xex",
+            "Usb0:\\Aurora.xex",
+            "Usb1:\\Aurora\\Aurora.xex",
             "Usb0:\\Apps\\Aurora\\Aurora.xex",
             "Usb1:\\Apps\\Aurora\\Aurora.xex",
             "Usb:\\Apps\\Aurora\\Aurora.xex",
@@ -803,10 +928,84 @@ public:
             "Hdd1:\\Apps\\Aurora\\Aurora.xex",
             "Hdd:\\Apps\\Aurora\\Aurora.xex"
         };
+        // En ABadAvatar/XeUnshackle la Aurora que el usuario usa normalmente esta en
+        // el USB de arranque. Antes, si no se podia leer launch.ini, se lanzaba
+        // primero Hdd1:\Aurora\Aurora.xex: si existia otra copia ahi, Aurora abria
+        // su base de datos vacia y los juegos/apps "desaparecian" (solo se podian
+        // abrir desde el gestor de archivos). Preferir Usb0 en ese caso.
+        static const char* kDashPathsUsb[] = {
+            "Usb0:\\Aurora\\Aurora.xex",
+            "Usb0:\\Aurora.xex",
+            "Usb0:\\Aurora 0.7b\\Aurora.xex",
+            "Usb0:\\Aurora 0.7b.2\\Aurora.xex",
+            "Usb0:\\Apps\\Aurora\\Aurora.xex",
+            "Usb0:\\AuroraLaunch\\Aurora.xex",
+            "Usb1:\\Aurora\\Aurora.xex",
+            "Usb1:\\AuroraLaunch\\Aurora.xex",
+            "Usb:\\Apps\\Aurora\\Aurora.xex",
+            "Hdd1:\\Aurora\\Aurora.xex",
+            "Hdd:\\Aurora\\Aurora.xex",
+            "Hdd1:\\Apps\\Aurora\\Aurora.xex",
+            "Hdd:\\Apps\\Aurora\\Aurora.xex",
+            "Hdd1:\\AuroraLaunch\\Aurora.xex",
+            "Hdd:\\AuroraLaunch\\Aurora.xex"
+        };
+        const char* const* kDashPaths = launchIniOnUsb ? kDashPathsUsb : kDashPathsHdd;
+        const size_t kDashPathCount = launchIniOnUsb
+            ? (sizeof(kDashPathsUsb) / sizeof(kDashPathsUsb[0]))
+            : (sizeof(kDashPathsHdd) / sizeof(kDashPathsHdd[0]));
         m_ipc.PrepareExit();
         Sleep(150);
+        // Los launch.ini de DashLaunch usan alias de unidad \\Usb:\\ y \\Hdd:\\.
+        // En el proceso del Manager esos alias pueden no existir (solo se crean
+        // Usb0:/Usb1:/Hdd1:), por lo que fopen() fallaba y se caia al fallback de
+        // rutas fijas, pudiendo lanzar OTRA copia de Aurora (con su lista de
+        // juegos vacia: "0 de 0"). Probar el path tal cual y, si no resuelve,
+        // traducir el alias a la unidad real.
+        char launchDefaultUse[260];
+        launchDefaultUse[0] = '\0';
+        if (launchDefault[0] != '\0') {
+            _snprintf(launchDefaultUse, sizeof(launchDefaultUse) - 1, "%s", launchDefault);
+            launchDefaultUse[sizeof(launchDefaultUse) - 1] = '\0';
+            FILE* df0 = fopen(launchDefaultUse, "rb");
+            if (df0) {
+                fclose(df0);
+            } else {
+                char mapped[260];
+                mapped[0] = '\0';
+                if (_strnicmp(launchDefault, "Usb:\\", 5) == 0 || _strnicmp(launchDefault, "Usb:/", 5) == 0) {
+                    _snprintf(mapped, sizeof(mapped) - 1, "Usb0:\\%s", launchDefault + 5);
+                } else if (_strnicmp(launchDefault, "Hdd:\\", 5) == 0 ||
+                           _strnicmp(launchDefault, "Hdd:/", 5) == 0) {
+                    _snprintf(mapped, sizeof(mapped) - 1, "Hdd1:\\%s", launchDefault + 5);
+                }
+                mapped[sizeof(mapped) - 1] = '\0';
+                if (mapped[0] != '\0') {
+                    FILE* dm = fopen(mapped, "rb");
+                    if (dm) {
+                        fclose(dm);
+                        _snprintf(launchDefaultUse, sizeof(launchDefaultUse) - 1, "%s", mapped);
+                        launchDefaultUse[sizeof(launchDefaultUse) - 1] = '\0';
+                        ManagerLog("[MANAGER] launch.ini Default alias resolved: %s -> %s",
+                                   launchDefault, launchDefaultUse);
+                    }
+                }
+            }
+        }
         bool launched = false;
-        for (size_t i = 0; i < sizeof(kDashPaths) / sizeof(kDashPaths[0]); ++i) {
+        if (launchDefaultUse[0] != '\0') {
+            FILE* df = fopen(launchDefaultUse, "rb");
+            if (df) {
+                fclose(df);
+                ManagerLog("[MANAGER] launching launch.ini Default: %s", launchDefaultUse);
+                Sleep(150);
+                launched = true;
+                XLaunchNewImage(launchDefaultUse, 0);
+                ManagerLog("[MANAGER] Default launch returned; trying fallback paths");
+                launched = false;
+            }
+        }
+        for (size_t i = 0; !launched && i < kDashPathCount; ++i) {
             FILE* f = fopen(kDashPaths[i], "rb");
             if (f) {
                 fclose(f);
@@ -908,7 +1107,8 @@ private:
     };
     enum CfgItemId {
         CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
-        CFG_THEME, CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT, CFG_ITEM_COUNT
+        CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED, CFG_DS4_AUDIO,
+        CFG_FACTORY, CFG_EXIT, CFG_ITEM_COUNT
     };
 
     int HubItemCount() const { return m_advancedMode ? 6 : 5; }
@@ -958,20 +1158,21 @@ private:
         return (i < 7) ? kSimple[i] : CTRL_DISCONNECT;
     }
 
-    int CfgItemCount() const { return m_advancedMode ? 10 : 6; }
+    int CfgItemCount() const { return m_advancedMode ? 12 : 8; }
 
     CfgItemId CfgItemAt(int i) const {
-        static const CfgItemId kFull[10] = {
+        static const CfgItemId kFull[12] = {
             CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
-            CFG_LANG, CFG_THEME, CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT
+            CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE,
+            CFG_ADVANCED, CFG_DS4_AUDIO, CFG_FACTORY, CFG_EXIT
         };
-        static const CfgItemId kSimple[6] = {
-            CFG_LANG, CFG_THEME, CFG_ADVANCED,
+        static const CfgItemId kSimple[8] = {
+            CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED,
             CFG_SAVE, CFG_FACTORY, CFG_EXIT
         };
         if (i < 0) i = 0;
-        if (m_advancedMode) return (i < 10) ? kFull[i] : CFG_EXIT;
-        return (i < 6) ? kSimple[i] : CFG_EXIT;
+        if (m_advancedMode) return (i < 12) ? kFull[i] : CFG_EXIT;
+        return (i < 8) ? kSimple[i] : CFG_EXIT;
     }
 
     void ClampModeCursors() {
@@ -1014,11 +1215,16 @@ private:
             m_localHidGeneric = (hid.options & 2u) != 0u;
             m_localHidKbm     = (hid.options & 4u) != 0u;
             m_localHidInject  = (hid.options & 8u) != 0u;
+            m_localHidOverlay = (hid.options & 16u) != 0u;
             if (!m_prefsSyncedFromPlugin) {
                 m_prefsSyncedFromPlugin = true;
                 if (hid.language < ML_COUNT) { m_lang = hid.language; MSetLang(m_lang); }
                 if (hid.theme <= 4u)    { m_theme = hid.theme; ApplyTheme(m_theme); }
                 m_advancedMode = (hid.managerAdvanced != 0u);
+                unsigned long vibPct = 100u;
+                if (m_ipc.GetVibrationScale(vibPct)) m_vibrationScale = (int)vibPct;
+                bool impOn = true;
+                if (m_ipc.GetImpulseTriggers(impOn)) m_impulseTriggers = impOn;
                 ClampModeCursors();
             }
         }
@@ -1029,7 +1235,7 @@ private:
                (m_localHidGeneric ? 2u : 0u) |
                (m_localHidKbm ? 4u : 0u) |
                (m_localHidInject ? 8u : 0u) |
-               16u; // overlay habilitado
+               (m_localHidOverlay ? 16u : 0u);
     }
 
     void ShowToast(const char* msg) {
@@ -1493,7 +1699,7 @@ private:
                 if (in.pressA || in.left || in.right) {
                     m_localOutputMode = (m_localOutputMode + 1) % 4; // 0=Auto 1=BT 2=USB 3=Off
                     m_ipc.SetAudioOutputMode(static_cast<unsigned long>(m_localOutputMode));
-                    static const char* kModeTxt[4] = { MText(MT_ROUTE_AUTO_USB_BT), MText(MT_ROUTE_BT_ONLY), MText(MT_ROUTE_USB_ONLY), "OFF" };
+                    const char* kModeTxt[4] = { MText(MT_ROUTE_AUTO_USB_BT), MText(MT_ROUTE_BT_ONLY), MText(MT_ROUTE_USB_ONLY), "OFF" };
                     ShowToast(kModeTxt[m_localOutputMode]);
                 }
             } else if (m_usbAudioCursor == 5) {
@@ -1765,6 +1971,21 @@ private:
                 m_ipc.SetTheme(static_cast<unsigned long>(m_theme));
                 const bool ok = m_ipc.SaveConfig();
                 ShowToast(ok ? MText(MT_TOAST_SAVED) : MText(MT_TOAST_PLUGIN_MISSING));
+            } else if (item == CFG_VIBRATION && (in.left || in.right || in.pressA)) {
+                // Ajuste de vibracion en pasos del 10 % (0..100) para todos los mandos.
+                int step = (in.left) ? -10 : 10;
+                m_vibrationScale += step;
+                if (m_vibrationScale < 0) m_vibrationScale = 0;
+                if (m_vibrationScale > 100) m_vibrationScale = 100;
+                m_ipc.SetVibrationScale(static_cast<unsigned long>(m_vibrationScale));
+                const bool ok = m_ipc.SaveConfig();
+                ShowToast(ok ? MText(MT_TOAST_SAVED) : MText(MT_TOAST_PLUGIN_MISSING));
+            } else if (item == CFG_IMPULSE && (in.left || in.right || in.pressA || in.pressX)) {
+                // Gatillos de impulso de los mandos Xbox One / Series (GIP).
+                m_impulseTriggers = !m_impulseTriggers;
+                m_ipc.SetImpulseTriggers(m_impulseTriggers ? 1u : 0u);
+                const bool ok = m_ipc.SaveConfig();
+                ShowToast(ok ? MText(MT_TOAST_SAVED) : MText(MT_TOAST_PLUGIN_MISSING));
             } else if (item == CFG_ADVANCED && (in.left || in.right || in.pressA || in.pressX)) {
                 ToggleAdvancedMode();
             } else if (item == CFG_DS4_AUDIO && (in.left || in.right || in.pressA || in.pressX)) {
@@ -1860,7 +2081,7 @@ private:
         else if (m_screen == SCREEN_REMAP)     activeRow = m_remapCursor - m_remapScroll;
         else if (m_screen == SCREEN_EXCEPTIONS) activeRow = m_excCursor - m_excScroll;
         else if (m_screen == SCREEN_CONFIG)    activeRow = m_cfgCursor;
-        for (int i = 0; i < 10; ++i) {
+        for (int i = 0; i < 12; ++i) {
             const float t = (i == activeRow) ? 1.0f : 0.0f;
             m_rowLerp[i] = DampF(m_rowLerp[i], t, dt, 16.0f);
         }
@@ -2575,7 +2796,7 @@ private:
         _snprintf(volTxt, 31, "< %u%% >", static_cast<unsigned>(m_localUsbVolPercent));
         volTxt[31] = '\0';
 
-        static const char* kModeTxt[4] = { MText(MT_ROUTE_AUTO_USB_BT), MText(MT_ROUTE_BT_ONLY), MText(MT_ROUTE_USB_ONLY), "OFF" };
+        const char* kModeTxt[4] = { MText(MT_ROUTE_AUTO_USB_BT), MText(MT_ROUTE_BT_ONLY), MText(MT_ROUTE_USB_ONLY), "OFF" };
         static const char* kChTxt[6] = { "AUTO", "STEREO", "3.1", "4.1", "5.1", "7.1" };
         int mode = (m_localOutputMode >= 0 && m_localOutputMode < 4) ? m_localOutputMode : 0;
         int chMode = (m_localChannelMode >= 0 && m_localChannelMode < 6) ? m_localChannelMode : 0;
@@ -2722,6 +2943,18 @@ private:
                 case CFG_THEME:
                     label = MText(MT_THEME);
                     badge = themeNames[m_theme % 5];
+                    break;
+                case CFG_VIBRATION: {
+                    label = "VIBRATION";
+                    static char vibTxt[16];
+                    _snprintf(vibTxt, sizeof(vibTxt) - 1, "%d%%", m_vibrationScale);
+                    vibTxt[sizeof(vibTxt) - 1] = '\0';
+                    badge = vibTxt;
+                    break;
+                }
+                case CFG_IMPULSE:
+                    label = "IMPULSE TRIGGERS";
+                    badge = m_impulseTriggers ? MText(MT_ON) : MText(MT_OFF);
                     break;
                 case CFG_ADVANCED:
                     label = MText(MT_ADVANCED_MODE);
@@ -5510,6 +5743,8 @@ private:
     int       m_theme;
     bool      m_advancedMode;
     bool      m_ds4Audio;
+    int       m_vibrationScale;
+    bool      m_impulseTriggers;
     bool      m_running;
     bool      m_attached;
 
@@ -5517,7 +5752,7 @@ private:
     float m_subLerp;
     float m_listKick;
     float m_hubBarLerp[6];
-    float m_rowLerp[10];
+    float m_rowLerp[12];
     float m_vuLeftSmooth;
     float m_vuRightSmooth;
     float m_vuMicSmooth;
@@ -5557,6 +5792,7 @@ private:
     bool          m_localHidGeneric;
     bool          m_localHidKbm;
     bool          m_localHidInject;
+    bool          m_localHidOverlay;
     bool          m_prefsSyncedFromPlugin;
     bool          m_pluginFileOnDisk;
     float         m_vibTimer;

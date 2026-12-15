@@ -60,6 +60,10 @@ static const unsigned int ANYLINK_ORD_SET_GUIDE_SUPPRESS     = 48u;
 static const unsigned int ANYLINK_ORD_SET_DS4_AUDIO          = 49u;
 static const unsigned int ANYLINK_ORD_SET_LS_TO_DPAD         = 50u;
 static const unsigned int ANYLINK_ORD_GET_LS_TO_DPAD         = 51u;
+static const unsigned int ANYLINK_ORD_SET_VIBRATION_SCALE    = 52u;
+static const unsigned int ANYLINK_ORD_GET_VIBRATION_SCALE    = 53u;
+static const unsigned int ANYLINK_ORD_SET_IMPULSE_TRIGGERS   = 54u;
+static const unsigned int ANYLINK_ORD_GET_IMPULSE_TRIGGERS   = 55u;
 
 #pragma pack(push, 4)
 
@@ -349,6 +353,10 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_SetGuideSuppress(unsigned long suppres
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetDs4Audio(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetLsToDpad(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetLsToDpad();
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetVibrationScale(unsigned long percent);
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetVibrationScale();
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetImpulseTriggers(unsigned long enabled);
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetImpulseTriggers();
 
 #ifdef __cplusplus
 }

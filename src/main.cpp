@@ -170,6 +170,12 @@ volatile LONG    g_currentTitleId = 0;
 typedef unsigned int (*XamGetCurrentTitleId_t)();
 XamGetCurrentTitleId_t g_pfnGetTitleId = NULL;
 
+// Instancias estaticas (nunca en pila de RunAnyLinkMain) para que SafeShutdown()
+// y llamadas IPC no referencien memoria de pila liberada tras una excepcion SEH.
+static AudioCapture s_audioCapture;
+static UsbBtDriver  s_btDriver;
+static volatile LONG g_safeModeActive = 0;
+
 void SafeShutdown(const char* moduleName, u32 exceptionCode, void* exceptionAddr) {
     g_running = false;
     InterlockedExchange(&g_shuttingDown, 1);
@@ -179,12 +185,16 @@ void SafeShutdown(const char* moduleName, u32 exceptionCode, void* exceptionAddr
         g_audioCapturePtr->Shutdown();
         g_audioCapturePtr = NULL;
     }
+    Overlay_Shutdown();
+    Xv_Shutdown();
+    UsbAudio_Shutdown();
     if (g_btDriverPtr) {
         g_btDriverPtr->Shutdown();
         g_btDriverPtr = NULL;
     }
-    UsbdSec_RestorePatch();
+    AmpJack_Shutdown();
     XInputCaps_RestorePatch();
+    UsbdSec_RestorePatch();
     g_pipelinePtr = NULL;
 
     if (g_appsDir[0] != '\0') {
@@ -378,6 +388,8 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     LoadAnyLinkConfig(g_appsDir, g_cfg);
     AnyLinkConfig initCfg = g_cfg;
     LeaveCriticalSection(&g_cfgLock);
+    Config_SetVibrationScale(initCfg.vibrationScale);
+    Config_SetImpulseTriggers(initCfg.impulseTriggers);
     Lang_Set(initCfg.language);
     g_uiTheme = initCfg.uiTheme;
     Kbm_Init(g_appsDir);
@@ -468,21 +480,14 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         Remap_Load(g_appsDir);
     }
 
-    LowLatencyAudioPipeline audioPipeline;
-    audioPipeline.Configure(
-        initCfg.audioVolume,
-        initCfg.audioMuted,
-        initCfg.micVolume,
-        initCfg.micEnabled,
-        initCfg.micMuted
-    );
-    g_pipelinePtr = &audioPipeline;
+    InterlockedExchange(&g_safeModeActive, initCfg.safeMode ? 1 : 0);
+    g_pipelinePtr = NULL;
 
-    AudioCapture audioCapture;
+    AudioCapture& audioCapture = s_audioCapture;
     g_audioCapturePtr = &audioCapture;
     audioCapture.SetVolumeAndMute(initCfg.audioVolume, initCfg.audioMuted);
 
-    UsbBtDriver btDriver;
+    UsbBtDriver& btDriver = s_btDriver;
     g_btDriverPtr = &btDriver;
     if (startInAurora) {
         // El worker no toca el dongle hasta que Aurora termina de arrancar.
@@ -497,6 +502,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     btDriver.SetBleEnabled(initCfg.btBleEnabled);
     btDriver.SetAudioQuality(initCfg.audioQuality);
     btDriver.SetAudioLowLatency(initCfg.audioLowLatency != 0u);
+    btDriver.SetColdPort(initCfg.btLastCtrl, initCfg.btLastPort);
     // Seguridad de arranque: no tocar HCI/USB hasta que pase el logo de Xbox.
     btDriver.SetBootGuard(initCfg.btBootGuard, initCfg.btBootGuardSec);
 
@@ -512,8 +518,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     HidUsb_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
     BtHid_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
 
-    // 2b. Inicializar modulo AmpJack (GIP cableado/MT76 + audio de auriculares)
-    AmpJack_Initialize(initCfg.safeMode);
+    // 2b. Inicializar modulo AmpJack solo fuera de Modo Seguro (en Modo Seguro no
+    // arrancan los hilos AmpJack y no debe reclamar dispositivos USB GIP/MT76).
+    if (!initCfg.safeMode) {
+        AmpJack_Initialize(false);
+    }
 
     // 3. Registrar driver USBD Bluetooth en kernel
     if (!btDriver.Initialize()) {
@@ -570,7 +579,14 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
 
     if (!g_running) {
+        Overlay_Shutdown();
+        Xv_Shutdown();
+        UsbAudio_Shutdown();
         btDriver.Shutdown();
+        AmpJack_Shutdown();
+        XInputCaps_RestorePatch();
+        UsbdSec_RestorePatch();
+        if (g_appsDir[0] != '\0') RemoveBootLock(g_appsDir);
         g_btDriverPtr = NULL;
         g_audioCapturePtr = NULL;
         g_pipelinePtr = NULL;
@@ -625,6 +641,8 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                     EnterCriticalSection(&g_cfgLock);
                     LoadAnyLinkConfig(g_appsDir, g_cfg);
                     LeaveCriticalSection(&g_cfgLock);
+                    Config_SetVibrationScale(g_cfg.vibrationScale);
+                    Config_SetImpulseTriggers(g_cfg.impulseTriggers);
                     Lang_Set(g_cfg.language);
                 }
                 Remap_Load(g_appsDir);
@@ -683,21 +701,29 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             Remap_Save(g_appsDir);
         }
 
+        // Estado de reconexion automatica (declarado antes de los eventos del
+        // adaptador para poder reiniciarlo tambien tras una recuperacion USB).
+        static DWORD s_nextAutoConnectMs = 0;
+        static LONG  s_autoAttempts = 0;
+        static int   s_autoFailCount = 0;
+        static bool  s_autoInit = false;
+        static bool  s_prevUsbAudioAttached = false;
+
         DetectedBtDevice dev;
         if (btDriver.ConsumeAdapterStateChanged(dev)) {
             if (!dev.connected) {
-                audioPipeline.Reset();
+                // Una recuperacion del adaptador tambien reinicia el backoff de audio.
+                // Sin esto, tres fallos anteriores podian dejar la reconexion apagada
+                // para siempre aunque el dongle ya volviera a estar sano.
+                s_autoFailCount = 0;
+                s_autoAttempts = 0;
+                s_nextAutoConnectMs = GetTickCount() + 5000u;
             }
         }
 
         // Reconexion silenciosa del ultimo dispositivo de AUDIO guardado y recuperacion
         // automatica de audio BT tras desconectar el audio USB.
         {
-            static DWORD s_nextAutoConnectMs = 0;
-            static LONG  s_autoAttempts = 0;
-            static int   s_autoFailCount = 0;
-            static bool  s_autoInit = false;
-            static bool  s_prevUsbAudioAttached = false;
             if (!s_autoInit) {
                 s_autoInit = true;
                 s_nextAutoConnectMs = GetTickCount() + 10000u;
@@ -734,13 +760,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             } else if (connState != BT_CONN_IDLE && connState != BT_CONN_FAILED) {
                 s_autoFailCount = 0;
             }
-            // No iniciar HCI_Create_Connection saliente en segundo plano si ya hay
-            // un mando BT activo (evita bloquear la radio Realtek 5.12 s), y cortar
-            // el sondeo activo tras 3 fallos consecutivos (los dispositivos nuevos
-            // o encendidos siguen reconectando por Page Scan entrante sin saturar).
+            // Con un mando BT activo se espacia el paging saliente para no bloquear
+            // la radio. Tras varios fallos se usa un backoff largo, pero NUNCA se
+            // desactiva la reconexion para siempre: un auricular que vuelva a estar
+            // disponible debe poder recuperarse sin reiniciar la consola.
             if (!UsbAudio_IsUsbRouteEnabled() &&
-                BtHid_GetDeviceCount() == 0u &&
-                s_autoFailCount < 3 &&
                 btDriver.IsBootGuardReady() &&
                 btDriver.IsAdapterReady() && !btDriver.IsScanning() &&
                 (connState == BT_CONN_IDLE || connState == BT_CONN_FAILED)) {
@@ -748,14 +772,24 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 if (static_cast<LONG>(nowMs - s_nextAutoConnectMs) >= 0) {
                     if (connState == BT_CONN_FAILED && s_autoAttempts > 0) {
                         ++s_autoFailCount;
-                        if (s_autoFailCount >= 3) {
-                            LogInfo("[BT-AUTO] 3 intentos sin respuesta; deteniendo paging saliente (Page Scan entrante sigue activo).");
+                        if (s_autoFailCount <= 3) {
+                            LogInfo("[BT-AUTO] Reconexion sin respuesta (fallo %d); esperando antes del proximo intento.",
+                                    static_cast<int>(s_autoFailCount));
                         }
                     }
-                    if (s_autoFailCount < 3) {
-                        DWORD backoffMs = 20000u;
-                        if (s_autoFailCount == 1)      backoffMs = 45000u;
-                        else if (s_autoFailCount == 2) backoffMs = 90000u;
+                    {
+                        // Un auricular apagado (p. ej. GM-12) no debe paginarse en
+                        // bucle: cada pagina fallida deja al dongle ocupado unos
+                        // segundos y, repetida, puede colgar el adaptador. El
+                        // backoff crece hasta 10 min; la reconexion entrante o un
+                        // escaneo/conexion manual lo reinician al instante.
+                        DWORD backoffMs = 30000u;
+                        if (s_autoFailCount == 1)      backoffMs = 60000u;
+                        else if (s_autoFailCount == 2) backoffMs = 180000u;
+                        else if (s_autoFailCount >= 3) backoffMs = 600000u;
+                        if (BtHid_GetDeviceCount() != 0u && backoffMs < 120000u) {
+                            backoffMs = 120000u;
+                        }
                         s_nextAutoConnectMs = nowMs + backoffMs;
                         AnyLinkConfig cfgSnap;
                         memset(&cfgSnap, 0, sizeof(cfgSnap));
@@ -847,8 +881,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                                         }
                                         if (pickHid) {
                                             // Los mandos suelen paginar al host: no saturar
-                                            // con pages salientes cada 20 s.
-                                            s_nextAutoConnectMs = nowMs + 60000u;
+                                            // con pages salientes cada 20 s ni acortar un
+                                            // backoff largo ya programado por otros fallos.
+                                            const DWORD hidNextMs = nowMs + 60000u;
+                                            if (static_cast<LONG>(hidNextMs - s_nextAutoConnectMs) > 0) {
+                                                s_nextAutoConnectMs = hidNextMs;
+                                            }
                                         }
                                     }
                                 }
@@ -864,7 +902,8 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             const DWORD resumeAt = static_cast<DWORD>(InterlockedCompareExchange(&g_mecResumeAtTick, 0, 0));
             if (resumeAt != 0u && static_cast<LONG>(GetTickCount() - resumeAt) >= 0) {
                 InterlockedExchange(&g_mecResumeAtTick, 0);
-                if (!audioCapture.IsHookInstalled()) {
+                if (InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0 &&
+                    !audioCapture.IsHookInstalled()) {
                     audioCapture.Initialize();
                     LogInfo("[AUDIO] MEC reactivado tras transicion de titulo.");
                 }
@@ -900,18 +939,38 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             Overlay_Tick();
         }
 
+        // Latido cada 60 s: si la consola se congela, la ultima linea del log
+        // dice hasta donde llego el bucle principal y en que estado estaba el BT.
+        {
+            static DWORD s_lastBeatMs = 0u;
+            const DWORD beatNow = GetTickCount();
+            if (s_lastBeatMs == 0u || (beatNow - s_lastBeatMs) >= 60000u) {
+                s_lastBeatMs = beatNow;
+                LogInfo("[BT] latido t=%u conn=%d ready=%d scan=%d stream=%d hid=%u ipc=%ld",
+                        static_cast<unsigned>(beatNow),
+                        static_cast<int>(btDriver.GetConnectionState()),
+                        btDriver.IsAdapterReady() ? 1 : 0,
+                        btDriver.IsScanning() ? 1 : 0,
+                        btDriver.IsStreamActive() ? 1 : 0,
+                        static_cast<unsigned>(BtHid_GetDeviceCount()),
+                        static_cast<long>(InterlockedCompareExchange(&g_ipcReady, 0, 0)));
+            }
+        }
+
         Sleep(100);
     }
 
     InterlockedExchange(&g_ipcReady, 0);
-    AmpJack_Shutdown();
+    // Orden seguro: detener captura MEC, Overlay, mandos virtuales y USBD
+    // ANTES de que AmpJack libere g_ports y sus detours XVoiced*.
+    audioCapture.Shutdown();
     Overlay_Shutdown();
     Xv_Shutdown();
-    audioCapture.Shutdown();
     UsbAudio_Shutdown();
     btDriver.Shutdown();
-    UsbdSec_RestorePatch();
+    AmpJack_Shutdown();
     XInputCaps_RestorePatch();
+    UsbdSec_RestorePatch();
     g_audioCapturePtr = NULL;
     g_btDriverPtr = NULL;
     g_pipelinePtr = NULL;
@@ -1081,7 +1140,8 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetHidStatus(struct AnyLink
             (HidUsb_IsEnabled() ? 1u : 0u) |
             (HidUsb_GetGenericMode() ? 2u : 0u) |
             (HidUsb_GetKeyboardMouse() ? 4u : 0u) |
-            (Xv_IsEnabled() ? 8u : 0u));
+            (Xv_IsEnabled() ? 8u : 0u) |
+            (Overlay_IsEnabled() ? 16u : 0u));
         _snprintf(outStatus->name, sizeof(outStatus->name) - 1, "%s", st.name);
         _snprintf(outStatus->lastErrorText, sizeof(outStatus->lastErrorText) - 1, "%s", st.lastError);
         _snprintf(outStatus->conflictText, sizeof(outStatus->conflictText) - 1, "%s", Compat_GetText());
@@ -1313,6 +1373,38 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetLsToDpad() {
     return Remap_GetLsToDpad() ? 1u : 0u;
 }
 
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetVibrationScale(unsigned long percent) {
+    if (percent > 100u) percent = 100u;
+    Config_SetVibrationScale(static_cast<u8>(percent));
+    if (g_cfgLockInit) {
+        EnterCriticalSection(&g_cfgLock);
+        g_cfg.vibrationScale = static_cast<u8>(percent);
+        LeaveCriticalSection(&g_cfgLock);
+        InterlockedExchange(&g_saveConfigRequested, 1);
+    }
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetVibrationScale() {
+    return static_cast<unsigned long>(Config_GetVibrationScale());
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetImpulseTriggers(unsigned long enabled) {
+    const bool on = (enabled != 0u);
+    Config_SetImpulseTriggers(on);
+    if (g_cfgLockInit) {
+        EnterCriticalSection(&g_cfgLock);
+        g_cfg.impulseTriggers = on;
+        LeaveCriticalSection(&g_cfgLock);
+        InterlockedExchange(&g_saveConfigRequested, 1);
+    }
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetImpulseTriggers() {
+    return Config_GetImpulseTriggers() ? 1u : 0u;
+}
+
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkRemapExt* outExt) {
     if (!outExt) return 0u;
     memset(outExt, 0, sizeof(*outExt));
@@ -1539,7 +1631,13 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetStatus(struct AnyLinkIpc
         outStatus->version    = ANYLINK_IPC_VERSION;
         outStatus->structSize = static_cast<unsigned int>(sizeof(AnyLinkIpcStatus));
 
-        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0 || !g_btDriverPtr) {
+        // El modulo puede estar cargado y exportar IPC aunque el daemon no haya
+        // terminado de inicializar. No anunciar un estado valido hasta g_ipcReady;
+        // en Modo Seguro (IPC listo, sin driver BT) si se devuelve estado vacio.
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) {
+            return 0u;
+        }
+        if (!g_btDriverPtr) {
             return 1u;
         }
 
@@ -1826,6 +1924,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetVolume(unsigned long vol
         if (g_audioCapturePtr) {
             g_audioCapturePtr->SetVolumeAndMute(vol, muted);
         }
+        InterlockedExchange(&g_saveConfigRequested, 1);
         return 1u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -1856,6 +1955,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetMute(unsigned long muted
         if (g_audioCapturePtr) {
             g_audioCapturePtr->SetVolumeAndMute(vol, isMuted);
         }
+        InterlockedExchange(&g_saveConfigRequested, 1);
         return 1u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -2150,6 +2250,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetUsbAudioMute(unsigned lo
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
 #ifdef _XBOX
     __try {
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) {
+            return 0u;
+        }
         if (g_btDriverPtr) {
             g_btDriverPtr->SetTestToneEnabled(false);
             // Pause A2DP TX across title exit/load on both RGH and ABadAvatar
@@ -2158,9 +2261,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
         }
 #if !ANYLINK_INCLUDE_USBDSEC
         // ABadAvatar + XeUnshackle: release the kernel MEC client while
-        // XLaunchNewImage loads Aurora from USB (prevents black screen
-        // deadlock) and re-register MEC automatically once Aurora loads.
-        if (g_audioCapturePtr) {
+        // XLaunchNewImage loads Aurora from USB (prevents black screen deadlock).
+        // On RGH MEC remains registered cleanly without concurrent teardown races.
+        if (g_audioCapturePtr && InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0) {
             g_audioCapturePtr->Shutdown();
             const DWORD resumeTick = GetTickCount() + 6200u;
             InterlockedExchange(&g_mecResumeAtTick, static_cast<LONG>(resumeTick ? resumeTick : 1u));

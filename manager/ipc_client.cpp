@@ -224,7 +224,11 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pGetCurrentTitleId(NULL),
       m_pSetGuideSuppress(NULL),
       m_pSetLsToDpad(NULL),
-      m_pGetLsToDpad(NULL) {
+      m_pGetLsToDpad(NULL),
+      m_pSetVibrationScale(NULL),
+      m_pGetVibrationScale(NULL),
+      m_pSetImpulseTriggers(NULL),
+      m_pGetImpulseTriggers(NULL) {
 }
 
 bool AnyLinkIpcClient::TryAttach() {
@@ -304,6 +308,10 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pSetGuideSuppress     = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_GUIDE_SUPPRESS));
         m_pSetLsToDpad          = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_LS_TO_DPAD));
         m_pGetLsToDpad          = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_LS_TO_DPAD));
+        m_pSetVibrationScale    = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_VIBRATION_SCALE));
+        m_pGetVibrationScale    = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_VIBRATION_SCALE));
+        m_pSetImpulseTriggers   = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_IMPULSE_TRIGGERS));
+        m_pGetImpulseTriggers   = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_IMPULSE_TRIGGERS));
 
         if (!m_pGetVersion || !m_pGetStatus) {
             m_attached = false;
@@ -329,14 +337,21 @@ bool AnyLinkIpcClient::PollStatus(AnyLinkIpcStatus& outStatus) {
     }
     __try {
         if (!m_pGetStatus || m_pGetStatus(&outStatus) == 0u) {
+            m_attached = false;
+            memset(&outStatus, 0, sizeof(outStatus));
             return false;
         }
-        if (outStatus.magic != ANYLINK_IPC_MAGIC || outStatus.version != ANYLINK_IPC_VERSION) {
+        if (outStatus.magic != ANYLINK_IPC_MAGIC ||
+            outStatus.version != ANYLINK_IPC_VERSION ||
+            outStatus.structSize != sizeof(AnyLinkIpcStatus)) {
+            m_attached = false;
+            memset(&outStatus, 0, sizeof(outStatus));
             return false;
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         m_attached = false;
+        memset(&outStatus, 0, sizeof(outStatus));
         return false;
     }
 }
@@ -606,6 +621,28 @@ bool AnyLinkIpcClient::GetLsToDpad(bool& outEnabled) {
     outEnabled = false;
     if (!m_attached || !m_pGetLsToDpad) return false;
     __try { outEnabled = (m_pGetLsToDpad() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::SetVibrationScale(unsigned long percent) {
+    if (!m_attached || !m_pSetVibrationScale) return false;
+    __try { return m_pSetVibrationScale(percent) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetVibrationScale(unsigned long& outPercent) {
+    outPercent = 100u;
+    if (!m_attached || !m_pGetVibrationScale) return false;
+    __try { outPercent = m_pGetVibrationScale(); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::SetImpulseTriggers(unsigned long enabled) {
+    if (!m_attached || !m_pSetImpulseTriggers) return false;
+    __try { return m_pSetImpulseTriggers(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetImpulseTriggers(bool& outEnabled) {
+    outEnabled = true;
+    if (!m_attached || !m_pGetImpulseTriggers) return false;
+    __try { outEnabled = (m_pGetImpulseTriggers() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
 bool AnyLinkIpcClient::GetRemapExt(AnyLinkRemapExt& outExt) {

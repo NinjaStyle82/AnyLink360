@@ -1,4 +1,5 @@
 #include "usb_audio.h"
+#include "ampjack_bridge.h"
 #include "logger.h"
 #include "lang.h"
 #include "xbox_hooks.h"
@@ -250,9 +251,10 @@ struct UsbAudioState {
     UsbDriverObject17559 driverObj;
     UsbControlTrb ctrlTrb;
     UsbTrb        closeTrb;
-    u16           frameLens[kIsochFrames];
+    u16           frameLens[kIsochSlots][kIsochFrames];
     UsbIsochTrb   isochTrb[kIsochSlots];
     volatile LONG isochBusy[kIsochSlots];
+    __declspec(align(32)) u8 ctrlData[64];
 
     // Captura de microfono USB (isochronous IN).
     u32           micHandle;
@@ -265,6 +267,7 @@ struct UsbAudioState {
     volatile LONG micMonitor;
     u16           micMaxPacket;
     u16           micSampleRate;
+    u16           micFrameLens[kIsochSlots][kMicIsochFrames];
     UsbIsochTrb   micTrb[kIsochSlots];
     volatile LONG micBusy[kIsochSlots];
     short         micRing[kMicRingShorts];
@@ -314,6 +317,7 @@ static LONG OnAudioCloseComplete(void* /*trb*/, LONG /*status*/) {
 
 static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, void* buf, DWORD timeoutMs) {
     if (!g_ua.device || g_ua.ep0 == 0 || !g_ua.pQueueAsync) return false;
+    if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) return false;
 
     DWORD spin = 0;
     while (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0 && spin < 200) {
@@ -324,12 +328,22 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
         return false;
     }
 
+    void* dmaBuf = buf;
+    if ((bmReq & 0x80u) == 0u && buf != NULL && wLen > 0u) {
+        if (wLen > sizeof(g_ua.ctrlData)) return false;
+        if (buf != g_ua.ctrlData) {
+            memcpy(g_ua.ctrlData, buf, wLen);
+        }
+        dmaBuf = g_ua.ctrlData;
+    }
+
+    memset(&g_ua.ctrlTrb, 0, sizeof(g_ua.ctrlTrb));
     g_ua.ctrlTrb.packet.bmRequestType = bmReq;
     g_ua.ctrlTrb.packet.bRequest      = req;
     g_ua.ctrlTrb.packet.wValue        = Le16(wValue);
     g_ua.ctrlTrb.packet.wIndex        = Le16(wIndex);
     g_ua.ctrlTrb.packet.wLength       = Le16(wLen);
-    g_ua.ctrlTrb.trb.buffer        = buf;
+    g_ua.ctrlTrb.trb.buffer        = dmaBuf;
     g_ua.ctrlTrb.trb.length        = wLen;
     g_ua.ctrlTrb.trb.flags         = 1;
     g_ua.ctrlTrb.trb.endpoint      = g_ua.ep0;
@@ -338,18 +352,31 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
 
     InterlockedExchange(&g_ua.ctrlStatus, 0);
     InterlockedExchange(&g_ua.ctrlPending, 1);
+    __lwsync();
     g_ua.pQueueAsync(g_ua.device, &g_ua.ctrlTrb);
 
     DWORD elapsed = 0;
     while (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0 && elapsed < timeoutMs) {
         if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) {
+            if (g_ua.pCancelAsync) {
+                g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
+                for (int w = 0; w < 20 && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0; ++w) {
+                    Sleep(5);
+                }
+            }
             return false;
         }
         Sleep(5);
         elapsed += 5;
     }
     if (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
-        InterlockedExchange(&g_ua.ctrlPending, 0);
+        if (g_ua.pCancelAsync) {
+            g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
+            for (int w = 0; w < 20 && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0; ++w) {
+                Sleep(5);
+            }
+        }
+        // Leave ctrlPending=1 if USBD never completed the cancel so we never reuse a live TRB.
         return false;
     }
     return InterlockedCompareExchange(&g_ua.ctrlStatus, 0, 0) == 0;
@@ -362,8 +389,11 @@ static void UsbAudioIsochCompleteThunk(UsbIsochTrb* trb, LONG status, const u16*
 }
 
 static void PumpIsochSlot(int slot) {
+    bool inFlightInc = false;
     __try {
-    if (!g_ua.ready || g_ua.removing || g_ua.isochHandle == 0 || !g_ua.pQueueIsoch) return;
+    if (InterlockedCompareExchange(&g_ua.ready, 0, 0) == 0 ||
+        InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0 ||
+        g_ua.isochHandle == 0 || g_ua.device == NULL || !g_ua.pQueueIsoch) return;
     if (InterlockedCompareExchange(&g_ua.isochBusy[slot], 1, 0) != 0) return;
 
     const u32 bytesPerMs = static_cast<u32>(g_ua.channels) * (g_ua.bitDepth / 8u) * 48u;
@@ -372,6 +402,7 @@ static void PumpIsochSlot(int slot) {
 
     u8* dst = g_isoDma[slot];
     const u32 head = static_cast<u32>(InterlockedCompareExchange(&g_ua.head, 0, 0));
+    __lwsync();
     u32 tail = static_cast<u32>(g_ua.tail);
     // Mantener el backlog USB en ~40 ms: si el productor MEC se adelanta, se
     // descarta lo mas viejo (el consumidor es el unico que mueve tail).
@@ -383,6 +414,7 @@ static void PumpIsochSlot(int slot) {
         if (frameBytes > 0u) drop -= drop % frameBytes;
         if (drop > 0u) {
             tail += drop;
+            __lwsync();
             InterlockedExchange(&g_ua.tail, static_cast<LONG>(tail));
             InterlockedIncrement(&g_ua.latencyTrims);
             avail = head - tail;
@@ -400,6 +432,7 @@ static void PumpIsochSlot(int slot) {
             out += chunk;
             remaining -= chunk;
         }
+        __lwsync();
         InterlockedExchange(&g_ua.tail, static_cast<LONG>(tail + toRead));
     } else {
         memset(dst, 0, toRead);
@@ -407,7 +440,7 @@ static void PumpIsochSlot(int slot) {
     }
 
     for (int i = 0; i < kIsochFrames; ++i) {
-        g_ua.frameLens[i] = static_cast<u16>(bytesPerMs);
+        g_ua.frameLens[slot][i] = static_cast<u16>(bytesPerMs);
     }
 
     UsbIsochTrb* trb = &g_ua.isochTrb[slot];
@@ -420,8 +453,10 @@ static void PumpIsochSlot(int slot) {
     trb->callback      = reinterpret_cast<u32>(UsbAudioIsochCompleteThunk);
 
     InterlockedIncrement(&g_ua.inFlight);
-    g_ua.pQueueIsoch(g_ua.device, trb, g_ua.frameLens);
+    inFlightInc = true;
+    g_ua.pQueueIsoch(g_ua.device, trb, g_ua.frameLens[slot]);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (inFlightInc) InterlockedDecrement(&g_ua.inFlight);
         InterlockedExchange(&g_ua.lastStatus, static_cast<LONG>(0xE0000002u));
         InterlockedExchange(&g_ua.isochBusy[slot], 0);
     }
@@ -484,6 +519,10 @@ static void OnMicIsochCompleteImpl(UsbIsochTrb* trb, LONG status,
     __try {
         const int slot = (trb == &g_ua.micTrb[1]) ? 1 : 0;
         InterlockedExchange(&g_ua.micBusy[slot], 0);
+        InterlockedDecrement(&g_ua.inFlight);
+        if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) {
+            return;
+        }
         if (status == 0 && InterlockedCompareExchange(&g_ua.micReady, 0, 0) != 0) {
             const u32 bps = static_cast<u32>(g_ua.micBitDepth / 8u);
             const u32 ch  = static_cast<u32>(g_ua.micChannels ? g_ua.micChannels : 1u);
@@ -514,6 +553,7 @@ static void OnMicIsochCompleteImpl(UsbIsochTrb* trb, LONG status,
                         const u32 r = static_cast<u32>(g_ua.micTail);
                         if ((w - r) < kMicRingShorts) {
                             g_ua.micRing[w & (kMicRingShorts - 1u)] = static_cast<short>(v);
+                            __lwsync();
                             InterlockedExchange(&g_ua.micHead, static_cast<LONG>(w + 1u));
                         }
                     }
@@ -525,7 +565,8 @@ static void OnMicIsochCompleteImpl(UsbIsochTrb* trb, LONG status,
                 }
             }
         }
-        if (InterlockedCompareExchange(&g_ua.micReady, 0, 0) != 0) {
+        if (InterlockedCompareExchange(&g_ua.removing, 0, 0) == 0 &&
+            InterlockedCompareExchange(&g_ua.micReady, 0, 0) != 0) {
             PumpMicSlot(slot);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -534,27 +575,36 @@ static void OnMicIsochCompleteImpl(UsbIsochTrb* trb, LONG status,
 }
 
 static void PumpMicSlot(int slot) {
+    bool inFlightInc = false;
     __try {
         if (InterlockedCompareExchange(&g_ua.micReady, 0, 0) == 0 ||
+            InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0 ||
             g_ua.micHandle == 0 || g_ua.device == NULL || !g_ua.pQueueIsoch) {
             return;
         }
         if (slot < 0 || slot >= kIsochSlots) return;
         if (InterlockedCompareExchange(&g_ua.micBusy[slot], 1, 0) != 0) return;
 
+        u32 pkt = g_ua.micMaxPacket;
+        if (pkt == 0u || pkt > kMicMaxPacket) pkt = kMicMaxPacket;
+
         UsbIsochTrb* trb = &g_ua.micTrb[slot];
         memset(trb, 0, sizeof(*trb));
         trb->endpoint      = g_ua.micHandle;
         trb->savedEndpoint = g_ua.micHandle;
         trb->buffer        = &g_micDma[slot][0];
-        trb->totalLength   = kMicMaxPacket * kMicIsochFrames;
+        trb->totalLength   = pkt * kMicIsochFrames;
         trb->frameCount    = static_cast<u8>(kMicIsochFrames);
         trb->callback      = reinterpret_cast<u32>(UsbAudioMicIsochCompleteThunk);
 
-        u16 lens[kMicIsochFrames];
-        for (int i = 0; i < kMicIsochFrames; ++i) lens[i] = static_cast<u16>(kMicMaxPacket);
-        g_ua.pQueueIsoch(g_ua.device, trb, lens);
+        for (int i = 0; i < kMicIsochFrames; ++i) {
+            g_ua.micFrameLens[slot][i] = static_cast<u16>(pkt);
+        }
+        InterlockedIncrement(&g_ua.inFlight);
+        inFlightInc = true;
+        g_ua.pQueueIsoch(g_ua.device, trb, g_ua.micFrameLens[slot]);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (inFlightInc) InterlockedDecrement(&g_ua.inFlight);
         InterlockedExchange(&g_ua.micBusy[slot], 0);
         InterlockedExchange(&g_ua.lastStatus, static_cast<LONG>(0xE0000004u));
     }
@@ -563,13 +613,17 @@ static void PumpMicSlot(int slot) {
 static size_t ReadMicSamples(short* dst, u32 maxSamples) {
     if (!dst || maxSamples == 0u) return 0;
     const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_ua.micHead, 0, 0));
+    __lwsync();
     const u32 r = static_cast<u32>(g_ua.micTail);
     u32 n = w - r;
     if (n > maxSamples) n = maxSamples;
     for (u32 i = 0; i < n; ++i) {
         dst[i] = g_ua.micRing[(r + i) & (kMicRingShorts - 1u)];
     }
-    if (n) InterlockedExchange(&g_ua.micTail, static_cast<LONG>(r + n));
+    if (n) {
+        __lwsync();
+        InterlockedExchange(&g_ua.micTail, static_cast<LONG>(r + n));
+    }
     return n;
 }
 
@@ -1066,6 +1120,11 @@ mic_next:
 
 static bool StartMicCapture() {
     if (!g_ua.hasMic || !g_ua.pOpenEndpoint || g_ua.device == NULL) return false;
+    if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) return false;
+    if (AmpJack_IsIsochActive() != 0) {
+        LogInfo("[USB-AUDIO] AmpJack isoch activo; captura de microfono USB omitida.");
+        return false;
+    }
     if (g_ua.micIfNum == g_ua.ifNum && g_ua.micAlt != g_ua.altSetting) {
         LogInfo("[USB-AUDIO] Microfono en el mismo interface pero distinto alt; "
                 "se mantiene solo la salida.");
@@ -1203,6 +1262,14 @@ static bool RunInitSequence() {
         }
 
         // 5) Abrir endpoint isochronous OUT
+        if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) {
+            return false;
+        }
+        if (AmpJack_IsIsochActive() != 0) {
+            _snprintf(g_ua.lastError, sizeof(g_ua.lastError) - 1, "AmpJack audio isoch activo");
+            LogInfo("[USB-AUDIO] AmpJack audio isoch activo; salida USB omitida para evitar colision OHCI.");
+            return false;
+        }
         u32 handle = 0;
         const int interval = 1;
         if (!NT_SUCCESS(g_ua.pOpenEndpoint(g_ua.device, kUsbEpTypeIsoch, g_ua.epAddr,
@@ -1215,10 +1282,13 @@ static bool RunInitSequence() {
         LogInfo("[USB-AUDIO] OpenEndpoint OK (handle=0x%08X, ep=0x%02X).",
                 static_cast<unsigned>(handle), static_cast<unsigned>(g_ua.epAddr));
 
-        InterlockedExchange(&g_ua.ready, 1);
-        InterlockedExchange(&g_ua.streaming, 1);
         InterlockedExchange(&g_ua.head, 0);
         InterlockedExchange(&g_ua.tail, 0);
+        InterlockedExchange(&g_ua.isochBusy[0], 0);
+        InterlockedExchange(&g_ua.isochBusy[1], 0);
+        __lwsync();
+        InterlockedExchange(&g_ua.ready, 1);
+        InterlockedExchange(&g_ua.streaming, 1);
         LogInfo("[USB-AUDIO] Stream USB listo (ep=0x%02X).", g_ua.epAddr);
         PumpIsochSlot(0);
         PumpIsochSlot(1);
@@ -1440,20 +1510,12 @@ static void UsbAudioRemoveDevice(void* device) {
         InterlockedExchange(&g_ua.closeDone, 0);
         InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(GetTickCount() + 300u));
 
-        // Cancelar transferencias en vuelo para que sus callbacks liberen inFlight.
+        // NUNCA pasar UsbIsochTrb* a UsbdCancelAsyncTransfer (layout incompatible
+        // con UsbTrb; corrompe la lista async de USBD). Con ready=0 / micReady=0 /
+        // removing=1 los TRBs isoch completan solos en <=4 ms sin rearmarse.
         InterlockedExchange(&g_ua.micReady, 0);
-        if (g_ua.pCancelAsync) {
-            for (int i = 0; i < kIsochSlots; ++i) {
-                if (InterlockedCompareExchange(&g_ua.isochBusy[i], 0, 0) != 0) {
-                    g_ua.pCancelAsync(&g_ua.isochTrb[i]);
-                }
-                if (InterlockedCompareExchange(&g_ua.micBusy[i], 0, 0) != 0) {
-                    g_ua.pCancelAsync(&g_ua.micTrb[i]);
-                }
-            }
-            if (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
-                g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
-            }
+        if (g_ua.pCancelAsync && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
+            g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
         }
         InterlockedExchange(&g_ua.pendingLogDetach, 1); // log diferido a TickPassive
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1517,7 +1579,11 @@ void UsbAudio_Shutdown() {
         if (g_ua.device != NULL) {
             InterlockedExchange(&g_ua.removing, 1);
             InterlockedExchange(&g_ua.ready, 0);
+            InterlockedExchange(&g_ua.micReady, 0);
             InterlockedExchange(&g_ua.streaming, 0);
+            if (g_ua.pCancelAsync && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
+                g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
+            }
             InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(GetTickCount() + 200u));
             for (int i = 0; i < 20 && g_ua.device != NULL; ++i) {
                 AdvanceClose();
@@ -1626,6 +1692,7 @@ bool UsbAudio_PushStereo16(const short* pcm, u32 frames) {
             }
         }
     }
+    __lwsync();
     InterlockedExchange(&g_ua.head, static_cast<LONG>(head + outBytes));
     return true;
 }
@@ -1764,6 +1831,7 @@ bool UsbAudio_PushSurround16(const short* pcm6, u32 frames) {
                 break;
         }
     }
+    __lwsync();
     InterlockedExchange(&g_ua.head, static_cast<LONG>(head + outBytes));
     return true;
 }
@@ -1942,6 +2010,13 @@ float UsbAudio_GetGain() {
     return n * n; // curva cuadratica segura, igual que BT
 }
 
+extern "C" int UsbAudio_IsIsochActive(void) {
+    if (InterlockedCompareExchange(&g_ua.initialized, 0, 0) == 0) return 0;
+    return (InterlockedCompareExchange(&g_ua.ready, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_ua.micReady, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_ua.inFlight, 0, 0) > 0) ? 1 : 0;
+}
+
 #else
 
 bool UsbAudio_Initialize() { return false; }
@@ -1969,5 +2044,6 @@ void UsbAudio_AddDevice(void*) {}
 void UsbAudio_RemoveDevice(void*) {}
 bool UsbAudio_IsDevice(void*) { return false; }
 float UsbAudio_GetGain() { return 1.0f; }
+extern "C" int UsbAudio_IsIsochActive(void) { return 0; }
 
 #endif

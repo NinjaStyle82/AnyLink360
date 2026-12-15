@@ -102,6 +102,8 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.language = 0;             // 0 EN por defecto
     cfg.uiTheme = 0;              // verde por defecto
     cfg.managerAdvanced = false;  // interfaz simple por defecto
+    cfg.vibrationScale = 100;     // vibracion al 100 %
+    cfg.impulseTriggers = true;   // gatillos de impulso activados (Xbox One/Series)
     cfg.lastDeviceAddress[0] = '\0';
     cfg.savedDeviceCount = 0;
     memset(cfg.savedDevices, 0, sizeof(cfg.savedDevices));
@@ -479,6 +481,10 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
             outConfig.uiTheme = (val >= 0 && val <= 4) ? static_cast<u8>(val) : 0u;
         } else if (sscanf(line, "manager_advanced=%d", &val) == 1) {
             outConfig.managerAdvanced = (val != 0);
+        } else if (sscanf(line, "vibration_scale=%d", &val) == 1) {
+            outConfig.vibrationScale = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
+        } else if (sscanf(line, "impulse_triggers=%d", &val) == 1) {
+            outConfig.impulseTriggers = (val != 0);
         } else if (sscanf(line, "last_device=%17s", strVal) == 1) {
             _snprintf(outConfig.lastDeviceAddress, sizeof(outConfig.lastDeviceAddress), "%s", strVal);
             outConfig.lastDeviceAddress[sizeof(outConfig.lastDeviceAddress) - 1] = '\0';
@@ -659,6 +665,8 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     fprintf(f, "lang_defaults_v11=1\n");
     fprintf(f, "theme=%u\n", static_cast<unsigned>(config.uiTheme));
     fprintf(f, "manager_advanced=%d\n", config.managerAdvanced ? 1 : 0);
+    fprintf(f, "vibration_scale=%u\n", static_cast<unsigned>(config.vibrationScale));
+    fprintf(f, "impulse_triggers=%d\n", config.impulseTriggers ? 1 : 0);
     fprintf(f, "last_device=%s\n", config.lastDeviceAddress);
 
     int saveCount = (config.savedDeviceCount < 0) ? 0 :
@@ -688,4 +696,30 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
 
 void ResetDefaultConfig(AnyLinkConfig& outConfig) {
     SetDefaultConfig(outConfig);
+}
+
+// Ajustes de vibracion compartidos entre el hilo pasivo (Xv_Tick), AmpJack y el
+// Manager. Se mantienen en una copia atomica para leerlos sin locks desde el
+// hilo del driver de AmpJack (rumble_360.c) y desde XInput hooks.
+static volatile LONG g_vibScaleLive = 100;
+static volatile LONG g_impulseLive = 1;
+
+void Config_SetVibrationScale(u8 percent) {
+    if (percent > 100u) percent = 100u;
+    InterlockedExchange(&g_vibScaleLive, static_cast<LONG>(percent));
+}
+
+u8 Config_GetVibrationScale() {
+    LONG v = InterlockedCompareExchange(&g_vibScaleLive, 0, 0);
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    return static_cast<u8>(v);
+}
+
+void Config_SetImpulseTriggers(bool enabled) {
+    InterlockedExchange(&g_impulseLive, enabled ? 1 : 0);
+}
+
+bool Config_GetImpulseTriggers() {
+    return InterlockedCompareExchange(&g_impulseLive, 0, 0) != 0;
 }

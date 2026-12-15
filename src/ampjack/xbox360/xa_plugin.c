@@ -898,6 +898,9 @@ int xa_bridge_init(void)
 	g_xa.state = XA_STARTED;
 	g_xa.log_addr = (u32)&xa_log_ring;
 
+	if (!usbd.add_device_complete || !ke_dpc.insert)
+		return -XA_EINVAL;
+
 	if (XexGetModuleHandle("xboxkrnl.exe", &krnl) < 0 || !krnl)
 		return -1;
 	XexGetModuleHandle(XA_NAME, &g_self);
@@ -923,7 +926,18 @@ void xa_bridge_tick(void)
 				xa_log("xa: a USB transfer timed out; waiting for the adapter to be re-plugged\n");
 			g_xa_running = 0;
 			g_xa_active_node = NULL;
-			free_xa_runtime();
+			if (!g_usb.broken) {
+				for (int w = 0; w < 50 && g_removing; w++)
+					xa_sleep_ms(10);
+				int still_busy = (g_removing != NULL);
+				for (int i = 0; i < XA_XFER_IN_COUNT && !still_busy; i++) {
+					if ((g_usb.in_cmd[i].buffer && !g_usb.in_cmd[i].done) ||
+					    (g_usb.in_wlan[i].buffer && !g_usb.in_wlan[i].done))
+						still_busy = 1;
+				}
+				if (!still_busy)
+					free_xa_runtime();
+			}
 			return;
 		}
 		if (g_dongle) {
@@ -984,7 +998,18 @@ void xa_bridge_shutdown(void)
 	g_xa_running = 0;
 	g_xa_active_node = NULL;
 	g_usb.gone = 1;
-	free_xa_runtime();
+	if (!g_usb.broken) {
+		for (int w = 0; w < 50 && g_removing; w++)
+			xa_sleep_ms(10);
+		int still_busy = (g_removing != NULL);
+		for (int i = 0; i < XA_XFER_IN_COUNT && !still_busy; i++) {
+			if ((g_usb.in_cmd[i].buffer && !g_usb.in_cmd[i].done) ||
+			    (g_usb.in_wlan[i].buffer && !g_usb.in_wlan[i].done))
+				still_busy = 1;
+		}
+		if (!still_busy)
+			free_xa_runtime();
+	}
 	for (unsigned int i = 0; i < ARRAY_SIZE(adapters); i++) {
 		if (g_fw[i].data) {
 			aj_free(g_fw[i].data);

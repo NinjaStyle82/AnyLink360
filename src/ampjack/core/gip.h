@@ -156,6 +156,9 @@ struct gip_client {
 	u8 sequence;
 	u16 vendor, product, version;
 	bool identified, gamepad;
+	/* Algunos GIP de terceros (Razer Wolverine V2 1532:0A29) no aceptan
+	 * el intercambio ECDH de Microsoft y necesitan el auth-complete corto. */
+	bool simple_auth;
 
 	struct gip_chunk_buf in;  /* chunked packet being received (client 0, the pad) */
 	struct gip_chunk_buf out; /* chunked packet being sent */

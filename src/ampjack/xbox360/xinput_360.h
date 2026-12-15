@@ -41,6 +41,8 @@ void xa_xinput_poll(int slot);
 bool xa_xinput_take_rumble(int slot, u8 *left, u8 *right);
 int  xa_xinput_vibration(int slot);
 u32  xa_xinput_vibration_table(void);
+/* 1 = gatillos de impulso habilitados (ajuste del Manager); 0 = apagados. */
+int  xa_xinput_impulse_enabled(void);
 void xa_xinput_notify(int msg);
 void xa_xinput_debug_log(void);
 

@@ -59,12 +59,12 @@ static bool NameContainsNoCase(const char* name, const char* needle) {
 }
 
 // OUIs de Nintendo mas habituales en Wii Remote (la direccion viene en orden
-// HCI: addr[0] = octeto menos significativo).
+// HCI LSB-first: addr[5]:addr[4]:addr[3] es el OUI).
 static bool IsNintendoOui(const u8 a[6]) {
     if (!a) return false;
-    const u32 oui = (static_cast<u32>(a[2]) << 16) |
-                    (static_cast<u32>(a[1]) << 8) |
-                     static_cast<u32>(a[0]);
+    const u32 oui = (static_cast<u32>(a[5]) << 16) |
+                    (static_cast<u32>(a[4]) << 8) |
+                     static_cast<u32>(a[3]);
     switch (oui) {
         case 0x0009BFu: case 0x0017ABu: case 0x00191Du:
         case 0x001B7Au: case 0x001CBEu: case 0x001E35u:
@@ -158,6 +158,23 @@ static bool IsPeripheralClassOfDevice(u32 cod) {
     if (cod == 0u) return false;
     const u32 major = (cod >> 8) & 0x1Fu;
     return major == 0x05u;
+}
+
+// Algunos mandos clasicos (PS3 / Switch Pro y clones) no anuncian CoD de
+// periferico o lo hacen con un valor raro. Si el nombre resuelto delata un
+// mando, tratarlo como HID aunque el CoD diga otra cosa (si no, se abriria
+// AVDTP y el mando nunca llegaria a abrir los canales HID).
+static bool IsControllerNameHint(const char* name) {
+    if (!name || !name[0]) return false;
+    static const char* const kHints[] = {
+        "controller", "gamepad", "game pad", "joystick", "sixaxis",
+        "playstation", "dualshock", "dual shock", "xbox", "mando",
+        "8bitdo", "gamesir", "gulikit", "ipega", "switch"
+    };
+    for (unsigned int i = 0; i < sizeof(kHints) / sizeof(kHints[0]); ++i) {
+        if (NameContainsNoCase(name, kHints[i])) return true;
+    }
+    return false;
 }
 
 // Registro SDP A2DP 1.3 Audio Source (UUID 0x110A, Handle 0x00010001) en Big-Endian (64 bytes)
@@ -256,7 +273,6 @@ void BtStack::Reset() {
     m_sampleRate               = 48000;
     m_bitpool                  = 32u;
     m_jointStereo              = false;
-    m_audioQuality             = 1u;
     m_rtpSeqNum                = 0;
     m_rtpTimestamp             = 0;
     m_nextSigId                = 1u;
@@ -433,7 +449,12 @@ bool BtStack::ConsumeNewLinkKey(u8 outBdAddr[6], u8 outLinkKey[16]) {
 }
 
 bool BtStack::CanSendMediaPacket() const {
-    return m_streamActive && (m_inFlightAclPackets + 1u < m_maxAclPackets);
+    if (!m_streamActive) return false;
+    // Con mandos BT activos en Multi-ACL, reservar 2 creditos ACL para
+    // senalizacion L2CAP y vibracion/LED HID (evita inanicion o over-send).
+    const u16 reserve = ((BtHid_GetDeviceCount() > 0u || m_hidPendingConnect) &&
+                         m_maxAclPackets >= 4u) ? 2u : 1u;
+    return (m_inFlightAclPackets + reserve < m_maxAclPackets);
 }
 
 void BtStack::BindTransport(const BtStackTransport& transport) {
@@ -534,7 +555,7 @@ bool BtStack::BeginConnection(const BtDiscoveredDevice& dev, bool manual) {
 #ifdef _XBOX
     __try {
 #endif
-        if (IsPeripheralClassOfDevice(dev.classOfDevice)) {
+        if (IsPeripheralClassOfDevice(dev.classOfDevice) || IsControllerNameHint(dev.name)) {
             if (!BtHid_HasFreeSlot()) {
                 LogError("[BT-HID] Limite de mandos Bluetooth alcanzado [%s].", dev.macStr);
                 if (manual) {
@@ -653,6 +674,11 @@ void BtStack::StopStreamOnError(const char* reason) {
     m_streamActive = false;
     m_avdtpStage   = AVDTP_STAGE_NONE;
     m_state        = BT_CONN_FAILED;
+    // No reutilizar un ACL cuyo canal AVDTP/USB ya fallo. Cerrarlo permite que
+    // la reconexion automatica cree una sesion limpia en lugar de quedar muda.
+    if (m_aclHandle != 0u) {
+        DisconnectAclHandle(m_aclHandle);
+    }
     LogError("[BT-A2DP] Stream detenido por error: %s", reason ? reason : "error USB");
 }
 
@@ -719,6 +745,15 @@ void BtStack::PromoteActiveAclToHid(u16 aclHandle, const u8* firstSigData, u16 f
 bool BtStack::SendL2capDataOnHandle(u16 aclHandle, u16 remoteCid, const u8* payload, u16 payloadLen) {
     if (!m_transport.sendAclData || aclHandle == 0u || remoteCid == 0u ||
         sizeof(L2capHeader) + payloadLen > 768u) {
+        return false;
+    }
+    // FIX-3 (crash con 2 dispositivos): gate de creditos GLOBAL para TODO paquete
+    // ACL. El dongle tiene un numero FIJO de buffers ACL compartidos por todos
+    // los enlaces (6 en el RTL8761BU). Antes solo el paquete de media pasaba por
+    // CanSendMediaPacket; las TX HID (rumble/LED, acks, senalizacion) podian
+    // exceder el limite tras una recuperacion de creditos y TUMBAR el firmware
+    // del dongle -> congelamiento de la consola. Ahora ningun ACL excede el pool.
+    if (m_inFlightAclPackets + 1u >= m_maxAclPackets) {
         return false;
     }
 
@@ -1109,23 +1144,29 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                 }
             }
         } else if (code == HCI_EVT_NUM_COMPLETED_PACKETS && len >= 3) {
-            u8 numHandles = evt[2];
-            for (u8 i = 0; i < numHandles; ++i) {
-                u16 off = static_cast<u16>(3u + static_cast<u16>(i) * 4u);
-                if (off + 4u > len) break;
-                u16 h   = BT_READ_LE16(&evt[off]) & 0x0FFFu;
-                u16 cnt = BT_READ_LE16(&evt[off + 2u]);
-                (void)h;
-                // Descontar completados de TODOS los handles (audio + HID).
-                m_aclCompletedCount += static_cast<u32>(cnt);
-                if (cnt >= m_inFlightAclPackets) {
-                    m_inFlightAclPackets = 0;
-                } else {
-                    m_inFlightAclPackets = static_cast<u16>(m_inFlightAclPackets - cnt);
+            // BT Core Spec Vol 4 Part E 7.7.19: arrays separados
+            // Connection_Handle[0..N-1] seguidos de Num_Completed_Packets[0..N-1].
+            const u8 numHandles = evt[2];
+            const u16 needed = static_cast<u16>(3u + static_cast<u16>(numHandles) * 4u);
+            if (needed <= len) {
+                const u16 cntBase = static_cast<u16>(3u + static_cast<u16>(numHandles) * 2u);
+                for (u8 i = 0; i < numHandles; ++i) {
+                    const u16 hOff = static_cast<u16>(3u + static_cast<u16>(i) * 2u);
+                    const u16 cOff = static_cast<u16>(cntBase + static_cast<u16>(i) * 2u);
+                    u16 h   = BT_READ_LE16(&evt[hOff]) & 0x0FFFu;
+                    u16 cnt = BT_READ_LE16(&evt[cOff]);
+                    (void)h;
+                    // Descontar completados de TODOS los handles (audio + HID).
+                    m_aclCompletedCount += static_cast<u32>(cnt);
+                    if (cnt >= m_inFlightAclPackets) {
+                        m_inFlightAclPackets = 0;
+                    } else {
+                        m_inFlightAclPackets = static_cast<u16>(m_inFlightAclPackets - cnt);
+                    }
+                    m_creditWaitMs = 0;
                 }
-                m_creditWaitMs = 0;
             }
-        } else if (code == HCI_EVT_MODE_CHANGE && len >= 7) {
+        } else if (code == HCI_EVT_MODE_CHANGE && len >= 8) {
             u16 h    = BT_READ_LE16(&evt[3]) & 0x0FFFu;
             u8  mode = evt[5];
             u16 ival = BT_READ_LE16(&evt[6]);
@@ -1161,7 +1202,7 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                         (m_hidPendingConnect && memcmp(&evt[2], m_hidPendingTarget.bdAddr, 6) == 0) ||
                         (m_state == BT_CONN_ACL_PENDING && memcmp(&evt[2], m_target.bdAddr, 6) == 0);
                     if (samePending) {
-                        m_transport.sendHciCmd(HCI_OP_CREATE_CONNECTION_CANCEL, NULL, 0);
+                        m_transport.sendHciCmd(HCI_OP_CREATE_CONNECTION_CANCEL, &evt[2], 6);
                         LogInfo("[BT-ACL] Conexion entrante: page saliente cancelado.");
                     }
                     memcpy(m_pendingInAddr, &evt[2], 6);
@@ -1241,7 +1282,6 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                         }
                         const char* useName = (mIdx >= 0) ? m_savedMeta[mIdx].name : "";
                         if (BtHid_HasFreeSlot()) {
-                            m_hidDetected = true;
                             u8 lstoParams[4];
                             u16 hLe = BT_LE16(handle);
                             memcpy(&lstoParams[0], &hLe, 2);
@@ -1279,7 +1319,8 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                         const bool savedIsHid = (mIdx >= 0) &&
                                                 (m_savedMeta[mIdx].kind >= 2u && m_savedMeta[mIdx].kind <= 4u);
                         const bool savedIsAudio = (mIdx >= 0) && (m_savedMeta[mIdx].kind == 1u);
-                        const bool peripheral = IsPeripheralClassOfDevice(cod) || savedIsHid;
+                        const bool peripheral = IsPeripheralClassOfDevice(cod) || savedIsHid ||
+                                                IsControllerNameHint(useName);
 
                         // Link Supervision Timeout a 20s (0x7D00 slots * 0.625ms) y politica sin Sniff/Hold/Park
                         u8 lstoParams[4];
@@ -1446,8 +1487,23 @@ void BtStack::HandleL2capSignaling(const u8* sigData, u16 sigLen) {
             const L2capConnReq* creq = reinterpret_cast<const L2capConnReq*>(body);
             u16 psm        = BT_LE16(creq->psmLe);
             u16 remoteScid = BT_LE16(creq->scidLe);
-            LogInfo("[BT-L2CAP] ConnReq entrante PSM=0x%04X scid=0x%04X.",
-                    static_cast<unsigned>(psm), static_cast<unsigned>(remoteScid));
+            // Los headsets baratos (p. ej. GM-12) reintentan AVRCP (0x0017) cada
+            // ~1 s aunque se les rechace. Cada reintento implica log sincrono a
+            // disco + respuesta TX; con un mando BT ademas conectado esa tormenta
+            // puede congelar la consola. Silenciar log y respuesta de reintentos
+            // del MISMO PSM durante 5 s (se sigue rechazando el primero).
+            static u16   s_lastRejectPsm = 0xFFFFu;
+            static DWORD s_lastRejectMs  = 0u;
+            const DWORD nowRejMs = GetTickCount();
+            const bool repeatedUnknown =
+                (psm != L2CAP_PSM_SDP && psm != L2CAP_PSM_AVDTP &&
+                 psm != L2CAP_PSM_RFCOMM && psm != L2CAP_PSM_HID_CTRL &&
+                 psm != L2CAP_PSM_HID_INTR &&
+                 psm == s_lastRejectPsm && (nowRejMs - s_lastRejectMs) < 5000u);
+            if (!repeatedUnknown) {
+                LogInfo("[BT-L2CAP] ConnReq entrante PSM=0x%04X scid=0x%04X.",
+                        static_cast<unsigned>(psm), static_cast<unsigned>(remoteScid));
+            }
             if (psm == L2CAP_PSM_SDP) {
                 m_sdpInDcid       = remoteScid;
                 m_sdpInLocalConf  = false;
@@ -1488,7 +1544,14 @@ void BtStack::HandleL2capSignaling(const u8* sigData, u16 sigLen) {
                 }
                 SendL2capConnRsp(sig->id, 0x0000u, remoteScid, 0x0004u, 0x0000u);
             } else {
-                SendL2capConnRsp(sig->id, 0x0000u, remoteScid, 0x0002u, 0x0000u);
+                if (repeatedUnknown) {
+                    // reintento del mismo PSM no soportado: silenciar sin responder
+                    // (el dispositivo espaciara los reintentos por el timeout L2CAP)
+                } else {
+                    s_lastRejectPsm = psm;
+                    s_lastRejectMs  = nowRejMs;
+                    SendL2capConnRsp(sig->id, 0x0000u, remoteScid, 0x0002u, 0x0000u);
+                }
             }
         } else if (sig->code == L2CAP_SIG_CONN_RSP && cmdLen >= sizeof(L2capConnRsp)) {
             const L2capConnRsp* rsp = reinterpret_cast<const L2capConnRsp*>(body);
@@ -1643,8 +1706,37 @@ void BtStack::HandleL2capSignaling(const u8* sigData, u16 sigLen) {
                 }
             } else if (dcid == L2CAP_SCID_AVDTP_MEDIA || dcid == L2CAP_SCID_AVDTP_SIG) {
                 m_streamActive = false;
+                m_avdtpStage   = AVDTP_STAGE_NONE;
+                // Limpiar el estado del canal cerrado de inmediato (no esperar al
+                // HCI Disconnection Complete). Evita usar DCIDs/estado obsoletos en
+                // la ventana entre el cierre L2CAP y la desconexion HCI, que es lo
+                // que dejaba la reconexion en un estado inconsistente y podia crashear.
+                if (dcid == L2CAP_SCID_AVDTP_SIG) {
+                    m_avdtpSigDcid       = 0;
+                    m_avdtpSigLocalConf  = false;
+                    m_avdtpSigRemoteConf = false;
+                    m_avdtpSigOpen       = false;
+                } else {
+                    m_avdtpMediaDcid     = 0;
+                    m_mediaLocalConf     = false;
+                    m_mediaRemoteConf    = false;
+                    m_mediaOpen          = false;
+                }
                 LogInfo("[BT-L2CAP] Canal AVDTP cerrado por dispositivo remoto (dcid=0x%04X).",
                         static_cast<unsigned>(dcid));
+                if (dcid == L2CAP_SCID_AVDTP_SIG) {
+                    // El canal de control cerro: la sesion AVDTP anterior ya no es
+                    // reutilizable. Desconectar el ACL para permitir una reconexion limpia.
+                    m_state = BT_CONN_FAILED;
+                    if (m_aclHandle != 0u) {
+                        DisconnectAclHandle(m_aclHandle);
+                    }
+                } else {
+                    // Solo cerro media: dar una oportunidad acotada a que el remoto
+                    // vuelva a abrirla; Tick() cerrara el ACL si expira el timeout.
+                    m_state     = BT_CONN_AVDTP_SIGNALING;
+                    m_elapsedMs = 0u;
+                }
                 ShowConsoleNotification(LT(LT_BT_AUDIO_CLOSED));
             }
         } else if (sig->code == L2CAP_SIG_CMD_REJECT && cmdLen >= 2u) {
@@ -1842,9 +1934,18 @@ void BtStack::HandleAvdtpSignaling(const u8* data, u16 len) {
             }
         } else {
             SendAvdtpResponse(txLabel, AVDTP_MSG_RESPONSE_ACCEPT, sigId, NULL, 0);
-            if (sigId == AVDTP_SIG_SUSPEND || sigId == AVDTP_SIG_CLOSE || sigId == AVDTP_SIG_ABORT) {
+            if (sigId == AVDTP_SIG_SUSPEND) {
                 m_streamActive = false;
-                LogInfo("[BT-AVDTP] Comando remoto sig=0x%02X -> stream pausado/cerrado.",
+                m_avdtpStage   = AVDTP_STAGE_SUSPENDED;
+                LogInfo("[BT-AVDTP] Suspend remoto; el stream puede reanudarse.");
+            } else if (sigId == AVDTP_SIG_CLOSE || sigId == AVDTP_SIG_ABORT) {
+                m_streamActive = false;
+                m_avdtpStage   = AVDTP_STAGE_NONE;
+                m_state        = BT_CONN_FAILED;
+                if (m_aclHandle != 0u) {
+                    DisconnectAclHandle(m_aclHandle);
+                }
+                LogInfo("[BT-AVDTP] Close/Abort remoto sig=0x%02X; ACL listo para reconexion limpia.",
                         static_cast<unsigned>(sigId));
             }
         }
@@ -2245,24 +2346,33 @@ void BtStack::Tick(u32 elapsedMs) {
         SetAudioProfileMode(0);
     }
 
-    if (m_streamActive) {
-        if (m_inFlightAclPackets > 0u) {
-            m_creditWaitMs += elapsedMs;
-            // 250 ms era demasiado agresivo: con 4 buffers ACL, resetear el
-            // contador mientras habia paquetes en vuelo provocaba over-send y
-            // cortes de audio. 1.2 s solo recupera un evento realmente perdido.
-            if (m_creditWaitMs >= 1200u) {
-                if (g_creditRecoveryLogs < 5u) {
-                    ++g_creditRecoveryLogs;
-                    LogInfo("[BT-A2DP] Recuperacion de creditos ACL (inFlight=%u)",
-                            static_cast<unsigned>(m_inFlightAclPackets));
-                }
-                m_creditWaitMs       = 0;
-                m_inFlightAclPackets = 0;
+    // Recuperacion de creditos ACL. IMPORTANTE: debe ejecutarse tambien SIN
+    // audio activo. El gate de creditos de SendL2capDataOnHandle se aplica a
+    // TODO paquete ACL (incluidos los del mando HID). Si con varios mandos se
+    // perdia un "Number of Completed Packets" y no habia A2DP sonando, el
+    // contador quedaba clavado en el maximo, el gate bloqueaba para siempre
+    // toda transmision HID y los mandos dejaban de responder (parecia un
+    // congelamiento). Antes este bloque estaba dentro de `if (m_streamActive)`.
+    if (m_inFlightAclPackets > 0u) {
+        m_creditWaitMs += elapsedMs;
+        // 250 ms era demasiado agresivo: con 4 buffers ACL, resetear el
+        // contador mientras habia paquetes en vuelo provocaba over-send y
+        // cortes de audio. 1.2 s solo recupera un evento realmente perdido.
+        if (m_creditWaitMs >= 1200u) {
+            if (g_creditRecoveryLogs < 5u) {
+                ++g_creditRecoveryLogs;
+                LogInfo("[BT-ACL] Recuperacion de creditos ACL (inFlight=%u, stream=%d)",
+                        static_cast<unsigned>(m_inFlightAclPackets),
+                        m_streamActive ? 1 : 0);
             }
-        } else {
-            m_creditWaitMs = 0;
+            m_creditWaitMs       = 0;
+            m_inFlightAclPackets = 0;
         }
+    } else {
+        m_creditWaitMs = 0;
+    }
+
+    if (m_streamActive) {
         return;
     }
 

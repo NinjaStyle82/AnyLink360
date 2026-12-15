@@ -27,3 +27,11 @@ void AmpJack_OnPadUnbinding(int slot);
 // Game audio MEC tap interface (called from audio_capture.cpp MecAudioCallback)
 bool AmpJack_NeedsMecAudio();
 void AmpJack_OnMecFrame6ch(const unsigned int* planar6chBeF32);
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int AmpJack_IsIsochActive(void);
+#ifdef __cplusplus
+}
+#endif

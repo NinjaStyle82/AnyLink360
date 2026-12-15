@@ -67,12 +67,17 @@ static const DWORD kComboHoldMs = 900;
 // ---------------------------------------------------------------------------
 int ShowDialog(const wchar_t* title, const wchar_t* text, const wchar_t** buttons, DWORD count) {
     if (!g_pMsgBox) return -1;
-    MESSAGEBOX_RESULT res;
-    memset(&res, 0, sizeof(res));
-    XOVERLAPPED ov;
-    memset(&ov, 0, sizeof(ov));
+    // XAM puede retener los punteros incluso tras timeout: mantener res/ov estaticos.
+    static MESSAGEBOX_RESULT s_res;
+    static XOVERLAPPED s_ov;
+    static bool s_ovPending = false;
+    if (s_ovPending && !XHasOverlappedIoCompleted(&s_ov)) {
+        return -1;
+    }
+    s_ovPending = false;
+    memset(&s_res, 0, sizeof(s_res));
+    memset(&s_ov, 0, sizeof(s_ov));
 
-    // XAM puede retener los punteros: copiar todo a buffers estaticos.
     static wchar_t s_title[128];
     static wchar_t s_text[1024];
     static wchar_t s_btnText[4][128];
@@ -92,20 +97,23 @@ int ShowDialog(const wchar_t* title, const wchar_t* text, const wchar_t** button
         s_btnPtr[b] = s_btnText[b];
     }
 
-    DWORD hr = g_pMsgBox(g_openUser, s_title, s_text, n, const_cast<LPCWSTR*>(s_btnPtr), 0, 0, &res, &ov);
+    DWORD hr = g_pMsgBox(g_openUser, s_title, s_text, n, const_cast<LPCWSTR*>(s_btnPtr), 0, 0, &s_res, &s_ov);
     if (hr != ERROR_IO_PENDING && hr != ERROR_SUCCESS) {
         return -1;
     }
+    s_ovPending = true;
     const DWORD start = GetTickCount();
-    while (!XHasOverlappedIoCompleted(&ov)) {
-        if (GetTickCount() - start > 45000u) {
+    while (!XHasOverlappedIoCompleted(&s_ov)) {
+        if (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0 ||
+            (GetTickCount() - start) > 45000u) {
             return -1;
         }
         Sleep(20);
     }
-    DWORD r = XGetOverlappedResult(&ov, NULL, TRUE);
+    s_ovPending = false;
+    DWORD r = XGetOverlappedResult(&s_ov, NULL, TRUE);
     if (r != ERROR_SUCCESS) return -1;
-    return static_cast<int>(res.dwButtonPressed);
+    return static_cast<int>(s_res.dwButtonPressed);
 }
 
 const wchar_t* RouteName(u8 mode) {
@@ -125,7 +133,7 @@ void BuildDeviceText(wchar_t* out, int outCount) {
     if (hid.attached) {
         wchar_t name[64];
         int ni = 0;
-        for (; ni < 63 && hid.name[ni] != '\0'; ++ni) name[ni] = static_cast<wchar_t>(hid.name[ni]);
+        for (; ni < 63 && hid.name[ni] != '\0'; ++ni) name[ni] = static_cast<wchar_t>(static_cast<unsigned char>(hid.name[ni]));
         name[ni] = L'\0';
         const wchar_t* kind = L"HID";
         if (hid.kind == 1) kind = L"Pad";
@@ -150,7 +158,12 @@ void BuildDeviceText(wchar_t* out, int outCount) {
     if (!Xv_IsAvailable()) {
         _snwprintf(injLine, 95, L"%s", LT(LT_OVL_VIRTUAL_OFF));
     } else if (Xv_IsActive()) {
-        _snwprintf(injLine, 95, LT(LT_OVL_VIRTUAL), static_cast<unsigned>(Xv_GetUserIndex()) + 1u);
+        const u8 uIdx = Xv_GetUserIndex();
+        if (uIdx < 4u) {
+            _snwprintf(injLine, 95, LT(LT_OVL_VIRTUAL), static_cast<unsigned>(uIdx) + 1u);
+        } else {
+            _snwprintf(injLine, 95, L"%s", LT(LT_OVL_VIRTUAL_OFF));
+        }
     } else {
         _snwprintf(injLine, 95, L"%s", LT(LT_OVL_VIRTUAL_OFF));
     }

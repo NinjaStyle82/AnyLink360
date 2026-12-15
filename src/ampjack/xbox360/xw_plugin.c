@@ -1315,6 +1315,12 @@ void aud_disable(struct xw_port *p, const char *why)
 		g_audio.owner = NULL;
 }
 
+#ifdef __cplusplus
+extern "C" int UsbAudio_IsIsochActive(void);
+#else
+extern int UsbAudio_IsIsochActive(void);
+#endif
+
 static int aud_refuse(struct xw_port *p, const char *why)
 {
 	g_xw.audio.refusals++;
@@ -1346,6 +1352,8 @@ static int wired_enable_audio(void *ctx, bool on)
 		return aud_refuse(p, "audio is broken until the console is rebooted");
 	if (g_audio.owner)
 		return aud_refuse(p, "another controller's headset has audio");
+	if (UsbAudio_IsIsochActive())
+		return aud_refuse(p, "USB audio isochronous stream is already active");
 	if (!p->node || p->gone)
 		return aud_refuse(p, "the controller is going away");
 	if (aud_on_ehci(p->node))
@@ -1832,6 +1840,8 @@ static void service_port(struct xw_port *p)
 			xa_log("xw: port %d: out of memory\n", idx);
 			return;
 		}
+		/* Quirk solo para Razer Wolverine V2; los demas GIP conservan ECDH. */
+		p->gc->simple_auth = (p->vid == 0x1532 && p->pid == 0x0A29);
 		ps->connected = 1;
 		p->probe_at = 0;
 		p->adopt_pending = 0;
@@ -2168,7 +2178,6 @@ static void gate(u32 n, const char *what)
 
 void xw_bridge_boot_rescan(void)
 {
-#if ANYLINK_INCLUDE_USBDSEC
 	if (g_xw_ready && xw_boot_grab) {
 		wait_for_title_switch();
 		/* Wait at least 20 s total from start so bootanim -> Dash transition
@@ -2176,7 +2185,6 @@ void xw_bridge_boot_rescan(void)
 		wait_ms(20000);
 		grab_present_controllers();
 	}
-#endif
 }
 
 int xw_bridge_audio_active(void)
@@ -2319,10 +2327,22 @@ void xw_bridge_shutdown(void)
 	g_xw_ready = 0;
 	BARRIER();
 	if (g_ports) {
+		int any_busy = 0;
 		for (int i = 0; i < PORTS; i++)
 			port_drop(&g_ports[i]);
-		aj_free(g_ports);
-		g_ports = NULL;
+		for (int i = 0; i < PORTS; i++) {
+			if (g_ports[i].claimed || g_ports[i].removing ||
+			    g_ports[i].in[0].busy || g_ports[i].out.busy) {
+				any_busy = 1;
+				break;
+			}
+		}
+		if (!any_busy) {
+			aj_free(g_ports);
+			g_ports = NULL;
+		} else {
+			xa_log("xw: keeping g_ports allocated during shutdown (active USB transfers)\n");
+		}
 	}
 	if (g_audio.rx_flat) {
 		aj_free(g_audio.rx_flat);

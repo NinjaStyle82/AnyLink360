@@ -769,7 +769,11 @@ static const char *const STATE_NAME[] = { "gate off", "off", "on", "no memory", 
 
 void xsv_init(void)
 {
-	int bad = xsr_table_ok(&xsr_tab);
+	int bad;
+
+	if (g_m)
+		return;
+	bad = xsr_table_ok(&xsr_tab);
 
 	if (bad) {
 		g_xsv_st.state = XSV_ST_BAD_TABLE;

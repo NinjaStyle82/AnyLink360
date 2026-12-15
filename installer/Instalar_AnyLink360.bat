@@ -1,9 +1,9 @@
 @echo off
-REM Lanzador del instalador de AnyLink 360 v3.0
-REM Ejecuta el script PowerShell con la politica de ejecucion en Bypass,
-REM para que funcione con doble clic sin problemas.
-title AnyLink 360 - Instalador v3.0
+REM AnyLink 360 v4.0 installer launcher
+REM Runs the PowerShell installer with the execution policy bypassed,
+REM so it works with a simple double-click.
+title AnyLink 360 - Installer v4.0
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0AnyLink360_Installer.ps1"
 echo.
-echo Presiona una tecla para cerrar...
+echo Press any key to close...
 pause >nul

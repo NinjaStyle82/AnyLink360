@@ -51,3 +51,7 @@ EXPORTS
     AnyLink360_SetDs4Audio            @49
     AnyLink360_SetLsToDpad            @50
     AnyLink360_GetLsToDpad            @51
+    AnyLink360_SetVibrationScale      @52
+    AnyLink360_GetVibrationScale      @53
+    AnyLink360_SetImpulseTriggers     @54
+    AnyLink360_GetImpulseTriggers     @55

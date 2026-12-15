@@ -6,6 +6,7 @@
 #include "logger.h"
 #include "xbox_hooks.h"
 #include "ampjack_bridge.h"
+#include "config_store.h"
 
 #include <string.h>
 
@@ -131,6 +132,7 @@ static void ResetReentGuard(ReentGuardTable& tbl) {
 static bool EnterGuard(ReentGuardTable& tbl, int& outSlot) {
     outSlot = -1;
     const LONG tid = static_cast<LONG>(GetCurrentThreadId());
+    if (tid == 0) return false;
     for (int i = 0; i < 8; ++i) {
         if (InterlockedCompareExchange(&tbl.tids[i], 0, 0) == tid) {
             return false;
@@ -142,7 +144,7 @@ static bool EnterGuard(ReentGuardTable& tbl, int& outSlot) {
             return true;
         }
     }
-    return true;
+    return false;
 }
 
 static void LeaveGuard(ReentGuardTable& tbl, int slot) {
@@ -574,8 +576,12 @@ static DWORD Hook_XamInputGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABI
 }
 
 static bool ValidateBindSignature(DWORD addr) {
-    if (addr == 0 || !MmIsAddressValid(reinterpret_cast<PVOID>(addr))) return false;
+    if (addr == 0) return false;
     const u32* p = reinterpret_cast<const u32*>(addr);
+    if (!MmIsAddressValid(reinterpret_cast<PVOID>(const_cast<u32*>(p))) ||
+        !MmIsAddressValid(reinterpret_cast<PVOID>(const_cast<u32*>(p + 2)))) {
+        return false;
+    }
     // Firma verificada por BT360/HidDriver360 en 17559 (y 17489 devkit).
     return (p[0] == 0x7C8B2378u && p[1] == 0x7CA42B78u && p[2] == 0x54CA063Fu);
 }
@@ -605,10 +611,35 @@ static DWORD FindBindCallback() {
 
 // XamInputGetState (xam@401): works both alongside kernel bind AND standalone
 // (handles XUSER_INDEX_ANY 0xFF and unbound P1 with zero official controllers).
-static bool StateLooksInactive(const XINPUT_STATE& st);
+
+// Un puerto sin mando real puede devolver ERROR_SUCCESS con paquete 0 y todo a
+// cero (estado "fantasma"). Un mando fisico, aunque este en reposo, siempre
+// incrementa dwPacketNumber. Solo en ese caso se permite que un pad virtual
+// ocupe el puerto; la ocupacion real se decide ademas con capacidades.
+static bool StateLooksInactive(const XINPUT_STATE& st) {
+    if (st.dwPacketNumber != 0u) return false;
+    return st.Gamepad.wButtons == 0u &&
+           st.Gamepad.bLeftTrigger == 0u &&
+           st.Gamepad.bRightTrigger == 0u &&
+           st.Gamepad.sThumbLX == 0 &&
+           st.Gamepad.sThumbLY == 0 &&
+           st.Gamepad.sThumbRX == 0 &&
+           st.Gamepad.sThumbRY == 0;
+}
 
 static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state) {
-    if (!state || !MmIsAddressValid(state)) return ERROR_DEVICE_NOT_CONNECTED;
+    // XAM usa state == NULL como consulta de conexion. Reenviar SIEMPRE al
+    // original: rechazarlo hacia que menus como XBGuard creyeran que no hay
+    // ningun mando. El hook solo sintetiza estado si hay buffer de salida.
+    if (!state) {
+        __try {
+            return g_origGetState ? g_origGetState(user, flags, state)
+                                  : ERROR_DEVICE_NOT_CONNECTED;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+    }
+    if (!MmIsAddressValid(state)) return ERROR_DEVICE_NOT_CONNECTED;
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentGetState, reentSlot);
@@ -619,9 +650,10 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
         if (g_origGetState) {
             result = g_origGetState(user, flags, state);
         }
-        if (entered && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0 && state != NULL) {
+        if (entered && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
+            // Un mando fisico en reposo conserva su dwPacketNumber, asi que
+            // "SUCCESS + paquete 0 + todo a cero" es un puerto vacio.
             if (anyUser) {
-                // Never overwrite active input from a native/physical controller.
                 if (result != ERROR_SUCCESS || StateLooksInactive(*state)) {
                     int chosen = -1;
                     HidPadState chosenPad;
@@ -641,7 +673,7 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
 
                     // Pass 2: if no physical controller responded, still report our
                     // lowest-index virtual controller (e.g. P1) as connected.
-                    if (chosen < 0 && result != ERROR_SUCCESS) {
+                    if (chosen < 0) {
                         const int firstV = FindSlotByUser(0xFFu);
                         if (firstV >= 0 && GetSourcePadState(firstV, chosenPad)) {
                             chosen = firstV;
@@ -685,30 +717,38 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
     return result;
 }
 
-static bool StateLooksInactive(const XINPUT_STATE& st) {
-    // Un mando fisico real envia paquetes (dwPacketNumber != 0) aunque este en
-    // reposo. Solo un "fantasma" (sin mando) devuelve dwPacketNumber == 0. Sin
-    // esta comprobacion, un mando nativo en reposo se consideraba "puerto libre"
-    // y un HID ajeno le robaba el slot (issues #1/#5).
-    if (st.dwPacketNumber != 0u) return false;
-    return st.Gamepad.wButtons == 0u &&
-           st.Gamepad.bLeftTrigger == 0u &&
-           st.Gamepad.bRightTrigger == 0u &&
-           st.Gamepad.sThumbLX == 0 &&
-           st.Gamepad.sThumbLY == 0 &&
-           st.Gamepad.sThumbRX == 0 &&
-           st.Gamepad.sThumbRY == 0;
+// Ocupacion real de un puerto. Se consulta el estado nativo y se descarta el
+// estado "fantasma" (SUCCESS con paquete 0 y todo a cero), que es un puerto sin
+// mando. Si no hubiera getstate, se usa XamInputGetCapabilities original.
+static bool PortHasNativeController(DWORD user) {
+    if (user >= 4u) return false;
+    XamInputGetState_t probeFn = g_origGetState ? g_origGetState : g_pfnGetState;
+    if (probeFn) {
+        __try {
+            XINPUT_STATE st;
+            memset(&st, 0, sizeof(st));
+            if (probeFn(user, 0, &st) == ERROR_SUCCESS && !StateLooksInactive(st)) return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        return false;
+    }
+    if (g_origGetCapsStd) {
+        __try {
+            XINPUT_CAPABILITIES caps;
+            memset(&caps, 0, sizeof(caps));
+            if (g_origGetCapsStd(user, 0, &caps) == ERROR_SUCCESS) return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
 }
 
 static void FindFreeUser(DWORD& outUser, int skipSlot) {
     outUser = 0xFFFFFFFFu;
-    XamInputGetState_t probeFn = g_origGetState ? g_origGetState : g_pfnGetState;
-    if (!probeFn) return;
+    if (!g_origGetState && !g_pfnGetState) return;
     for (DWORD u = 0; u < 4u; ++u) {
         if (FindSlotByUser(u, skipSlot) >= 0) continue;
-        XINPUT_STATE st;
-        memset(&st, 0, sizeof(st));
-        if (probeFn(u, 0, &st) != ERROR_SUCCESS || StateLooksInactive(st)) {
+        if (!PortHasNativeController(u)) {
             outUser = u;
             return;
         }
@@ -717,19 +757,12 @@ static void FindFreeUser(DWORD& outUser, int skipSlot) {
 
 // Foto de puertos ocupados por mandos FISICOS antes de tocar XAM. Se usa para
 // no rechazar el puerto que XAM acaba de asignar a nuestro propio pad virtual.
-// Un estado todo a cero con packet=0 se considera "fantasma"/inactivo, no un
-// mando fisico real: asi P1 no queda reservado sin que haya mando conectado.
 static void ProbeNativeOccupancy(bool occupied[4], int skipSlot) {
     for (int u = 0; u < 4; ++u) occupied[u] = false;
-    XamInputGetState_t probeFn = g_origGetState ? g_origGetState : g_pfnGetState;
-    if (!probeFn) return;
+    if (!g_origGetState && !g_pfnGetState) return;
     for (DWORD u = 0; u < 4u; ++u) {
         if (FindSlotByUser(u, skipSlot) >= 0) continue;
-        XINPUT_STATE st;
-        memset(&st, 0, sizeof(st));
-        if (probeFn(u, 0, &st) == ERROR_SUCCESS && !StateLooksInactive(st)) {
-            occupied[u] = true;
-        }
+        if (PortHasNativeController(u)) occupied[u] = true;
     }
 }
 
@@ -864,8 +897,9 @@ static void UnbindAllVirtualPads() {
 } // namespace
 
 bool Xv_Initialize() {
-    if (InterlockedCompareExchange(&g_available, -1, 0) != 0) {
-        return InterlockedCompareExchange(&g_available, 0, 0) > 0;
+    // States: 0 = uninit, 1 = initializing, 2 = ready, -1 = failed.
+    if (InterlockedCompareExchange(&g_available, 1, 0) != 0) {
+        return InterlockedCompareExchange(&g_available, 0, 0) == 2;
     }
 
     __try {
@@ -935,27 +969,34 @@ bool Xv_Initialize() {
                 void* readTarget = ResolveModuleExport("xboxkrnl.exe", 486u);
                 if (readTarget && safeHooks && HasForeignHookAt(readTarget)) {
                     LogError("[XV] Foreign hook on XInputdReadState@486; skipped (Stealth-safe).");
-                } else if (readTarget &&
-                    InstallChainedTrampoline(readTarget, reinterpret_cast<void*>(Hook_XInputdReadState),
-                                             reinterpret_cast<void*>(Stub_XInputdReadState), 32, g_hookRead)) {
+                } else if (readTarget) {
+                    // Publish trampoline pointer BEFORE patching target so any concurrent
+                    // caller entering Hook_XInputdReadState immediately sees g_origRead != NULL.
                     g_origRead = reinterpret_cast<XInputdReadState_t>(Stub_XInputdReadState);
-                    g_bind = reinterpret_cast<XamUserBindDeviceCallback_t>(bindAddr);
-                    bool kernelOk = false;
-                    __try {
-                        XINPUT_STATE probe;
-                        memset(&probe, 0, sizeof(probe));
-                        const DWORD r = g_pfnGetState(0, 0, &probe);
-                        kernelOk = (r == ERROR_SUCCESS || r == ERROR_DEVICE_NOT_CONNECTED);
-                    } __except (EXCEPTION_EXECUTE_HANDLER) {
-                        kernelOk = false;
-                    }
-                    if (!kernelOk) {
-                        LogError("[XV] Post-bind validation failed; restoring kernel hook.");
-                        if (g_hookRead.active) RestoreChainedTrampoline(g_hookRead);
-                        g_origRead = NULL;
-                        g_bind = NULL;
+                    __lwsync();
+                    if (InstallChainedTrampoline(readTarget, reinterpret_cast<void*>(Hook_XInputdReadState),
+                                                 reinterpret_cast<void*>(Stub_XInputdReadState), 32, g_hookRead)) {
+                        g_bind = reinterpret_cast<XamUserBindDeviceCallback_t>(bindAddr);
+                        bool kernelOk = false;
+                        __try {
+                            XINPUT_STATE probe;
+                            memset(&probe, 0, sizeof(probe));
+                            const DWORD r = g_pfnGetState(0, 0, &probe);
+                            kernelOk = (r == ERROR_SUCCESS || r == ERROR_DEVICE_NOT_CONNECTED);
+                        } __except (EXCEPTION_EXECUTE_HANDLER) {
+                            kernelOk = false;
+                        }
+                        if (!kernelOk) {
+                            LogError("[XV] Post-bind validation failed; restoring kernel hook.");
+                            if (g_hookRead.active) RestoreChainedTrampoline(g_hookRead);
+                            g_origRead = NULL;
+                            g_bind = NULL;
+                        } else {
+                            bound = true;
+                        }
                     } else {
-                        bound = true;
+                        g_origRead = NULL;
+                        __lwsync();
                     }
                 }
             } else {
@@ -968,9 +1009,10 @@ bool Xv_Initialize() {
         // fixes XUSER_INDEX_ANY (0xFF) across Aurora, dashboard, and games.
         bool xamGetStateOk = false;
         if (getStateTarget && !(safeHooks && HasForeignHookAt(getStateTarget))) {
+            g_origGetState = reinterpret_cast<XamInputGetState_t>(Stub_XamInputGetState);
+            __lwsync();
             if (InstallChainedTrampoline(getStateTarget, reinterpret_cast<void*>(Hook_XamInputGetState),
                                          reinterpret_cast<void*>(Stub_XamInputGetState), 32, g_hookGetState)) {
-                g_origGetState = reinterpret_cast<XamInputGetState_t>(Stub_XamInputGetState);
                 if (ValidateUniversalHook()) {
                     xamGetStateOk = true;
                 } else {
@@ -978,6 +1020,9 @@ bool Xv_Initialize() {
                     if (g_hookGetState.active) RestoreChainedTrampoline(g_hookGetState);
                     g_origGetState = NULL;
                 }
+            } else {
+                g_origGetState = NULL;
+                __lwsync();
             }
         } else if (getStateTarget) {
             LogInfo("[XV] Foreign hook on XamInputGetState@401; skipped (Stealth-safe).");
@@ -990,23 +1035,35 @@ bool Xv_Initialize() {
         }
 
         // Rumble & Capabilities hooks (shared by both Path 1 and Path 2).
-        if (setTarget && !(safeHooks && HasForeignHookAt(setTarget)) &&
-            InstallChainedTrampoline(setTarget, reinterpret_cast<void*>(Hook_XamInputSetState),
-                                     reinterpret_cast<void*>(Stub_XamInputSetState), 32, g_hookSetState)) {
+        if (setTarget && !(safeHooks && HasForeignHookAt(setTarget))) {
             g_origSetState = reinterpret_cast<XamInputSetState_t>(Stub_XamInputSetState);
+            __lwsync();
+            if (!InstallChainedTrampoline(setTarget, reinterpret_cast<void*>(Hook_XamInputSetState),
+                                          reinterpret_cast<void*>(Stub_XamInputSetState), 32, g_hookSetState)) {
+                g_origSetState = NULL;
+                __lwsync();
+            }
         }
-        if (capsTarget && !(safeHooks && HasForeignHookAt(capsTarget)) &&
-            InstallChainedTrampoline(capsTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilitiesEx),
-                                     reinterpret_cast<void*>(Stub_XamInputGetCapsEx), 32, g_hookGetCaps)) {
+        if (capsTarget && !(safeHooks && HasForeignHookAt(capsTarget))) {
             g_origGetCaps = reinterpret_cast<XamInputGetCapsEx_t>(Stub_XamInputGetCapsEx);
+            __lwsync();
+            if (!InstallChainedTrampoline(capsTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilitiesEx),
+                                          reinterpret_cast<void*>(Stub_XamInputGetCapsEx), 32, g_hookGetCaps)) {
+                g_origGetCaps = NULL;
+                __lwsync();
+            }
         }
-        if (capsStdTarget && !(safeHooks && HasForeignHookAt(capsStdTarget)) &&
-            InstallChainedTrampoline(capsStdTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilities),
-                                     reinterpret_cast<void*>(Stub_XamInputGetCaps), 32, g_hookGetCapsStd)) {
+        if (capsStdTarget && !(safeHooks && HasForeignHookAt(capsStdTarget))) {
             g_origGetCapsStd = reinterpret_cast<XamInputGetCaps_t>(Stub_XamInputGetCaps);
+            __lwsync();
+            if (!InstallChainedTrampoline(capsStdTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilities),
+                                          reinterpret_cast<void*>(Stub_XamInputGetCaps), 32, g_hookGetCapsStd)) {
+                g_origGetCapsStd = NULL;
+                __lwsync();
+            }
         }
 
-        InterlockedExchange(&g_available, 1);
+        InterlockedExchange(&g_available, 2);
         LogInfo("[XV] Virtual gamepad ready (bind=%d xam401=%d set402=%d caps400=%d caps685=%d). Kernel %u.",
                 bound ? 1 : 0, xamGetStateOk ? 1 : 0,
                 g_origSetState ? 1 : 0, g_origGetCapsStd ? 1 : 0, g_origGetCaps ? 1 : 0,
@@ -1014,6 +1071,17 @@ bool Xv_Initialize() {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogInfo("[XV] Excepcion al inicializar: 0x%08X", static_cast<unsigned>(GetExceptionCode()));
+        if (g_hookRead.active) RestoreChainedTrampoline(g_hookRead);
+        if (g_hookSetState.active) RestoreChainedTrampoline(g_hookSetState);
+        if (g_hookGetCaps.active) RestoreChainedTrampoline(g_hookGetCaps);
+        if (g_hookGetCapsStd.active) RestoreChainedTrampoline(g_hookGetCapsStd);
+        if (g_hookGetState.active) RestoreChainedTrampoline(g_hookGetState);
+        g_origRead = NULL;
+        g_origSetState = NULL;
+        g_origGetCaps = NULL;
+        g_origGetCapsStd = NULL;
+        g_origGetState = NULL;
+        g_bind = NULL;
         InterlockedExchange(&g_available, -1);
         return false;
     }
@@ -1040,7 +1108,7 @@ void Xv_Shutdown() {
 }
 
 void Xv_Tick() {
-    if (InterlockedCompareExchange(&g_available, 0, 0) <= 0) return;
+    if (InterlockedCompareExchange(&g_available, 0, 0) != 2) return;
     if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0 ||
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) != 0) {
         UnbindAllVirtualPads();
@@ -1138,10 +1206,14 @@ void Xv_Tick() {
             vs.lastPushedUser = playerIdx;
             const u16 left  = static_cast<u16>(InterlockedCompareExchange(&vs.leftMotor, 0, 0) & 0xFFFF);
             const u16 right = static_cast<u16>(InterlockedCompareExchange(&vs.rightMotor, 0, 0) & 0xFFFF);
-            if (st == static_cast<LONG>(XV_SRC_USB))     HidUsb_SetSlotRumble(sl, left, right, playerIdx);
-            else if (st == static_cast<LONG>(XV_SRC_BT)) BtHid_SetSlotRumble(sl, left, right, playerIdx);
-            else if (st == static_cast<LONG>(XV_SRC_BLE))     BleHogp_SetRumble(left, right);
-            else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) AmpJack_SetSlotRumble(static_cast<int>(sl), static_cast<u8>(left >> 8), static_cast<u8>(right >> 8));
+            // Escala de vibracion configurable desde el Manager (0..100 %).
+            const u16 vibScale = static_cast<u16>(Config_GetVibrationScale());
+            const u16 sLeft  = static_cast<u16>((static_cast<u32>(left)  * vibScale) / 100u);
+            const u16 sRight = static_cast<u16>((static_cast<u32>(right) * vibScale) / 100u);
+            if (st == static_cast<LONG>(XV_SRC_USB))     HidUsb_SetSlotRumble(sl, sLeft, sRight, playerIdx);
+            else if (st == static_cast<LONG>(XV_SRC_BT)) BtHid_SetSlotRumble(sl, sLeft, sRight, playerIdx);
+            else if (st == static_cast<LONG>(XV_SRC_BLE))     BleHogp_SetRumble(sLeft, sRight);
+            else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) AmpJack_SetSlotRumble(static_cast<int>(sl), static_cast<u8>(sLeft >> 8), static_cast<u8>(sRight >> 8));
         }
 
         bool srcGuide = false;
@@ -1173,7 +1245,7 @@ bool Xv_IsActive() {
 }
 
 bool Xv_IsAvailable() {
-    return InterlockedCompareExchange(&g_available, 0, 0) > 0;
+    return InterlockedCompareExchange(&g_available, 0, 0) == 2;
 }
 
 bool Xv_IsEnabled() {
@@ -1190,8 +1262,8 @@ void Xv_SetEnabled(bool enabled) {
         UnbindAllVirtualPads();
         return;
     }
-    if (InterlockedCompareExchange(&g_available, 0, 0) <= 0) {
-        InterlockedExchange(&g_available, 0);
+    const LONG st = InterlockedCompareExchange(&g_available, 0, 0);
+    if (st == 0 || (st == -1 && InterlockedCompareExchange(&g_available, 0, -1) == -1)) {
         Xv_Initialize();
     }
 }

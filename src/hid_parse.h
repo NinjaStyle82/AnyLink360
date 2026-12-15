@@ -211,6 +211,12 @@ bool Hid_LookupProfile(u16 vid, u16 pid, HidProfile& out);
 // Lista blanca de mandos Xbox One/Series por USB (GIP, VID 0x045E).
 // Permite habilitarlos sin abrir la puerta a Wi-Fi/Kinect/otros 0x045E.
 bool Hid_IsKnownGipController(u16 vid, u16 pid);
+
+// Receptores/mandos de terceros que se identifican como el mando Xbox 360 con
+// cable (045E:028E / 02B8) pero enumeran la entrada como HID en lugar de la
+// interfaz XInput nativa (FANTECH REVOLVER II WGP12, iPega PG-9218, etc.).
+// Solo se usa para interfaces HID; el mando 360 real sigue siendo nativo.
+bool Hid_IsXbox360HidPad(u16 vid, u16 pid);
 u8 Hid_DetectFamily(u16 vid, u16 pid);
 const char* Hid_FamilyName(u8 family);
 const char* Hid_BrandName(u8 brand);

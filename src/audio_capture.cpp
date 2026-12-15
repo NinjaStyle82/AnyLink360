@@ -245,8 +245,13 @@ static void MecAudioCallback(PVOID /*pContext*/) {
 
     if (UsbAudio_IsBtRouteEnabled()) {
         const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
-        const u32 r = static_cast<u32>(g_audio.readPos);
-        const u32 used = w - r;
+        const u32 r = static_cast<u32>(InterlockedCompareExchange(&g_audio.readPos, 0, 0));
+        __lwsync();
+        u32 used = w - r;
+        if (used > kAudioRingShorts) {
+            InterlockedExchange(&g_audio.readPos, static_cast<LONG>(w));
+            used = 0u;
+        }
         const u32 needed = static_cast<u32>(kAudioFrameSamples * 2);
         if (used + needed <= kAudioRingShorts) {
             u32 idx = w;
@@ -254,6 +259,7 @@ static void MecAudioCallback(PVOID /*pContext*/) {
                 g_audio.ring[idx & (kAudioRingShorts - 1u)] = g_mecMixed[i];
                 ++idx;
             }
+            __lwsync();
             InterlockedExchange(&g_audio.writePos, static_cast<LONG>(w + needed));
         } else {
             InterlockedIncrement(&g_audio.droppedFrames);
@@ -291,6 +297,12 @@ bool AudioCapture::Initialize() {
         // Esperar a que drene cualquier callback MEC en vuelo antes de reiniciar estado.
         for (int w = 0; w < 40 && InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0; ++w) {
             Sleep(5);
+        }
+        // Nunca borrar el estado compartido mientras un callback sigue activo:
+        // el memset anterior corrompia el ring y podia dejar MEC duplicado.
+        if (InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0) {
+            LogError("[AUDIO] MEC ocupado; inicializacion pospuesta sin tocar el estado activo.");
+            return false;
         }
         // Preservar volumen/mute ya configurados antes de Initialize().
         const LONG curConfigured = InterlockedCompareExchange(&g_audio.volumeConfigured, 0, 0);
@@ -351,12 +363,25 @@ void AudioCapture::Shutdown() {
     }
     __try {
         InterlockedExchange(&g_audio.capturing, 0);
+        // Bloquear nuevas entradas al callback MEC ANTES de esperar drenaje:
+        // asi ningun callback nuevo puede invocar fnCapture mientras esperamos.
         const LONG wasActive = InterlockedExchange(&g_audio.mecActive, 0);
-        PVOID hClient = g_audio.mecHandle;
-        g_audio.mecHandle = NULL;
-        for (int w = 0; w < 40 && InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0; ++w) {
+        __lwsync();
+        for (int w = 0; w < 60 && InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0; ++w) {
             Sleep(5);
         }
+        if (InterlockedCompareExchange(&g_audio.inCallback, 0, 0) != 0) {
+            // Si el callback sigue colgado, restaurar mecActive para reintentar
+            // sin desregistrar el handle en uso.
+            if (wasActive != 0) {
+                InterlockedExchange(&g_audio.mecActive, 1);
+            }
+            InterlockedExchange(&g_audio.shutdownDone, 0);
+            LogError("[AUDIO] Callback MEC aun activo; shutdown pospuesto sin liberar recursos.");
+            return;
+        }
+        PVOID hClient = g_audio.mecHandle;
+        g_audio.mecHandle = NULL;
         if (wasActive != 0 && hClient != NULL && g_audio.pMecUnregister != NULL) {
             FnMecUnregister fnUnreg = reinterpret_cast<FnMecUnregister>(g_audio.pMecUnregister);
             fnUnreg(hClient);
@@ -386,18 +411,29 @@ size_t AudioCapture::ReadPcmStereo16(short* dst, size_t maxSamples) {
         return 0;
     }
     const u32 wantShorts = static_cast<u32>(maxSamples & ~static_cast<size_t>(1));
-    const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
-    const u32 r = static_cast<u32>(g_audio.readPos);
-    const u32 avail = w - r;
-    const u32 toRead = (avail < wantShorts) ? avail : wantShorts;
-
-    for (u32 i = 0; i < toRead; ++i) {
-        dst[i] = g_audio.ring[(r + i) & (kAudioRingShorts - 1u)];
+    for (int tries = 0; tries < 4; ++tries) {
+        const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
+        const LONG rSigned = InterlockedCompareExchange(&g_audio.readPos, 0, 0);
+        const u32 r = static_cast<u32>(rSigned);
+        __lwsync();
+        const u32 avail = w - r;
+        if (avail == 0u) {
+            return 0;
+        }
+        if (avail > kAudioRingShorts) {
+            InterlockedCompareExchange(&g_audio.readPos, static_cast<LONG>(w), rSigned);
+            return 0;
+        }
+        const u32 toRead = (avail < wantShorts) ? avail : wantShorts;
+        for (u32 i = 0; i < toRead; ++i) {
+            dst[i] = g_audio.ring[(r + i) & (kAudioRingShorts - 1u)];
+        }
+        __lwsync();
+        if (InterlockedCompareExchange(&g_audio.readPos, static_cast<LONG>(r + toRead), rSigned) == rSigned) {
+            return static_cast<size_t>(toRead);
+        }
     }
-    if (toRead > 0) {
-        InterlockedExchange(&g_audio.readPos, static_cast<LONG>(r + toRead));
-    }
-    return static_cast<size_t>(toRead);
+    return 0;
 #else
     (void)dst;
     (void)maxSamples;

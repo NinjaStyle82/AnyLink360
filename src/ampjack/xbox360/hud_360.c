@@ -1759,10 +1759,26 @@ static void stage_poll(void)
 	if (xa_now_ms() - g_init_ms < BOOT_HOLD_MS)
 		return;
 #ifndef HUD_HOST_TEST
-	/* Lazy VdSwap hook: never hook kernel video swap during bootanim or unless an AmpJack
-	 * controller/adapter is attached (prevents Jasper RGH3 boot-logo freezes). */
-	if (g_xh.hooked == HK_NONE && !aj_has_any_device() && !g_xh.force)
-		return;
+	/* Instalacion perezosa del hook de VdSwap: nunca durante el bootanim.
+	 * Antes se exigia ademas un dispositivo AmpJack ya detectado por aj_has_any_device();
+	 * si el mando se conectaba despues (o AmpJack aun no lo habia anotado) el panel
+	 * no se activaba nunca. Ahora se espera a que el titulo actual lleve 3 s estable:
+	 * asi el logo de Xbox ya paso (no hay riesgo de congelar el arranque RGH3) y el
+	 * panel queda disponible en cuanto haya un mando compatible. */
+	{
+		static u32 s_hudTitle = 0, s_hudTitleSince = 0;
+		const u32 hudNow = (u32)xa_now_ms();
+		const u32 hudTitle = cur_title();
+		if (hudTitle != s_hudTitle || hudTitle == 0) {
+			s_hudTitle = hudTitle;
+			s_hudTitleSince = hudNow;
+			if (hudTitle == 0)
+				return; /* bootanim / transicion: no tocar VdSwap */
+		}
+		if (g_xh.hooked == HK_NONE && !g_xh.force &&
+		    (hudNow - s_hudTitleSince) < 3000u)
+			return;
+	}
 #endif
 	if (want != g_stage) {
 		xa_log("hud: stage %u -> %u%s\n", g_stage, want,

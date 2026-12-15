@@ -7,6 +7,7 @@
 #include "xbox_hooks.h"
 #include "kbm_map.h"
 #include "audio_capture.h"
+#include "usb_bt_driver.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -137,6 +138,9 @@ struct HidUsbSlot {
     volatile LONG removeCompleted;
     volatile LONG armed;
     volatile LONG inFlight;
+    // Numero de callbacks de la transferencia de interrupcion en ejecucion.
+    // Evita rearmar/cerrar el mismo TRB mientras su callback aun lo usa.
+    volatile LONG cbDepth;
     volatile LONG cancelSent;
     volatile LONG closeStage;
     volatile LONG closeDone;
@@ -393,24 +397,36 @@ static void SetError(HidUsbSlot& s, const char* msg) {
 
 static LONG OnHidCtrlComplete(void* trb, LONG status) {
     HidUsbSlot* s = SlotFromTrb(trb);
-    if (!s) return 0;
+    if (!s) {
+        UsbdDpc_DrainFromDpc();
+        return 0;
+    }
     InterlockedExchange(&s->ctrlStatus, status);
     InterlockedExchange(&s->ctrlPending, 0);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
 static LONG OnHidOutComplete(void* trb, LONG status) {
     HidUsbSlot* s = SlotFromTrb(trb);
-    if (!s) return 0;
+    if (!s) {
+        UsbdDpc_DrainFromDpc();
+        return 0;
+    }
     InterlockedExchange(&s->outStatus, status);
     InterlockedExchange(&s->outPending, 0);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
 static LONG OnHidCloseComplete(void* trb, LONG /*status*/) {
     HidUsbSlot* s = SlotFromTrb(trb);
-    if (!s) return 0;
+    if (!s) {
+        UsbdDpc_DrainFromDpc();
+        return 0;
+    }
     InterlockedExchange(&s->closeDone, 1);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
@@ -449,19 +465,19 @@ static bool CtrlTransfer(HidUsbSlot& s, u8 bmReq, u8 req, u16 wValue, u16 wIndex
 
     InterlockedExchange(&s.ctrlStatus, 0);
     InterlockedExchange(&s.ctrlPending, 1);
-    g_api.pQueueAsync(s.device, &s.ctrlTrb);
+    UsbdDpc_QueueAsync(s.device, &s.ctrlTrb);
 
     DWORD elapsed = 0;
     while (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0 && elapsed < timeoutMs) {
         if (InterlockedCompareExchange(&s.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
             if (g_api.pCancelAsync) {
-                g_api.pCancelAsync(&s.ctrlTrb.trb);
+                UsbdDpc_CancelAsync(&s.ctrlTrb.trb);
                 for (int w = 0; w < 20 && InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0; ++w) {
                     Sleep(5);
                 }
             }
-            InterlockedExchange(&s.ctrlPending, 0);
+            // Do not force-clear ctrlPending if USBD has not completed cancel yet.
             return false;
         }
         Sleep(5);
@@ -469,12 +485,11 @@ static bool CtrlTransfer(HidUsbSlot& s, u8 bmReq, u8 req, u16 wValue, u16 wIndex
     }
     if (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0) {
         if (g_api.pCancelAsync) {
-            g_api.pCancelAsync(&s.ctrlTrb.trb);
+            UsbdDpc_CancelAsync(&s.ctrlTrb.trb);
             for (int w = 0; w < 20 && InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0; ++w) {
                 Sleep(5);
             }
         }
-        InterlockedExchange(&s.ctrlPending, 0);
         return false;
     }
     return InterlockedCompareExchange(&s.ctrlStatus, 0, 0) == 0;
@@ -497,19 +512,19 @@ static bool SendInterruptOut(HidUsbSlot& s, const u8* payload, u16 len, DWORD ti
 
     InterlockedExchange(&s.outStatus, 0);
     InterlockedExchange(&s.outPending, 1);
-    g_api.pQueueAsync(s.device, &s.outTrb);
+    UsbdDpc_QueueAsync(s.device, &s.outTrb);
 
     DWORD elapsed = 0;
     while (InterlockedCompareExchange(&s.outPending, 0, 0) != 0 && elapsed < timeoutMs) {
         if (InterlockedCompareExchange(&s.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
             if (g_api.pCancelAsync) {
-                g_api.pCancelAsync(&s.outTrb);
+                UsbdDpc_CancelAsync(&s.outTrb);
                 for (int w = 0; w < 20 && InterlockedCompareExchange(&s.outPending, 0, 0) != 0; ++w) {
                     Sleep(5);
                 }
             }
-            InterlockedExchange(&s.outPending, 0);
+            // Do not force-clear outPending if USBD has not completed cancel yet.
             return false;
         }
         Sleep(5);
@@ -517,18 +532,17 @@ static bool SendInterruptOut(HidUsbSlot& s, const u8* payload, u16 len, DWORD ti
     }
     if (InterlockedCompareExchange(&s.outPending, 0, 0) != 0) {
         if (g_api.pCancelAsync) {
-            g_api.pCancelAsync(&s.outTrb);
+            UsbdDpc_CancelAsync(&s.outTrb);
             for (int w = 0; w < 20 && InterlockedCompareExchange(&s.outPending, 0, 0) != 0; ++w) {
                 Sleep(5);
             }
         }
-        InterlockedExchange(&s.outPending, 0);
         return false;
     }
     return InterlockedCompareExchange(&s.outStatus, 0, 0) == 0;
 }
 
-static void SubmitInterruptIn(HidUsbSlot& s) {
+static void SubmitInterruptIn(HidUsbSlot& s, bool fromDpc) {
     bool inFlightInc = false;
     __try {
         if (!s.device || s.epIn == 0 || !g_api.pQueueAsync) return;
@@ -546,7 +560,11 @@ static void SubmitInterruptIn(HidUsbSlot& s) {
         InterlockedExchange(&s.lastSubmitMs, static_cast<LONG>(GetTickCount()));
         InterlockedIncrement(&s.inFlight);
         inFlightInc = true;
-        g_api.pQueueAsync(s.device, &s.intTrb);
+        if (fromDpc) {
+            g_api.pQueueAsync(s.device, &s.intTrb);
+        } else {
+            UsbdDpc_QueueAsync(s.device, &s.intTrb);
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         if (inFlightInc) {
             InterlockedDecrement(&s.inFlight);
@@ -560,12 +578,16 @@ LONG Hid_OnInterruptComplete(void* trb, LONG status) {
     HidUsbSlot* s = SlotFromTrb(trb);
     if (!s) return 0;
 
+    // Marcar el callback como activo ANTES de soltar armed/inFlight: el
+    // watchdog y AdvanceClose deben esperar a que termine de leer rx/TRB.
+    InterlockedIncrement(&s->cbDepth);
     InterlockedExchange(&s->armed, 0);
     InterlockedDecrement(&s->inFlight);
     __try {
         if (s->device == NULL ||
             InterlockedCompareExchange(&s->removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+            InterlockedDecrement(&s->cbDepth);
             return 0;
         }
         if (status == 0) {
@@ -597,11 +619,13 @@ LONG Hid_OnInterruptComplete(void* trb, LONG status) {
         }
         if (InterlockedCompareExchange(&s->ready, 0, 0) != 0 &&
             InterlockedCompareExchange(&s->errors, 0, 0) < 32) {
-            SubmitInterruptIn(*s);
+            SubmitInterruptIn(*s, true);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // Nunca propagar desde DPC.
     }
+    InterlockedDecrement(&s->cbDepth);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
@@ -816,6 +840,26 @@ static bool RunInitSequence(HidUsbSlot& s) {
             }
             parsed = Hid_ParseReportDescriptor(s.repDesc, descLen, s.info);
         }
+        // Receptores que se identifican como mando 360 con cable pero enumeran
+        // la entrada por HID: el descriptor no es un gamepad estandar, el
+        // reporte es el paquete XInput de 20 bytes (00 14 ...). Forzar ese
+        // layout solo para este ID; el mando 360 real nunca llega aqui porque
+        // su interfaz XInput nativa no se reclama.
+        if (Hid_IsXbox360HidPad(s.vid, s.pid) &&
+            (!parsed || s.info.kind != HID_KIND_GAMEPAD || s.info.fieldCount == 0u)) {
+            memset(&s.info, 0, sizeof(s.info));
+            s.info.kind = HID_KIND_GAMEPAD;
+            s.info.hasReportIds = 0;
+            s.info.family = HID_FAMILY_XINPUT;
+            s.info.brand = HID_BRAND_MICROSOFT;
+            s.info.model = HID_MODEL_XBOX360_WIRED;
+            s.info.protocol = HID_PROTO_XINPUT;
+            s.info.vid = s.vid;
+            s.info.pid = s.pid;
+            parsed = true;
+            LogInfo("[HID-USB] slot %d: mando 360 por HID (%04X:%04X), layout XInput.",
+                    SlotIndex(&s), static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid));
+        }
         if (s.subClass == 0x01u && (s.protocol == 0x01u || s.protocol == 0x02u) &&
             (!parsed || s.reportDescLen > static_cast<u16>(sizeof(s.repDesc)) ||
              (s.protocol == 0x01u && s.info.kind != HID_KIND_KEYBOARD && s.info.kind != HID_KIND_MULTI) ||
@@ -909,6 +953,37 @@ static bool RunInitSequence(HidUsbSlot& s) {
         }
         LogInfo("[HID-USB] slot %d: handshake DS3 0xF4 %s.",
                 SlotIndex(&s), ok ? "OK" : "sin respuesta (se continua)");
+        // sixpair: grabar el BD_ADDR del adaptador BT como maestro del DualShock 3.
+        // El DS3 no es descubrible en un escaneo normal: hay que escribirle la
+        // direccion del host por USB (HID SET_REPORT feature 0xF5) para que luego
+        // pague a esta consola por Bluetooth. Sin esto solo funciona por cable.
+        {
+            u8 localBd[6];
+            if (BtDriver_GetLocalBdAddr(localBd)) {
+                u8 pair[8];
+                pair[0] = 0x01u;
+                pair[1] = 0x00u;
+                // sixpair envia la MAC en el orden legible AA:BB:CC:DD:EE:FF.
+                pair[2] = localBd[5];
+                pair[3] = localBd[4];
+                pair[4] = localBd[3];
+                pair[5] = localBd[2];
+                pair[6] = localBd[1];
+                pair[7] = localBd[0];
+                bool pairOk = CtrlTransfer(s, 0x21u, 0x09u, 0x03F5u, s.ifNum, 8u, pair, 900);
+                if (!pairOk && s.ifNum != 0u) {
+                    pairOk = CtrlTransfer(s, 0x21u, 0x09u, 0x03F5u, 0u, 8u, pair, 900);
+                }
+                LogInfo("[HID-USB] slot %d: sixpair master BD_ADDR %s -> %02X:%02X:%02X:%02X:%02X:%02X.",
+                        SlotIndex(&s), pairOk ? "OK" : "sin respuesta",
+                        static_cast<unsigned>(localBd[5]), static_cast<unsigned>(localBd[4]),
+                        static_cast<unsigned>(localBd[3]), static_cast<unsigned>(localBd[2]),
+                        static_cast<unsigned>(localBd[1]), static_cast<unsigned>(localBd[0]));
+            } else {
+                LogInfo("[HID-USB] slot %d: sixpair omitido (adaptador BT aun sin BD_ADDR).",
+                        SlotIndex(&s));
+            }
+        }
     } else if (s.info.family == HID_FAMILY_PS5) {
         memset(s.ctrlData, 0, 64u);
         s.ps5FwVersion = 0u;
@@ -952,7 +1027,7 @@ static bool RunInitSequence(HidUsbSlot& s) {
     InterlockedExchange(&s.ready, 1);
     InterlockedIncrement(&g_generation);
     BuildDefaultName(s);
-    SubmitInterruptIn(s);
+    SubmitInterruptIn(s, false);
     InterlockedExchange(&s.notifyConnected, 1);
     return true;
 }
@@ -978,7 +1053,10 @@ static void AdvanceClose(HidUsbSlot& s) {
 
     const DWORD now = GetTickCount();
     const bool timedOut = (s.closeStartMs != 0u) && ((now - s.closeStartMs) > 1500u);
-    if (InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 && !timedOut) return;
+    const bool callbackBusy = InterlockedCompareExchange(&s.cbDepth, 0, 0) != 0;
+    const bool ctrlOrOutBusy = (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0 ||
+                                InterlockedCompareExchange(&s.outPending, 0, 0) != 0);
+    if ((InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 || callbackBusy || ctrlOrOutBusy) && !timedOut) return;
     if (InterlockedCompareExchange(&s.closeBusy, 1, 0) != 0) return;
     CloseLockGuard closeGuard(&s.closeBusy);
 
@@ -991,7 +1069,7 @@ static void AdvanceClose(HidUsbSlot& s) {
             s.closeTrb.savedEndpoint = s.epIn;
             s.closeTrb.flags         = 1;
             s.closeTrb.callback      = reinterpret_cast<u32>(OnHidCloseComplete);
-            g_api.pCloseEndpoint(s.device, &s.closeTrb);
+            UsbdDpc_CloseEndpoint(s.device, &s.closeTrb, false);
         } else {
             InterlockedExchange(&s.closeDone, 1);
         }
@@ -1005,7 +1083,7 @@ static void AdvanceClose(HidUsbSlot& s) {
             s.closeTrb.savedEndpoint = s.epOut;
             s.closeTrb.flags         = 1;
             s.closeTrb.callback      = reinterpret_cast<u32>(OnHidCloseComplete);
-            g_api.pCloseEndpoint(s.device, &s.closeTrb);
+            UsbdDpc_CloseEndpoint(s.device, &s.closeTrb, false);
         } else {
             InterlockedExchange(&s.closeDone, 1);
         }
@@ -1019,7 +1097,7 @@ static void AdvanceClose(HidUsbSlot& s) {
             s.closeTrb.savedEndpoint = s.ep0;
             s.closeTrb.flags         = 1;
             s.closeTrb.callback      = reinterpret_cast<u32>(OnHidCloseComplete);
-            g_api.pCloseDefault(s.device, &s.closeTrb);
+            UsbdDpc_CloseEndpoint(s.device, &s.closeTrb, true);
         } else {
             InterlockedExchange(&s.closeDone, 1);
         }
@@ -1034,7 +1112,7 @@ static void AdvanceClose(HidUsbSlot& s) {
         if (usbdRemoved) {
             s.device = NULL;
             if (dev && g_api.pRemoveComplete) {
-                g_api.pRemoveComplete(dev);
+                UsbdDpc_RemoveComplete(dev);
             }
             InterlockedExchange(&s.inFlight, 0);
             InterlockedExchange(&s.cancelSent, 0);
@@ -1052,7 +1130,7 @@ static void AdvanceClose(HidUsbSlot& s) {
                 s.device = NULL;
                 if (InterlockedCompareExchange(&s.removeRequestedByUsbd, 0, 0) != 0) {
                     if (TakeParkedDevice(dev) && g_api.pRemoveComplete) {
-                        g_api.pRemoveComplete(dev);
+                        UsbdDpc_RemoveComplete(dev);
                     }
                 }
                 InterlockedExchange(&s.inFlight, 0);
@@ -1082,7 +1160,9 @@ static void ReadPadSnapshot(HidUsbSlot& s, HidPadState& out) {
     for (int i = 0; i < 4; ++i) {
         const LONG s1 = InterlockedCompareExchange(&s.padSeq, 0, 0);
         if ((s1 & 1) != 0) continue;
+        __lwsync();
         memcpy(&out, &s.pad, sizeof(out));
+        __lwsync();
         const LONG s2 = InterlockedCompareExchange(&s.padSeq, 0, 0);
         if (s1 == s2) return;
     }
@@ -1113,7 +1193,9 @@ static void DecodePendingReports(HidUsbSlot& s) {
             }
             s.prevGuide = guideNow;
             InterlockedIncrement(&s.padSeq);
+            __lwsync();
             memcpy(&s.pad, &st, sizeof(st));
+            __lwsync();
             InterlockedIncrement(&s.padSeq);
             if ((data[1] & 0x10u) != 0u && s.epOut != 0u) {
                 u8 ack[13] = {
@@ -1143,7 +1225,9 @@ static void DecodePendingReports(HidUsbSlot& s) {
                 }
                 s.prevGuide = guideNow;
                 InterlockedIncrement(&s.padSeq);   // seqlock: impar mientras se escribe
+                __lwsync();
                 memcpy(&s.pad, &st, sizeof(st));
+                __lwsync();
                 InterlockedIncrement(&s.padSeq);
                 InterlockedExchange(&s.battery, (knownBatt != 0xFFu) ? knownBatt : st.battery);
             }
@@ -1151,8 +1235,14 @@ static void DecodePendingReports(HidUsbSlot& s) {
         if (s.info.kind == HID_KIND_KEYBOARD || s.info.kind == HID_KIND_MULTI) {
             HidKeyboardState kb;
             memset(&kb, 0, sizeof(kb));
-            if (Hid_DecodeKeyboard(s.info, data, len, kb) ||
-                Hid_DecodeKeyboardBoot(data, len, kb)) {
+            bool kbOk = Hid_DecodeKeyboard(s.info, data, len, kb);
+            if (!kbOk && s.info.kind == HID_KIND_KEYBOARD) {
+                // Fallback boot SOLO para un teclado real sin descriptor util.
+                // En un HID compuesto (MULTI) un reporte de 8 bytes puede ser
+                // del mando, no del teclado: no se adivina.
+                kbOk = Hid_DecodeKeyboardBoot(data, len, kb);
+            }
+            if (kbOk) {
                 memcpy(&s.keyboard, &kb, sizeof(kb));
                 Kbm_UpdateKeyboard(kb);
                 if (s.kbmLogged == 0u && (kb.keyCount > 0u || kb.modifiers != 0u)) {
@@ -1167,8 +1257,12 @@ static void DecodePendingReports(HidUsbSlot& s) {
         if (s.info.kind == HID_KIND_MOUSE || s.info.kind == HID_KIND_MULTI) {
             HidMouseState ms;
             memset(&ms, 0, sizeof(ms));
-            if (Hid_DecodeMouse(s.info, data, len, ms) ||
-                Hid_DecodeMouseBoot(data, len, ms)) {
+            bool msOk = Hid_DecodeMouse(s.info, data, len, ms);
+            if (!msOk && s.info.kind == HID_KIND_MOUSE) {
+                // Idem: boot de raton solo si el dispositivo es raton.
+                msOk = Hid_DecodeMouseBoot(data, len, ms);
+            }
+            if (msOk) {
                 memcpy(&s.mouse, &ms, sizeof(ms));
                 Kbm_UpdateMouse(ms);
                 if (s.kbmLogged == 0u && (ms.buttons != 0u || ms.deltaX != 0 || ms.deltaY != 0)) {
@@ -1198,11 +1292,12 @@ static void ServiceWatchdog(HidUsbSlot& s, DWORD now) {
 
     const LONG armed = InterlockedCompareExchange(&s.armed, 0, 0);
     const LONG inFlight = InterlockedCompareExchange(&s.inFlight, 0, 0);
+    const LONG cbDepth = InterlockedCompareExchange(&s.cbDepth, 0, 0);
     const DWORD lastSubmit = static_cast<DWORD>(InterlockedCompareExchange(&s.lastSubmitMs, 0, 0));
 
-    if (armed == 0 && inFlight == 0) {
+    if (armed == 0 && inFlight == 0 && cbDepth == 0) {
         if ((now - lastSubmit) > 300u) {
-            SubmitInterruptIn(s);
+            SubmitInterruptIn(s, false);
         }
     }
 }
@@ -1515,6 +1610,17 @@ static void ServiceSlotDs4Audio(HidUsbSlot& s) {
 static void ServiceSlot(HidUsbSlot& s, DWORD now) {
     ServiceSlotNotifications(s);
 
+    if (InterlockedCompareExchange(&s.removing, 0, 0) != 0) {
+        InterlockedExchange(&s.needInit, 0);
+        if (g_api.pCancelAsync &&
+            InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 &&
+            InterlockedExchange(&s.cancelSent, 1) == 0) {
+            UsbdDpc_CancelAsync(&s.intTrb);
+        }
+        AdvanceClose(s);
+        return;
+    }
+
     if (InterlockedCompareExchange(&s.needInit, 0, 0) != 0) {
         if (InterlockedExchange(&s.needInit, 0) != 0) {
             if (!RunInitSequence(s)) {
@@ -1524,16 +1630,6 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
                 ReleaseSlotOnFailure(s);
             }
         }
-    }
-
-    if (InterlockedCompareExchange(&s.removing, 0, 0) != 0) {
-        if (g_api.pCancelAsync &&
-            InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 &&
-            InterlockedExchange(&s.cancelSent, 1) == 0) {
-            g_api.pCancelAsync(&s.intTrb);
-        }
-        AdvanceClose(s);
-        return;
     }
 
     if (InterlockedCompareExchange(&s.ready, 0, 0) != 0) {
@@ -1828,18 +1924,21 @@ void HidUsb_Shutdown() {
     __try {
         InterlockedExchange(&g_shuttingDown, 1);
         InterlockedExchange(&g_workerRunning, 0);
-        // Esperar a que el hilo HID salga antes de tocar closeStage/TRBs.
-        for (int w = 0; w < 200 && InterlockedCompareExchange(&g_workerRunning, 0, 0) != 0; ++w) {
-            Sleep(10);
+        // Esperar a que el hilo HID termine completamente ANTES de tocar closeStage/TRBs.
+        if (g_workerThread) {
+            WaitForSingleObject(g_workerThread, 2000);
+            CloseHandle(g_workerThread);
+            g_workerThread = NULL;
         }
         for (int i = 0; i < HID_USB_MAX_SLOTS; ++i) {
             HidUsbSlot& s = g_slots[i];
             if (s.device == NULL) continue;
+            InterlockedExchange(&s.needInit, 0);
             InterlockedExchange(&s.removing, 1);
             InterlockedExchange(&s.ready, 0);
             for (int w = 0; w < 30 && s.device != NULL; ++w) {
                 if (g_api.pCancelAsync && InterlockedCompareExchange(&s.inFlight, 0, 0) != 0) {
-                    g_api.pCancelAsync(&s.intTrb);
+                    UsbdDpc_CancelAsync(&s.intTrb);
                 }
                 AdvanceClose(s);
                 Sleep(10);
@@ -1849,18 +1948,12 @@ void HidUsb_Shutdown() {
                     void* dev = s.device;
                     s.device = NULL;
                     if (g_api.pRemoveComplete) {
-                        g_api.pRemoveComplete(dev);
+                        UsbdDpc_RemoveComplete(dev);
                     }
                 } else if (ParkDevice(s.device)) {
                     s.device = NULL;
                 }
             }
-        }
-        InterlockedExchange(&g_workerRunning, 0);
-        if (g_workerThread) {
-            WaitForSingleObject(g_workerThread, 2000);
-            CloseHandle(g_workerThread);
-            g_workerThread = NULL;
         }
         FlushMatches();
         InterlockedExchange(&g_initialized, 0);
@@ -2046,7 +2139,8 @@ void HidUsb_AddDevice(void* device) {
             bool allowComp = false;
             bool isHidOrXid = false;
             const bool hasMatch = HidUsb_HasPendingMatchEx(vid, pid, &allowComp, &isHidOrXid);
-            if ((vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid) && (!hasMatch || !isHidOrXid)) ||
+            if ((vid == 0x045Eu && !Hid_IsKnownGipController(vid, pid) &&
+                 !Hid_IsXbox360HidPad(vid, pid) && (!hasMatch || !isHidOrXid)) ||
                 cls == 0x08u || cls == 0x09u ||
                 cls == 0x01u || (cls == 0xEFu && !allowComp) || cls == 0xE0u) {
                 InterlockedExchange(&slot->used, 0);
@@ -2181,6 +2275,7 @@ void HidUsb_RemoveDevice(void* device) {
             InterlockedExchange(&slot->removeRequestedByUsbd, 1);
             if (InterlockedCompareExchange(&slot->removing, 0, 0) != 0) return;
             slot->closeStartMs = GetTickCount();
+            InterlockedExchange(&slot->needInit, 0);
             InterlockedExchange(&slot->ready, 0);
             InterlockedExchange(&slot->cancelSent, 0);
             InterlockedExchange(&slot->closeStage, 0);

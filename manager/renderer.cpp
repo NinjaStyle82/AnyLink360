@@ -259,28 +259,34 @@ static unsigned int DecodeUtf8Next(const char*& p) {
         }
     } else if ((b0 & 0xF0u) == 0xE0u) {
         unsigned char b1 = static_cast<unsigned char>(p[1]);
-        unsigned char b2 = static_cast<unsigned char>(p[2]);
-        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
-            unsigned int cp = (static_cast<unsigned int>(b0 & 0x0Fu) << 12) |
-                              (static_cast<unsigned int>(b1 & 0x3Fu) << 6) |
-                              static_cast<unsigned int>(b2 & 0x3Fu);
-            if (cp >= 0x800u) {
-                p += 3;
-                return cp;
+        if ((b1 & 0xC0u) == 0x80u) {
+            unsigned char b2 = static_cast<unsigned char>(p[2]);
+            if ((b2 & 0xC0u) == 0x80u) {
+                unsigned int cp = (static_cast<unsigned int>(b0 & 0x0Fu) << 12) |
+                                  (static_cast<unsigned int>(b1 & 0x3Fu) << 6) |
+                                  static_cast<unsigned int>(b2 & 0x3Fu);
+                if (cp >= 0x800u) {
+                    p += 3;
+                    return cp;
+                }
             }
         }
     } else if ((b0 & 0xF8u) == 0xF0u) {
         unsigned char b1 = static_cast<unsigned char>(p[1]);
-        unsigned char b2 = static_cast<unsigned char>(p[2]);
-        unsigned char b3 = static_cast<unsigned char>(p[3]);
-        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
-            unsigned int cp = (static_cast<unsigned int>(b0 & 0x07u) << 18) |
-                              (static_cast<unsigned int>(b1 & 0x3Fu) << 12) |
-                              (static_cast<unsigned int>(b2 & 0x3Fu) << 6) |
-                              static_cast<unsigned int>(b3 & 0x3Fu);
-            if (cp >= 0x10000u && cp <= 0x10FFFFu) {
-                p += 4;
-                return cp;
+        if ((b1 & 0xC0u) == 0x80u) {
+            unsigned char b2 = static_cast<unsigned char>(p[2]);
+            if ((b2 & 0xC0u) == 0x80u) {
+                unsigned char b3 = static_cast<unsigned char>(p[3]);
+                if ((b3 & 0xC0u) == 0x80u) {
+                    unsigned int cp = (static_cast<unsigned int>(b0 & 0x07u) << 18) |
+                                      (static_cast<unsigned int>(b1 & 0x3Fu) << 12) |
+                                      (static_cast<unsigned int>(b2 & 0x3Fu) << 6) |
+                                      static_cast<unsigned int>(b3 & 0x3Fu);
+                    if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                        p += 4;
+                        return cp;
+                    }
+                }
             }
         }
     }
@@ -373,6 +379,7 @@ XboxClassicRenderer::XboxClassicRenderer()
       m_scaleX(1.0f),
       m_scaleY(1.0f),
       m_uiScale(1.0f),
+      m_textScaleFloor(0.9f),
       m_safeMarginX(64.0f),
       m_safeMarginY(36.0f),
       m_texModeActive(false),
@@ -461,6 +468,15 @@ bool XboxClassicRenderer::Initialize() {
 }
 
 void XboxClassicRenderer::Shutdown() {
+    if (m_device) {
+        m_device->BlockUntilIdle();
+        m_device->SetTexture(0, NULL);
+        m_device->SetVertexShader(NULL);
+        m_device->SetPixelShader(NULL);
+        m_device->SetVertexDeclaration(NULL);
+    }
+    m_texModeActive = false;
+    m_boundTex = NULL;
     if (m_glowTex)   { m_glowTex->Release();   m_glowTex = NULL; }
     if (m_fontTex)   { m_fontTex->Release();   m_fontTex = NULL; }
     if (m_vsColor)   { m_vsColor->Release();   m_vsColor = NULL; }
@@ -818,6 +834,7 @@ void XboxClassicRenderer::ReleaseTexture(IDirect3DTexture9*& tex) {
 }
 
 void XboxClassicRenderer::DrawButtonPrompt(float x, float y, char btnChar, D3DCOLOR btnCol, const char* label, float uiScale) {
+    if (!m_device) return;
     if (uiScale < 0.55f) uiScale = 0.55f;
     float rGlow = 20.0f * uiScale;
     float rCirc = 12.0f * uiScale;

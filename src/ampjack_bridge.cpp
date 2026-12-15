@@ -32,6 +32,7 @@ extern "C" {
 
 #include "ampjack_bridge.h"
 #include "xinput_virtual.h"
+#include "config_store.h"
 #include "xbox_hooks.h"
 #include "hid_parse.h"
 #include "logger.h"
@@ -55,6 +56,8 @@ struct AjSlotState {
     volatile LONG rumbleRight;  // 0..100
     volatile LONG rumbleDirty;
     volatile LONG headsetPending; // 0 = none, 1 = bind, -1 = unbind
+    u32 boundUid;
+    u32 boundCtx;
 };
 
 static AjSlotState g_ajSlots[kMaxAjPads];
@@ -196,10 +199,25 @@ static DWORD __stdcall AjXamThread(LPVOID param) {
                         break;
                     }
                 }
+            } else if (!haveIds && !connect &&
+                       g_ajSlots[i].boundUid != 0 && g_ajSlots[i].boundCtx != 0) {
+                uid = g_ajSlots[i].boundUid;
+                ctx = g_ajSlots[i].boundCtx;
+                haveIds = true;
             }
             if (haveIds) {
+                if (connect) {
+                    g_ajSlots[i].boundUid = uid;
+                    g_ajSlots[i].boundCtx = ctx;
+                    BARRIER();
+                }
                 BYTE dummy = 0xFF;
                 int st = pBind(uid, ctx, 1 /* category 1: headset */, connect ? FALSE : TRUE, &dummy);
+                if (!connect) {
+                    g_ajSlots[i].boundUid = 0;
+                    g_ajSlots[i].boundCtx = 0;
+                    BARRIER();
+                }
                 xa_log("xinput: pad %d headset %s uid=%08x ctx=%08x -> %08x\n",
                        i, connect ? "bound" : "unbound", uid, ctx, (u32)st);
             } else {
@@ -221,7 +239,8 @@ static DWORD __stdcall AjBootRescanThread(LPVOID param) {
 
 static DWORD __stdcall AjDriverThread(LPVOID param) {
     (void)param;
-    u8* kt = aj_current_kthread();
+    u8* kt = Is17559Kernel() ? aj_current_kthread() : NULL;
+    u8 origCeiling = kt ? kt[0xCA] : 0;
     int curPrio = 9;
     if (kt) {
         KeSetBasePriorityThread(kt, (LONG)(curPrio - kt[0xC9]));
@@ -239,7 +258,13 @@ static DWORD __stdcall AjDriverThread(LPVOID param) {
         int audioLive = xw_bridge_audio_active();
         int wantPrio = audioLive ? 20 : 9;
         if (wantPrio != curPrio && kt) {
+            if (wantPrio > 9 && kt[0xCA] < (u8)wantPrio) {
+                kt[0xCA] = (u8)wantPrio;
+            }
             KeSetBasePriorityThread(kt, (LONG)(wantPrio - kt[0xC9]));
+            if (wantPrio <= 9) {
+                kt[0xCA] = origCeiling;
+            }
             curPrio = wantPrio;
         }
 
@@ -253,6 +278,10 @@ static DWORD __stdcall AjDriverThread(LPVOID param) {
         xs_poll();
 
         xa_sleep_ms(audioLive ? 1u : 2u);
+    }
+    if (kt && curPrio != 9) {
+        KeSetBasePriorityThread(kt, (LONG)(9 - kt[0xC9]));
+        kt[0xCA] = origCeiling;
     }
     return 0;
 }
@@ -292,12 +321,8 @@ int detour_install(struct detour* d, const char* name, void* target, const void*
 
     memset(&g_ajHookRecs[idx], 0, sizeof(g_ajHookRecs[idx]));
     void* stub = kDetourStubs[idx];
-    if (!InstallChainedTrampoline(target, (void*)hook, stub, DETOUR_TRAMPOLINE_WORDS, g_ajHookRecs[idx])) {
-        InterlockedExchange(&g_ajDetourUsed[idx], 0);
-        xa_log("detour: InstallChainedTrampoline failed for %s (%08x)\n",
-               name ? name : "?", (u32)target);
-        return -XA_EINVAL;
-    }
+    // Publish trampoline metadata BEFORE patching target so a concurrent caller
+    // entering the hook immediately sees a valid d->trampoline pointer.
     d->name = name;
     d->target = (u32*)target;
     d->trampoline = (u32*)stub;
@@ -305,6 +330,16 @@ int detour_install(struct detour* d, const char* name, void* target, const void*
     d->prev_hook = 0;
     d->adopted = 0;
     d->aj_rec = &g_ajHookRecs[idx];
+    BARRIER();
+    if (!InstallChainedTrampoline(target, (void*)hook, stub, DETOUR_TRAMPOLINE_WORDS, g_ajHookRecs[idx])) {
+        d->trampoline = NULL;
+        d->aj_rec = NULL;
+        BARRIER();
+        InterlockedExchange(&g_ajDetourUsed[idx], 0);
+        xa_log("detour: InstallChainedTrampoline failed for %s (%08x)\n",
+               name ? name : "?", (u32)target);
+        return -XA_EINVAL;
+    }
     return 0;
 }
 
@@ -323,17 +358,24 @@ void detour_remove(struct detour* d) {
 int aj_pad_alloc_slot(int is_wireless, u16 vid, u16 pid) {
     for (int i = 0; i < kMaxAjPads; ++i) {
         if (InterlockedCompareExchange(&g_ajSlots[i].allocated, 1, 0) == 0) {
-            InterlockedExchange(&g_ajSlots[i].ready, 0);
-            InterlockedExchange(&g_ajSlots[i].isWireless, is_wireless ? 1 : 0);
-            g_ajSlots[i].vid = vid;
-            g_ajSlots[i].pid = pid;
-            memset(&g_ajSlots[i].pad, 0, sizeof(g_ajSlots[i].pad));
-            g_ajSlots[i].lastGuide = 0;
-            InterlockedExchange(&g_ajSlots[i].guideEdge, 0);
-            InterlockedExchange(&g_ajSlots[i].rumbleLeft, 0);
-            InterlockedExchange(&g_ajSlots[i].rumbleRight, 0);
-            InterlockedExchange(&g_ajSlots[i].rumbleDirty, 0);
-            InterlockedExchange(&g_ajSlots[i].headsetPending, 0);
+            AjSlotState& st = g_ajSlots[i];
+            InterlockedExchange(&st.ready, 0);
+            InterlockedExchange(&st.isWireless, is_wireless ? 1 : 0);
+            st.vid = vid;
+            st.pid = pid;
+            InterlockedIncrement(&st.stateSeq);
+            BARRIER();
+            memset(&st.pad, 0, sizeof(st.pad));
+            BARRIER();
+            InterlockedIncrement(&st.stateSeq);
+            st.lastGuide = 0;
+            st.boundUid = 0;
+            st.boundCtx = 0;
+            InterlockedExchange(&st.guideEdge, 0);
+            InterlockedExchange(&st.rumbleLeft, 0);
+            InterlockedExchange(&st.rumbleRight, 0);
+            InterlockedExchange(&st.rumbleDirty, 0);
+            InterlockedExchange(&st.headsetPending, 0);
             return i;
         }
     }
@@ -342,11 +384,17 @@ int aj_pad_alloc_slot(int is_wireless, u16 vid, u16 pid) {
 
 void aj_pad_free_slot(int slot) {
     if (slot < 0 || slot >= kMaxAjPads) return;
-    InterlockedExchange(&g_ajSlots[slot].ready, 0);
-    InterlockedExchange(&g_ajSlots[slot].guideEdge, 0);
-    InterlockedExchange(&g_ajSlots[slot].headsetPending, 0);
-    memset(&g_ajSlots[slot].pad, 0, sizeof(g_ajSlots[slot].pad));
-    InterlockedExchange(&g_ajSlots[slot].allocated, 0);
+    AjSlotState& st = g_ajSlots[slot];
+    InterlockedExchange(&st.ready, 0);
+    InterlockedExchange(&st.guideEdge, 0);
+    // Cancel pending bind (+1) without dropping a queued headset unbind (-1).
+    InterlockedCompareExchange(&st.headsetPending, 0, 1);
+    InterlockedIncrement(&st.stateSeq);
+    BARRIER();
+    memset(&st.pad, 0, sizeof(st.pad));
+    BARRIER();
+    InterlockedIncrement(&st.stateSeq);
+    InterlockedExchange(&st.allocated, 0);
 }
 
 int xa_xinput_init(void) {
@@ -355,8 +403,13 @@ int xa_xinput_init(void) {
 
 void xa_xinput_shutdown(void) {
     for (int i = 0; i < kMaxAjPads; ++i) {
-        InterlockedExchange(&g_ajSlots[i].ready, 0);
-        memset(&g_ajSlots[i].pad, 0, sizeof(g_ajSlots[i].pad));
+        AjSlotState& st = g_ajSlots[i];
+        InterlockedExchange(&st.ready, 0);
+        InterlockedIncrement(&st.stateSeq);
+        BARRIER();
+        memset(&st.pad, 0, sizeof(st.pad));
+        BARRIER();
+        InterlockedIncrement(&st.stateSeq);
     }
 }
 
@@ -381,10 +434,16 @@ int xa_xinput_bind(int slot) {
 
 void xa_xinput_unbind(int slot) {
     if (slot < 0 || slot >= kMaxAjPads) return;
-    InterlockedExchange(&g_ajSlots[slot].ready, 0);
-    InterlockedExchange(&g_ajSlots[slot].guideEdge, 0);
-    InterlockedExchange(&g_ajSlots[slot].headsetPending, 0);
-    memset(&g_ajSlots[slot].pad, 0, sizeof(g_ajSlots[slot].pad));
+    AjSlotState& st = g_ajSlots[slot];
+    InterlockedExchange(&st.ready, 0);
+    InterlockedExchange(&st.guideEdge, 0);
+    // Cancel pending bind (+1) without dropping a queued headset unbind (-1).
+    InterlockedCompareExchange(&st.headsetPending, 0, 1);
+    InterlockedIncrement(&st.stateSeq);
+    BARRIER();
+    memset(&st.pad, 0, sizeof(st.pad));
+    BARRIER();
+    InterlockedIncrement(&st.stateSeq);
 }
 
 int xa_xinput_bind_headset(int slot, bool connect) {
@@ -447,6 +506,11 @@ bool xa_xinput_take_rumble(int slot, u8* left, u8* right) {
     return true;
 }
 
+int xa_xinput_impulse_enabled(void) {
+    // Ajuste del Manager: "Gatillos de impulso" (Xbox One / Series por GIP).
+    return Config_GetImpulseTriggers() ? 1 : 0;
+}
+
 int xa_xinput_vibration(int slot) {
     int user = xa_xinput_user(slot);
     if (user < 0 || user > 3 || !Is17559Kernel()) return -1;
@@ -491,7 +555,7 @@ void AmpJack_Initialize(bool safeMode) {
     KeInitializeEvent(&g_ajXamEvent, 1 /* SynchronizationEvent */, FALSE);
 
     int xwErr = xw_bridge_init();
-    int xaErr = xa_bridge_init();
+    int xaErr = (xwErr == 0) ? xa_bridge_init() : xwErr;
     xf_init();
     xq_init();
     xsv_init();
@@ -557,24 +621,24 @@ void AmpJack_Shutdown() {
     if (InterlockedExchange(&g_ajInited, 0) == 0)
         return;
 
+    LONG hadHooks = InterlockedExchange(&g_ajHooksEnabled, 0);
+    xg_quiesce();
     InterlockedExchange(&g_ajStopRequested, 1);
     KeSetEvent(&g_ajXamEvent, 0, FALSE);
 
     if (g_ajDriverThread) {
-        LONGLONG t = -500LL * 10000LL;
-        KeWaitForSingleObject(g_ajDriverThread, 0, 0, FALSE, &t);
+        WaitForSingleObject(g_ajDriverThread, 500);
         NtClose(g_ajDriverThread);
         g_ajDriverThread = NULL;
     }
     if (g_ajXamThread) {
-        LONGLONG t = -500LL * 10000LL;
-        KeWaitForSingleObject(g_ajXamThread, 0, 0, FALSE, &t);
+        WaitForSingleObject(g_ajXamThread, 500);
         NtClose(g_ajXamThread);
         g_ajXamThread = NULL;
     }
     InterlockedExchange(&g_ajThreadsRunning, 0);
 
-    if (InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0) != 0) {
+    if (hadHooks != 0) {
         hud_shutdown();
         xv_shutdown();
     }
@@ -586,7 +650,12 @@ void AmpJack_Shutdown() {
 }
 
 bool AmpJack_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDesc) {
-    if (!InterlockedCompareExchange(&g_ajInited, 0, 0) || !devDesc)
+    // En Modo Seguro el hilo worker (AjDriverThread) no arranca, asi que no hay
+    // quien atienda GIP/MT76. Si reclamaramos igual, el mando quedaria reclamado
+    // y abandonado. Solo reclamar cuando el driver esta iniciado Y el hilo activo.
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0) ||
+        !InterlockedCompareExchange(&g_ajThreadsRunning, 0, 0) ||
+        !devDesc)
         return false;
 
     const u16 vid = (u16)(devDesc[8] | (devDesc[9] << 8));
@@ -640,6 +709,24 @@ void AmpJack_RemoveDevice(void* deviceNode) {
         if (InterlockedDecrement(&g_ajAttachedCount) < 0) InterlockedExchange(&g_ajAttachedCount, 0);
         xw_bridge_remove_device(deviceNode);
     }
+}
+
+extern "C" int aj_pad_of_xinput_ctx(u32 ctx) {
+    if (ctx == 0) return -1;
+    for (int i = 0; i < kMaxAjPads; ++i) {
+        if (g_ajSlots[i].boundCtx == ctx)
+            return i;
+        u32 uid = 0, sctx = 0;
+        if (Xv_GetSlotUidAndCtx(XV_SRC_AMPJACK, (u8)i, &uid, &sctx) && sctx == ctx)
+            return i;
+    }
+    return -1;
+}
+
+extern "C" int AmpJack_IsIsochActive(void) {
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
+        return 0;
+    return xw_bridge_audio_active();
 }
 
 extern "C" int aj_has_any_device(void) {

@@ -43,6 +43,7 @@
  * mictest_360.c (voice_priv.h).
  */
 #include <stdlib.h>
+#include <string.h>
 #include <xecore/xboxkrnl.h>
 
 #include "../core/gip.h" /* GIP_VOL_*: the headset's own volume settings */
@@ -216,11 +217,29 @@ typedef void (*close_t)(u32 *ctx);
 
 /* ---- small helpers -------------------------------------------------------------------------- */
 
+#ifdef __cplusplus
+extern "C" int aj_pad_of_xinput_ctx(u32 ctx);
+#else
+extern int aj_pad_of_xinput_ctx(u32 ctx);
+#endif
+
+#define AJ_XV_CTX_MIN 0x10000008u
+#define AJ_XV_CTX_MAX 0x1000000Bu
+
+static bool is_anylink_xv_tag(u32 tag)
+{
+	return tag >= AJ_XV_CTX_MIN && tag <= AJ_XV_CTX_MAX;
+}
+
 static int pad_of_tag(u32 tag)
 {
-	u32 i = tag - XV_TAG_BASE;
-
-	return i < PADS ? (int)i : -1;
+	int mapped_pad = aj_pad_of_xinput_ctx(tag);
+	if (mapped_pad >= 0 && mapped_pad < PADS)
+		return mapped_pad;
+	{
+		u32 i = tag - XV_TAG_BASE;
+		return i < PADS ? (int)i : -1;
+	}
 }
 
 static u32 lock(void)
@@ -266,6 +285,49 @@ static bool mapped(const void *p, u32 n)
 		if (!MmIsAddressValid((void *)(a + off)))
 			return false;
 	return MmIsAddressValid((void *)(a + n - 1));
+}
+
+/* LDR_DATA_TABLE_ENTRY hasta la ruta completa del modulo. El handle del
+ * titulo apunta a esta estructura; permite distinguir un dashboard real de
+ * un juego sin recurrir a una espera de tiempo insegura. */
+struct xv_ldr_entry {
+	u32 links[6];
+	void *nt_headers;
+	u8 *image_base;
+	u32 image_size;
+	u16 full_name_length;
+	u16 full_name_max;
+	const u16 *full_name;
+};
+
+static bool dashboard_title(void)
+{
+	static const char *const names[] = {
+		"aurora.xex", "dashlaunch", "dash_launch", "xexmenu",
+		"freestyle", "fsd", "nxe", "dash.xex"
+	};
+	struct xv_ldr_entry *e = (struct xv_ldr_entry *)cur_title();
+	char path[260];
+	u16 chars, i;
+
+	if (!e)
+		return true; /* todavia no hay titulo: el loader/dashboard esta tomando el control */
+	if (!mapped(e, sizeof(*e)) || !e->full_name || !e->full_name_length ||
+	    e->full_name_length > 519 || !mapped(e->full_name, e->full_name_length))
+		return false;
+	chars = e->full_name_length / 2;
+	if (chars > 255)
+		chars = 255;
+	for (i = 0; i < chars; i++) {
+		u16 c = e->full_name[i];
+		path[i] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) :
+		          ((c > 0 && c < 256) ? (char)c : '?');
+	}
+	path[chars] = 0;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		if (strstr(path, names[i]))
+			return true;
+	return false;
 }
 
 /* whether a queued packet may still be written: its title is the running one, and the
@@ -445,8 +507,11 @@ u32 XvPresentHook(u32 *ctx)
 	u32 irql, r;
 
 	g_xv.calls_present++;
-	if (pad < 0)
+	if (pad < 0) {
+		if (is_anylink_xv_tag(tag))
+			return 0;
 		return ((present_t)d_present.trampoline)(ctx);
+	}
 	irql = lock();
 	g_xv.our_present++;
 	g_xv.pads[pad].present_calls++;
@@ -514,6 +579,8 @@ long XvSubmitHook(u32 *ctx, u32 dir, u32 *pkt)
 
 	g_xv.calls_submit++;
 	if (pad < 0) {
+		if (is_anylink_xv_tag(tag))
+			return (long)ST_NO_HEADSET;
 		u32 now = now32(), owner = owner_now();
 		int i;
 
@@ -641,7 +708,7 @@ void XvCloseHook(u32 *ctx)
 	event(pad >= 0 ? 0x103 : 3, tag, 0, n, 0, 0);
 	unlock(irql);
 	/* ours: nothing of XAM's nodes or event is used, nothing to wait for */
-	if (pad < 0)
+	if (pad < 0 && !is_anylink_xv_tag(tag))
 		((close_t)d_close.trampoline)(ctx);
 }
 
@@ -1367,7 +1434,14 @@ void xv_poll(void)
 		 * (unless nothing is patched: hooks_inherited) */
 		int use = hooks_inherited() ? 0 : voice_in_use();
 
-		if (use == 0) {
+		if (use == 0 && cur_title() != 0 && !dashboard_title()) {
+			/* Nunca parchear XVoiced con un juego activo. El nombre real del
+			 * modulo permite instalar desde Aurora/DashLaunch/NXE sin usar una
+			 * gracia de tiempo que tambien podria dispararse dentro de un juego. */
+			if (!g_install_deferred++)
+				xa_log("voice: non-dashboard title %08x: hooks deferred\n", cur_title());
+			g_install_retry = now + 2000;
+		} else if (use == 0) {
 			install_hooks();
 		} else if (use < 0) {
 			g_hooks_tried = 1;

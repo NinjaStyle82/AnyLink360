@@ -90,6 +90,10 @@ struct AnyLinkConfig {
     // Interfaz del Manager: modo simple por defecto; el avanzado muestra
     // diagnostico y opciones tecnicas.
     bool managerAdvanced;
+    // Vibracion: 0..100 % aplicado a los motores de todos los mandos (0 = silencio).
+    u8 vibrationScale;
+    // Gatillos de impulso (Xbox One/Series por GIP): true = activados.
+    bool impulseTriggers;
     char lastDeviceAddress[18]; // "AA:BB:CC:DD:EE:FF"
     int savedDeviceCount;
     SavedBtDevice savedDevices[kMaxSavedBtDevices];
@@ -110,3 +114,10 @@ void RemoveBootLock(const char* appsDir);
 bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig);
 bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config);
 void ResetDefaultConfig(AnyLinkConfig& outConfig);
+
+// Accesos en caliente (hilo pasivo) a los ajustes de vibracion/impulso, usados por
+// Xv_Tick() y por el motor de rumble de AmpJack.
+void Config_SetVibrationScale(u8 percent);
+u8   Config_GetVibrationScale();
+void Config_SetImpulseTriggers(bool enabled);
+bool Config_GetImpulseTriggers();

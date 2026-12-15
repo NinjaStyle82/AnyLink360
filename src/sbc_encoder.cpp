@@ -149,9 +149,11 @@ void SbcEncoder::Reset() {
 
 void SbcEncoder::Configure(int sampleRateHz, u8 bitpool, bool jointStereo) {
     EnsureSbcTablesInit();
-    m_sampleRate  = (sampleRateHz == 44100) ? 44100 : 48000;
+    if (sampleRateHz == 32000)      m_sampleRate = 32000;
+    else if (sampleRateHz == 44100) m_sampleRate = 44100;
+    else                            m_sampleRate = 48000;
     m_jointStereo = jointStereo;
-    if (bitpool < 16u) bitpool = 16u;
+    if (bitpool < 2u)  bitpool = 2u;
     if (bitpool > 53u) bitpool = 53u;
     m_bitpool = bitpool;
     // Fórmula A2DP 12.9 (16 bloques, 8 subbandas, 2 canales):
@@ -294,7 +296,7 @@ u16 SbcEncoder::EncodeFrameFromPcm16(const short* pcmStereo16, u8* outFrame, u16
     }
 
     // 3. Asignación de bits Loudness (A2DP Spec 12.6.3 - Stereo)
-    const int freqIdx = (m_sampleRate == 44100) ? 2 : 3;
+    const int freqIdx = (m_sampleRate == 32000) ? 1 : ((m_sampleRate == 44100) ? 2 : 3);
     int bitneed[kSbcChannels][kSbcSubbands];
     int maxBitneed = 0;
 
@@ -364,9 +366,12 @@ u16 SbcEncoder::EncodeFrameFromPcm16(const short* pcmStereo16, u8* outFrame, u16
     }
     for (int s = 0; s < kSbcSubbands && bitcount < static_cast<int>(m_bitpool); ++s) {
         for (int ch = 0; ch < kSbcChannels && bitcount < static_cast<int>(m_bitpool); ++ch) {
-            if (bits[ch][s] < 16) {
+            if (bits[ch][s] >= 2 && bits[ch][s] < 16) {
                 ++bits[ch][s];
                 ++bitcount;
+            } else if (bits[ch][s] == 0 && bitcount + 2 <= static_cast<int>(m_bitpool)) {
+                bits[ch][s] = 2;
+                bitcount += 2;
             }
         }
     }

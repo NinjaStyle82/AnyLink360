@@ -1,5 +1,5 @@
-﻿# ============================================================================
-#  AnyLink 360 v3.0 — Windows Installer
+# ============================================================================
+#  AnyLink 360 v4.0 - Windows Installer
 # ----------------------------------------------------------------------------
 #  Installs the AnyLink 360 plugin + Manager onto an Xbox 360 internal HDD,
 #  either from a drive mounted on the PC or over FTP.
@@ -42,7 +42,7 @@ function Write-Err  { param([string]$m) Write-Host "  [XX] $m" -ForegroundColor 
 
 Write-Host ""
 Write-Host "======================================================" -ForegroundColor Magenta
-Write-Host "  AnyLink 360 v3.0  —  Windows Installer"             -ForegroundColor Magenta
+Write-Host "  AnyLink 360 v4.0  -  Windows Installer"             -ForegroundColor Magenta
 Write-Host "======================================================" -ForegroundColor Magenta
 Write-Host ""
 
@@ -156,6 +156,10 @@ function Copy-ToXbox {
         $s = $ftp.GetRequestStream()
         $s.Write($bytes, 0, $bytes.Length)
         $s.Close()
+        # Consumir la respuesta (226) para cerrar la conexion de control; sin esto
+        # las peticiones FTP posteriores pueden colgarse o reutilizar una conexion mala.
+        $r = $ftp.GetResponse()
+        $r.Close()
     }
 }
 
@@ -300,7 +304,7 @@ Write-Step "Cleaning old installation files (clean install)..."
 foreach ($op in @("AnyLink360.xex", "Plugins/AnyLink360.xex", "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex", "BT360.xex", "Plugins/BT360.xex")) {
     Remove-XboxFile $op
 }
-foreach ($cf in @("config.ini", "remap.ini", "kbm.ini", "title_gate.ini", "title_seen.ini", "xw.ini", "xw.presets", "AnyLink360.log", "manager.log", "bt360.ini", "bt360.log")) {
+foreach ($cf in @("config.ini", "remap.ini", "kbm.ini", "title_gate.ini", "title_seen.ini", "xw.ini", "xw.presets", "AnyLink360.log", "AnyLink360.log.old", "manager.log", "manager.log.old", "bt360.ini", "bt360.log", "boot.lock", "seen_titles.txt")) {
     Remove-XboxFile ("Apps/AnyLink 360/" + $cf)
 }
 foreach ($mf in @("default.xex", "nxeart", "manager.log", "aurora_assets/GCFFFF3601.asset", "aurora_assets/BKFFFF3601.asset", "aurora_assets/GLFFFF3601.asset")) {
@@ -454,6 +458,15 @@ plugin1 = Hdd:\AnyLink360.xex
 "@
     Write-Warn "No launch.ini found; created a minimal one with AnyLink360.xex in slot 1."
 } else {
+    # Recordar el slot actual de AnyLink/BT360 para no moverlo de posicion.
+    $existingSlot = $null
+    foreach ($ln in ($launch -split "`r?`n")) {
+        if ($ln -match '(?i)^\s*plugin\s*([1-5])\s*=\s*(.*)$') {
+            $slotNum = [int]$Matches[1]
+            $slotVal = $Matches[2]
+            if ($slotVal -match '(?i)AnyLink360|BT360\.xex') { $existingSlot = $slotNum; break }
+        }
+    }
     # Strip any old AnyLink360 or BT360.xex entries so there are no stale/duplicate slots
     $cleanedLines = @()
     foreach ($ln in ($launch -split "`r?`n")) {
@@ -461,10 +474,12 @@ plugin1 = Hdd:\AnyLink360.xex
         $cleanedLines += $ln
     }
     $launch = ($cleanedLines -join "`r`n")
-    # Find a free plugin slot (plugin1..plugin5)
-    $freeSlot = $null
-    for ($i = 1; $i -le 5; $i++) {
-        if ($launch -notmatch "(?im)^\s*plugin$i\s*=") { $freeSlot = $i; break }
+    # Reutilizar el slot anterior; si no, el primer libre (plugin1..plugin5)
+    $freeSlot = $existingSlot
+    if (-not $freeSlot) {
+        for ($i = 1; $i -le 5; $i++) {
+            if ($launch -notmatch "(?im)^\s*plugin$i\s*=") { $freeSlot = $i; break }
+        }
     }
     if ($freeSlot) {
         if ($launch -match '(?m)^\[Plugins\]') {
@@ -474,19 +489,20 @@ plugin1 = Hdd:\AnyLink360.xex
         }
         Write-Ok "Registered AnyLink360.xex in plugin slot $freeSlot."
     } else {
-        Write-Warn "No free plugin slot (plugin1..plugin5 all in use). Add this line manually:"
-        Write-Warn "  [Plugins]"
-        Write-Warn "  pluginN = Hdd:\AnyLink360.xex"
+        Write-Err "No free plugin slot (plugin1..plugin5 all in use). Installation aborted:"
+        Write-Err "free a slot in launch.ini and run the installer again."
+        exit 1
     }
 }
 
 # Write launch.ini back
 if ($launch) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     if ($mode -eq "drive") {
-        [System.IO.File]::WriteAllText((Join-Path $destRoot "launch.ini"), $launch)
+        [System.IO.File]::WriteAllText((Join-Path $destRoot "launch.ini"), $launch, $utf8NoBom)
     } else {
         $tmp = [System.IO.Path]::GetTempFileName()
-        [System.IO.File]::WriteAllText($tmp, $launch)
+        [System.IO.File]::WriteAllText($tmp, $launch, $utf8NoBom)
         $uri = "ftp://$FtpHost/launch.ini"
         $ftp = [System.Net.FtpWebRequest]::Create($uri)
         $ftp.Method = [System.Net.WebRequestMethods+Ftp]::UploadFile
@@ -495,6 +511,7 @@ if ($launch) {
         $bytes = [System.IO.File]::ReadAllBytes($tmp)
         $ftp.ContentLength = $bytes.Length
         $s = $ftp.GetRequestStream(); $s.Write($bytes, 0, $bytes.Length); $s.Close()
+        $r = $ftp.GetResponse(); $r.Close()
         Remove-Item $tmp -Force
     }
 }

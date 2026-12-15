@@ -110,7 +110,9 @@ void xr_service(int pad, struct gip_client *gc, u32 title)
 		g_xr.requests++;
 	g_xr.zeroed += (u32)o.zeroed;
 	if (o.act == XR_ACT_SEND) {
-		gip_set_rumble(gc, o.l, o.r, o.l, o.r);
+		/* Gatillos de impulso (Xbox One/Series): el Manager puede apagarlos. */
+		const int imp = xa_xinput_impulse_enabled();
+		gip_set_rumble(gc, o.l, o.r, imp ? o.l : 0, imp ? o.r : 0);
 	} else if (o.act == XR_ACT_RESEND) {
 		gip_set_rumble(gc, 0, 0, 0, 0);
 		gip_rumble_resend(gc);

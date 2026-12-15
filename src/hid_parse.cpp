@@ -240,6 +240,11 @@ bool Hid_IsKnownGipController(u16 vid, u16 pid) {
     }
 }
 
+bool Hid_IsXbox360HidPad(u16 vid, u16 pid) {
+    if (vid != 0x045Eu) return false;
+    return pid == 0x028Eu || pid == 0x02B8u;
+}
+
 bool Hid_LookupProfile(u16 vid, u16 pid, HidProfile& out) {
     memset(&out, 0, sizeof(out));
     out.brand = HID_BRAND_GENERIC;
@@ -1297,6 +1302,12 @@ bool DecodeGameCube(const u8* data, u16 dataLen, HidPadState& pad) {
 // XInput USB estandar (0xFF/0x5D/0x01): reporte 0x00, len=0x14 (20 bytes).
 bool DecodeXInput(const u8* report, u16 len, HidPadState& pad) {
     if (!report || len < 14u) return false;
+    // Algunos receptores HID (clones del mando 360) anteponen el Report ID
+    // 0x01 al paquete XInput completo (00 14 ...). Se ignora ese byte.
+    if (len >= 21u && report[0] == 0x01u && report[1] == 0x00u && report[2] == 0x14u) {
+        ++report;
+        --len;
+    }
     if (report[0] != 0x00u || report[1] != 0x14u) return false;
 
     const u16 wButtons = static_cast<u16>(
@@ -1596,9 +1607,7 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
     // Microsoft: usar el layout nativo (ejes signed con Y positivo arriba)
     // antes del decodificador generico, que negaria Y por convencion HID.
     if (info.vid == 0x045Eu && report && len >= 2u) {
-        if (report[0] == 0x00u && len >= 14u) {
-            if (DecodeXInput(report, len, pad)) return true;
-        }
+        if (DecodeXInput(report, len, pad)) return true;
         if (report[0] == 0x20u) {
             if (DecodeXboxGipInternal(report, len, pad)) return true;
         }
@@ -1631,6 +1640,19 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
     u16 dataLen = 0;
     const u8 rid = ReportIdOf(info, report, len, data, dataLen);
     if (rid == 0xFF || !data || dataLen == 0) return false;
+
+    // Si el reporte no corresponde a ningun campo declarado para ese Report ID
+    // (p. ej. un HID compuesto enviando su reporte de teclado), no tocar el
+    // estado del mando: convertirlo en "todo suelto" hacia parpadear botones.
+    bool anyField = false;
+    for (int i = 0; i < info.fieldCount; ++i) {
+        const HidField& f = info.fields[i];
+        if (f.reportType != 0 || f.reportId != rid) continue;
+        if (f.flags & HID_FIELD_CONSTANT) continue;
+        anyField = true;
+        break;
+    }
+    if (!anyField) return false;
 
     AxisCollect a;
     CollectFields(info, data, dataLen, rid, a);
@@ -1723,6 +1745,7 @@ bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
     memset(&kb, 0, sizeof(kb));
     u8 keys[6];
     int keyCount = 0;
+    bool matched = false;
     const int maxBytes = (dataLen < HID_MAX_REPORT_BYTES) ? static_cast<int>(dataLen) : HID_MAX_REPORT_BYTES;
 
     for (int i = 0; i < info.fieldCount; ++i) {
@@ -1732,6 +1755,9 @@ bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
         if (f.bitSize == 0 || f.bitSize > 32) continue;
         const int byteNeeded = (f.bitOffset + f.bitSize + 7) / 8;
         if (byteNeeded > maxBytes) continue;
+        // Solo campos propios de teclado (pagina de uso 0x07 o arrays de usages).
+        if (!(f.flags & HID_FIELD_ARRAY) && f.usagePage != 0x07u) continue;
+        matched = true;
 
         if (f.flags & HID_FIELD_ARRAY) {
             for (u32 s = 0; s < 6u; ++s) {
@@ -1758,6 +1784,7 @@ bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,
     kb.keyCount = static_cast<u8>(keyCount);
     kb.lastKey = (keyCount > 0) ? keys[0] : 0;
     kb.valid = 1;
+    if (!matched) return false;
     return true;
 }
 
@@ -1770,6 +1797,7 @@ bool Hid_DecodeMouse(const HidDeviceInfo& info, const u8* report, u16 len,
     if (rid == 0xFF || !data || dataLen == 0) return false;
 
     memset(&ms, 0, sizeof(ms));
+    bool matched = false;
     const int maxBytes = (dataLen < HID_MAX_REPORT_BYTES) ? static_cast<int>(dataLen) : HID_MAX_REPORT_BYTES;
     for (int i = 0; i < info.fieldCount; ++i) {
         const HidField& f = info.fields[i];
@@ -1781,15 +1809,17 @@ bool Hid_DecodeMouse(const HidDeviceInfo& info, const u8* report, u16 len,
         const u32 raw = GetBits(data, f.bitOffset, f.bitSize);
         const int val = SignExtend(raw, f.bitSize);
         if (f.usagePage == 0x01u) {
-            if (f.usage == 0x30u) ms.deltaX = static_cast<short>(val);
-            else if (f.usage == 0x31u) ms.deltaY = static_cast<short>(-val);
-            else if (f.usage == 0x38u) ms.wheel = static_cast<short>(val);
+            if (f.usage == 0x30u) { ms.deltaX = static_cast<short>(val); matched = true; }
+            else if (f.usage == 0x31u) { ms.deltaY = static_cast<short>(-val); matched = true; }
+            else if (f.usage == 0x38u) { ms.wheel = static_cast<short>(val); matched = true; }
         } else if (f.usagePage == 0x09u) {
+            matched = true;
             if (f.usage >= 1u && f.usage <= 16u && val != 0) {
                 ms.buttons |= static_cast<u16>(1u << (f.usage - 1u));
             }
         }
     }
+    if (!matched) return false;
     ms.valid = 1;
     return true;
 }

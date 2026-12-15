@@ -37,6 +37,10 @@ public:
     bool SetSwapAB(unsigned long enabled);
     bool SetLsToDpad(unsigned long enabled);
     bool GetLsToDpad(bool& outEnabled);
+    bool SetVibrationScale(unsigned long percent);
+    bool GetVibrationScale(unsigned long& outPercent);
+    bool SetImpulseTriggers(unsigned long enabled);
+    bool GetImpulseTriggers(bool& outEnabled);
     bool GetRemapExt(AnyLinkRemapExt& outExt);
     bool SetLanguage(unsigned long language);
     bool SetTheme(unsigned long theme);
@@ -128,4 +132,8 @@ private:
     FnUlong      m_pSetGuideSuppress;
     FnUlong      m_pSetLsToDpad;
     FnNoArg      m_pGetLsToDpad;
+    FnUlong      m_pSetVibrationScale;
+    FnNoArg      m_pGetVibrationScale;
+    FnUlong      m_pSetImpulseTriggers;
+    FnNoArg      m_pGetImpulseTriggers;
 };

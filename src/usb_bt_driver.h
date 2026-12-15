@@ -169,7 +169,7 @@ public:
     bool IsAdapterReady() const;
     bool IsScanning() const;
 
-    void GetAdapterInfo(BtAdapterInfo& outInfo) const;
+void GetAdapterInfo(BtAdapterInfo& outInfo) const;
     int  GetDiscoveredDevices(BtDiscoveredDevice* outList, int maxCount) const;
     int  GetDiscoveredCount() const;
 
@@ -187,3 +187,17 @@ private:
     bool          m_bootGuardEnabled;
     unsigned int  m_bootGuardSeconds;
 };
+
+// Serializador USBD en el procesador DPC de USBD (kernel 17559).
+// USBD no usa locks internos: cualquier llamada desde un hilo pasivo debe
+// encolarse en el DPC del procesador de USBD para evitar corrupcion de listas
+// cuando corren simultaneamente audio BT, mandos BT y dispositivos USB HID.
+void UsbdDpc_QueueAsync(void* dev, void* trb);
+void UsbdDpc_CancelAsync(void* trb);
+void UsbdDpc_CloseEndpoint(void* dev, void* trb, bool isDefault);
+void UsbdDpc_RemoveComplete(void* dev);
+void UsbdDpc_DrainFromDpc();
+
+// BD_ADDR local del adaptador BT (wire order: outAddr[5]..outAddr[0] es la MAC
+// legible AA:BB:CC:DD:EE:FF). Devuelve false si aun no se conoce (adaptador no listo).
+bool BtDriver_GetLocalBdAddr(u8 outAddr[6]);

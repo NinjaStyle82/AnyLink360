@@ -75,6 +75,10 @@ bool UsbFilter_ShouldClaim(
     if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u) {
         return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID y XID si pasan
     }
+    // Clones HID del mando 360 (045E:028E/02B8): su receptor tambien declara
+    // audio (jack de auriculares), pero la interfaz HID del mando debe
+    // reclamarse. El mando 360 real usa la interfaz XInput nativa y no llega aqui.
+    const bool x360HidPad = (ifClass == 0x03u) && Hid_IsXbox360HidPad(vid, pid);
     if (vid == 0x057Eu && pid == 0x2009u && ifNumber != 0u) return false; // Switch Pro fantasma
 
     if (devClass == 0x08u || ifClass == 0x08u) return false; // almacenamiento
@@ -82,7 +86,9 @@ bool UsbFilter_ShouldClaim(
     if (devClass == 0xEFu && !isXinput && !isGip && ifClass != 0x03u) return false; // composite IAD
     if (devClass == 0x01u || ifClass == 0x01u) return false; // audio USB
     if (ifClass == 0xE0u) return false; // Bluetooth HCI
-    if (isNotedAudio) return false;
+    if (isNotedAudio && !(Hid_IsXbox360HidPad(vid, pid) && ifClass == 0x03u)) {
+        return false; // casco/DAC compuesto; el mando 360 por HID si se reclama
+    }
 
     if (isXinput) {
         // UsbdSecPatch activo hace que el sistema maneje XInput NATIVO (mandos
@@ -94,6 +100,7 @@ bool UsbFilter_ShouldClaim(
     }
 
     if (!isXinput && !isGip && !isXid) {
+        if (x360HidPad) return true; // mando 360 por HID (receptor clon)
         const bool isKbm = ((ifSubClass == 0x01u || ifSubClass == 0x00u) &&
                             (ifProtocol == 0x01u || ifProtocol == 0x02u));
         if (isKbm) {

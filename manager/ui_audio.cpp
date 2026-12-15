@@ -25,6 +25,7 @@ bool UiAudio_LoadWavMono48k(const char* path, short* dst, unsigned int maxSample
     unsigned int rate = 0;
     unsigned int dataSize = 0;
     long dataPos = -1;
+    bool hasFmt = false;
 
     unsigned char chunk[8];
     while (fread(chunk, 1, 8, f) == 8) {
@@ -32,6 +33,7 @@ bool UiAudio_LoadWavMono48k(const char* path, short* dst, unsigned int maxSample
                                 (static_cast<unsigned int>(chunk[5]) << 8) |
                                 (static_cast<unsigned int>(chunk[6]) << 16) |
                                 (static_cast<unsigned int>(chunk[7]) << 24);
+        const unsigned int paddedSz = sz + (sz & 1u);
         if (memcmp(chunk, "fmt ", 4) == 0) {
             unsigned char fmt[16];
             if (sz < 16 || fread(fmt, 1, 16, f) != 16) break;
@@ -44,18 +46,21 @@ bool UiAudio_LoadWavMono48k(const char* path, short* dst, unsigned int maxSample
                 fclose(f);
                 return false;
             }
-            const long remain = static_cast<long>(sz) - 16;
+            hasFmt = true;
+            const long remain = static_cast<long>(paddedSz) - 16;
             if (remain > 0) fseek(f, remain, SEEK_CUR);
+            if (dataPos >= 0) break;
         } else if (memcmp(chunk, "data", 4) == 0) {
             dataSize = sz;
             dataPos = ftell(f);
-            break;
+            if (hasFmt) break;
+            fseek(f, static_cast<long>(paddedSz), SEEK_CUR);
         } else {
-            fseek(f, static_cast<long>(sz), SEEK_CUR);
+            fseek(f, static_cast<long>(paddedSz), SEEK_CUR);
         }
     }
 
-    if (dataPos < 0 || dataSize == 0) {
+    if (!hasFmt || channels < 1 || channels > 2 || dataPos < 0 || dataSize == 0) {
         fclose(f);
         return false;
     }
@@ -64,18 +69,22 @@ bool UiAudio_LoadWavMono48k(const char* path, short* dst, unsigned int maxSample
     if (frames > maxSamples) frames = maxSamples;
 
     fseek(f, dataPos, SEEK_SET);
-    short tmp[2048];
+    unsigned char raw[4096];
     unsigned int readFrames = 0;
     while (readFrames < frames) {
         unsigned int chunkFrames = frames - readFrames;
         if (chunkFrames > 1024) chunkFrames = 1024;
         const unsigned int want = chunkFrames * static_cast<unsigned int>(channels) * 2u;
-        if (fread(tmp, 1, want, f) != want) break;
+        if (fread(raw, 1, want, f) != want) break;
         for (unsigned int i = 0; i < chunkFrames; ++i) {
-            short s = tmp[i * channels];
+            const unsigned char* p = raw + i * static_cast<unsigned int>(channels) * 2u;
+            // WAV PCM is little-endian; decode explicitly to host big-endian short for Xbox 360 XAudio2.
+            short s = static_cast<short>(static_cast<unsigned short>(p[0]) |
+                                         (static_cast<unsigned short>(p[1]) << 8));
             if (channels == 2) {
-                const int l = tmp[i * 2];
-                const int r = tmp[i * 2 + 1];
+                const int l = s;
+                const int r = static_cast<short>(static_cast<unsigned short>(p[2]) |
+                                                 (static_cast<unsigned short>(p[3]) << 8));
                 s = static_cast<short>((l + r) / 2);
             }
             dst[readFrames + i] = s;

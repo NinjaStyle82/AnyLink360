@@ -132,6 +132,8 @@ struct BtHidSlot {
     u16  lastRightMotor;
     u32  readyElapsedMs;
     u32  lastRumbleMs;
+    u8   switchFull;      // ya llego algun informe 0x30 (modo completo)
+    u32  switchRetryMs;   // ultimo reintento del subcomando 0x03 0x30
 
     volatile LONG guideLatched;
     volatile LONG targetLeftMotor;
@@ -760,9 +762,13 @@ static void SendSlotRumbleNow(BtHidSlot& s, u16 left, u16 right, u8 playerIdx) {
     }
 }
 
-static void SendSwitchProSubcmd(BtHidSlot& s, u8 subcmd, u8 arg) {
-    if (!g_tr.sendL2capData || s.intrDcid == 0u) return;
-    u8 pkt[13];
+static bool SendSwitchProSubcmd(BtHidSlot& s, u8 subcmd, u8 arg) {
+    if (!g_tr.sendL2capData || s.intrDcid == 0u) return false;
+    // Reporte de salida 0x01 de Switch sobre HID Bluetooth: 0xA2 + report id +
+    // 49 bytes del reporte (contador, 8 rumble, subcomando, dato y relleno).
+    // Enviarlo de 13 bytes hacia que el Pro Controller ignorara el subcomando y
+    // siguiera en modo simple 0x3F (entradas erroneas y sticks inertes).
+    u8 pkt[50];
     memset(pkt, 0, sizeof(pkt));
     pkt[0]  = 0xA2u;
     pkt[1]  = 0x01u;
@@ -771,7 +777,7 @@ static void SendSwitchProSubcmd(BtHidSlot& s, u8 subcmd, u8 arg) {
     pkt[7]  = 0x00u; pkt[8]  = 0x01u; pkt[9]  = 0x40u; pkt[10] = 0x40u;
     pkt[11] = subcmd;
     pkt[12] = arg;
-    g_tr.sendL2capData(s.aclHandle, s.intrDcid, pkt, sizeof(pkt));
+    return g_tr.sendL2capData(s.aclHandle, s.intrDcid, pkt, sizeof(pkt));
 }
 
 // True si el slot corresponde a un DualShock 3 real o a un mando generico
@@ -807,9 +813,13 @@ static void SendFamilyHandshake(BtHidSlot& s) {
         g_tr.sendL2capData(s.aclHandle, s.ctrlDcid, kDs5Feat, sizeof(kDs5Feat));
     } else if (s.info.family == HID_FAMILY_SWITCH_PRO && s.intrDcid != 0u) {
         const LONG tp = InterlockedCompareExchange(&s.targetPlayer, 0, 0);
-        SendSwitchProSubcmd(s, 0x48u, 0x01u); // habilitar vibracion
-        SendSwitchProSubcmd(s, 0x03u, 0x30u); // reportes completos 0x30
-        SendSwitchProSubcmd(s, 0x30u, static_cast<u8>(1u << (tp & 3))); // LED jugador
+        bool ok = SendSwitchProSubcmd(s, 0x48u, 0x01u); // habilitar vibracion
+        if (!SendSwitchProSubcmd(s, 0x03u, 0x30u)) ok = false; // reportes completos 0x30
+        if (!SendSwitchProSubcmd(s, 0x30u, static_cast<u8>(1u << (tp & 3)))) ok = false; // LED jugador
+        if (!ok) {
+            // los creditos ACL pueden estar llenos (A2DP activo): se reintenta en Tick
+            s.handshakeSent = false;
+        }
     } else if (s.info.family == HID_FAMILY_WII_REMOTE && s.intrDcid != 0u) {
         const LONG tp = InterlockedCompareExchange(&s.targetPlayer, 0, 0);
         const u8 led = static_cast<u8>((1u << (tp & 3)) << 4);
@@ -1037,7 +1047,13 @@ static void ReadPadSnapshot(const BtHidSlot& s, HidPadState& out) {
     for (int i = 0; i < 4; ++i) {
         const LONG s1 = InterlockedCompareExchange(const_cast<volatile LONG*>(&s.padSeq), 0, 0);
         if ((s1 & 1) != 0) continue;
+#ifdef _XBOX
+        __lwsync();
+#endif
         memcpy(&out, &s.pad, sizeof(out));
+#ifdef _XBOX
+        __lwsync();
+#endif
         const LONG s2 = InterlockedCompareExchange(const_cast<volatile LONG*>(&s.padSeq), 0, 0);
         if (s1 == s2) return;
     }
@@ -1050,6 +1066,17 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
 
     const u8* rep = payload + 1;
     const u16 repLen = static_cast<u16>(len - 1u);
+
+    if (s.info.family == HID_FAMILY_SWITCH_PRO) {
+        if (rep[0] == 0x30u) {
+            s.switchFull = 1u; // ya esta en modo completo: sticks de 12 bits
+        } else if (rep[0] == 0x3Fu) {
+            // Reporte simple (solo botones/cruceta, sin sticks). Se ignora
+            // hasta que el subcomando 0x03 0x30 active el modo 0x30; antes se
+            // decodificaba como generico y el mando "se volvia loco".
+            return;
+        }
+    }
 
     if (!s.rawLogged) {
         s.rawLogged = true;
@@ -1095,7 +1122,8 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
             HidKeyboardState kb;
             memset(&kb, 0, sizeof(kb));
             bool ok = Hid_DecodeKeyboard(s.info, rep, repLen, kb);
-            if (!ok) {
+            if (!ok && s.info.kind == HID_KIND_KEYBOARD) {
+                // Boot solo si el dispositivo es un teclado (ver usb_hid.cpp).
                 const u8* b = rep;
                 u16 bl = repLen;
                 if (s.info.hasReportIds && bl > 1u) { b++; bl--; }
@@ -1112,7 +1140,7 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
             HidMouseState ms;
             memset(&ms, 0, sizeof(ms));
             bool ok = Hid_DecodeMouse(s.info, rep, repLen, ms);
-            if (!ok) {
+            if (!ok && s.info.kind == HID_KIND_MOUSE) {
                 const u8* b = rep;
                 u16 bl = repLen;
                 if (s.info.hasReportIds && bl > 1u) { b++; bl--; }
@@ -1125,7 +1153,10 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
                 any = true;
             }
         }
-        if (any) {
+        if (any && s.info.kind != HID_KIND_MULTI) {
+            // En un HID compuesto el mismo paquete puede traer tambien el mando:
+            // se deja seguir la ruta de gamepad (los decodificadores ya ignoran
+            // los reportes que no son de su tipo).
             InterlockedIncrement(&s.reports);
             InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
             return;
@@ -1146,7 +1177,13 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
         }
         s.prevGuide = gNow;
         InterlockedIncrement(&s.padSeq);
+#ifdef _XBOX
+        __lwsync();
+#endif
         memcpy(&s.pad, &st, sizeof(st));
+#ifdef _XBOX
+        __lwsync();
+#endif
         InterlockedIncrement(&s.padSeq);
         InterlockedIncrement(&s.reports);
         InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
@@ -1172,6 +1209,14 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
             s.info.model = HID_MODEL_SWITCH_PRO;
             s.info.protocol = HID_PROTO_SWITCH;
             s.info.hasReportIds = 1u;
+        } else if (rep[0] == 0x3Fu && repLen == 12u) {
+            // Switch Pro en modo simple antes del subcomando 0x03 0x30.
+            s.info.family = HID_FAMILY_SWITCH_PRO;
+            s.info.brand = HID_BRAND_NINTENDO;
+            s.info.model = HID_MODEL_SWITCH_PRO;
+            s.info.protocol = HID_PROTO_SWITCH;
+            s.info.hasReportIds = 1u;
+            return; // no decodificar como generico
         } else if (rep[0] == 0x01u && repLen >= 49u && s.info.brand == HID_BRAND_SONY) {
             s.info.family = HID_FAMILY_PS3;
             s.info.model = HID_MODEL_PS3_DS3;
@@ -1213,7 +1258,13 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
         s.prevGuide = guideNow;
 
         InterlockedIncrement(&s.padSeq);
+#ifdef _XBOX
+        __lwsync();
+#endif
         memcpy(&s.pad, &st, sizeof(st));
+#ifdef _XBOX
+        __lwsync();
+#endif
         InterlockedIncrement(&s.padSeq);
         InterlockedExchange(&s.battery, (knownBatt != 0xFFu) ? knownBatt : st.battery);
         InterlockedIncrement(&s.reports);
@@ -1723,6 +1774,16 @@ void BtHid_Tick(u32 elapsedMs) {
         if (InterlockedCompareExchange(&s.active, 0, 0) == 0) continue;
         if (s.stage == BTHID_STAGE_READY) {
             s.readyElapsedMs += elapsedMs;
+            // Switch Pro: si aun no llega algun informe 0x30 (modo completo),
+            // reintentar el subcomando 0x03 0x30 aunque ya esten llegando los
+            // 0x3F simples. Antes solo se reintentaba si reports==0, y como el
+            // mando manda 0x3F desde el primer instante, nunca se reintentaba.
+            if (s.info.family == HID_FAMILY_SWITCH_PRO && s.intrDcid != 0u && !s.switchFull) {
+                if (s.switchRetryMs == 0u || (now - s.switchRetryMs) >= 1000u) {
+                    s.switchRetryMs = now ? now : 1u;
+                    SendSwitchProSubcmd(s, 0x03u, 0x30u);
+                }
+            }
             if (InterlockedCompareExchange(&s.reports, 0, 0) == 0 &&
                 !s.wakeProbeSent && s.readyElapsedMs >= 1200u) {
                 s.wakeProbeSent = true;

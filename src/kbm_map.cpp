@@ -51,6 +51,39 @@ static void KbmUnlock() {
 #endif
 }
 
+// g_pad se publica con un seqlock: los hooks de XInput pueden ejecutarse a un
+// IRQL donde esperar un spinlock congelaria la consola. Los lectores nunca
+// bloquean; si el snapshot cambia a mitad de copia, reintentan y usan el
+// ultimo valor completo.
+static volatile LONG g_padSeq = 0;
+
+static void PublishPad(const HidPadState& p) {
+#ifdef _XBOX
+    InterlockedIncrement(&g_padSeq);
+#else
+    ++g_padSeq;
+#endif
+    memcpy(&g_pad, &p, sizeof(g_pad));
+#ifdef _XBOX
+    InterlockedIncrement(&g_padSeq);
+#else
+    ++g_padSeq;
+#endif
+}
+
+static void ReadPadSnapshot(HidPadState& out) {
+#ifdef _XBOX
+    for (int i = 0; i < 8; ++i) {
+        const LONG s1 = InterlockedCompareExchange(&g_padSeq, 0, 0);
+        if ((s1 & 1) != 0) continue;
+        memcpy(&out, &g_pad, sizeof(out));
+        const LONG s2 = InterlockedCompareExchange(&g_padSeq, 0, 0);
+        if (s1 == s2) return;
+    }
+#endif
+    memcpy(&out, &g_pad, sizeof(out));
+}
+
 static u32 NowMs() {
 #ifdef _XBOX
     return GetTickCount();
@@ -207,15 +240,22 @@ bool Kbm_Init(const char* appsDir) {
         _snprintf(g_appsDir, sizeof(g_appsDir) - 1, "%s", appsDir);
         g_appsDir[sizeof(g_appsDir) - 1] = '\0';
     }
-    KbmLock();
-    const bool loaded = Kbm_Load(g_appsDir, g_cfg);
+    // El I/O de disco se hace fuera del lock: si un detour de entrada intenta
+    // leer mientras el disco tarda, no se queda esperando indefinidamente.
+    KbmConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    const bool loaded = Kbm_Load(g_appsDir, cfg);
     if (!loaded) {
-        Kbm_ResetDefaults(g_cfg);
-        Kbm_Save(g_appsDir, g_cfg);
+        Kbm_ResetDefaults(cfg);
+        Kbm_Save(g_appsDir, cfg);
     }
+    KbmLock();
+    g_cfg = cfg;
     memset(&g_kb, 0, sizeof(g_kb));
     memset(&g_ms, 0, sizeof(g_ms));
-    memset(&g_pad, 0, sizeof(g_pad));
+    HidPadState zeroPad;
+    memset(&zeroPad, 0, sizeof(zeroPad));
+    PublishPad(zeroPad);
     g_mouseAccumX = g_mouseAccumY = 0;
     g_prevKeyCount = 0;
     g_prevModifiers = 0;
@@ -259,10 +299,7 @@ void Kbm_SetEnabled(bool enabled) {
 }
 
 bool Kbm_IsEnabled() {
-    KbmLock();
-    const bool en = (g_cfg.enabled != 0);
-    KbmUnlock();
-    return en;
+    return (g_cfg.enabled != 0);
 }
 
 void Kbm_SetKey(u8 action, u16 keyUsage) {
@@ -290,7 +327,9 @@ void Kbm_Reset() {
     Kbm_ResetDefaults(g_cfg);
     memset(&g_kb, 0, sizeof(g_kb));
     memset(&g_ms, 0, sizeof(g_ms));
-    memset(&g_pad, 0, sizeof(g_pad));
+    HidPadState zeroPad;
+    memset(&zeroPad, 0, sizeof(zeroPad));
+    PublishPad(zeroPad);
     g_mouseAccumX = g_mouseAccumY = 0;
     g_prevKeyCount = 0;
     g_prevModifiers = 0;
@@ -385,7 +424,10 @@ void Kbm_UpdateMouse(const HidMouseState& ms) {
 void Kbm_NotifyDeviceAttached() {
     KbmLock();
     g_seenDevice = 1;
-    g_pad.valid = 1;
+    HidPadState pad;
+    ReadPadSnapshot(pad);
+    pad.valid = 1;
+    PublishPad(pad);
     ++g_generation;
     KbmUnlock();
 }
@@ -393,10 +435,21 @@ void Kbm_NotifyDeviceAttached() {
 void Kbm_Tick(float dtMs) {
     KbmLock();
     if (!g_cfg.enabled) {
-        memset(&g_pad, 0, sizeof(g_pad));
+        HidPadState zeroPad;
+        memset(&zeroPad, 0, sizeof(zeroPad));
+        PublishPad(zeroPad);
         KbmUnlock();
         return;
     }
+
+    // Copiar la entrada bajo lock y hacer el calculo (float/powf) fuera: el
+    // lock se mantiene el minimo tiempo posible.
+    const KbmConfig cfg = g_cfg;
+    const HidKeyboardState kb = g_kb;
+    const HidMouseState ms = g_ms;
+    int accumX = g_mouseAccumX;
+    int accumY = g_mouseAccumY;
+    KbmUnlock();
 
     HidPadState pad;
     memset(&pad, 0, sizeof(pad));
@@ -405,19 +458,19 @@ void Kbm_Tick(float dtMs) {
 
     // Botones/gatillos/cruceta por acciones.
     for (int i = 0; i < KBM_ACTION_COUNT; ++i) {
-        const bool kOn = KeyDown(g_kb, g_cfg.keyMap[i]);
+        const bool kOn = KeyDown(kb, cfg.keyMap[i]);
         bool mOn = false;
         switch (i) {
-            case KBM_A:   mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_A]); break;
-            case KBM_B:   mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_B]); break;
-            case KBM_X:   mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_X]); break;
-            case KBM_Y:   mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_Y]); break;
-            case KBM_LB:  mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_LB]); break;
-            case KBM_RB:  mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_RB]); break;
-            case KBM_LT:  mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_LT]); break;
-            case KBM_RT:  mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_RT]); break;
-            case KBM_BACK:mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_BACK]); break;
-            case KBM_START:mOn = MouseDown(g_ms, g_cfg.mouseMap[KBM_M_START]); break;
+            case KBM_A:   mOn = MouseDown(ms, cfg.mouseMap[KBM_M_A]); break;
+            case KBM_B:   mOn = MouseDown(ms, cfg.mouseMap[KBM_M_B]); break;
+            case KBM_X:   mOn = MouseDown(ms, cfg.mouseMap[KBM_M_X]); break;
+            case KBM_Y:   mOn = MouseDown(ms, cfg.mouseMap[KBM_M_Y]); break;
+            case KBM_LB:  mOn = MouseDown(ms, cfg.mouseMap[KBM_M_LB]); break;
+            case KBM_RB:  mOn = MouseDown(ms, cfg.mouseMap[KBM_M_RB]); break;
+            case KBM_LT:  mOn = MouseDown(ms, cfg.mouseMap[KBM_M_LT]); break;
+            case KBM_RT:  mOn = MouseDown(ms, cfg.mouseMap[KBM_M_RT]); break;
+            case KBM_BACK:mOn = MouseDown(ms, cfg.mouseMap[KBM_M_BACK]); break;
+            case KBM_START:mOn = MouseDown(ms, cfg.mouseMap[KBM_M_START]); break;
             default: break;
         }
         if (!kOn && !mOn) continue;
@@ -427,26 +480,26 @@ void Kbm_Tick(float dtMs) {
     }
 
     // Stick izquierdo con WASD.
-    const bool w = KeyDown(g_kb, 0x1Au);
-    const bool s = KeyDown(g_kb, 0x16u);
-    const bool a = KeyDown(g_kb, 0x04u);
-    const bool d = KeyDown(g_kb, 0x07u);
+    const bool w = KeyDown(kb, 0x1Au);
+    const bool s = KeyDown(kb, 0x16u);
+    const bool a = KeyDown(kb, 0x04u);
+    const bool d = KeyDown(kb, 0x07u);
     int lx = (d ? 1 : 0) - (a ? 1 : 0);
     int ly = (w ? 1 : 0) - (s ? 1 : 0);
     pad.leftX = (short)(lx * 32767);
     pad.leftY = (short)(ly * 32767);
 
     // Stick derecho con el raton.
-    const float sens = (g_cfg.mouseSensitivity < 1) ? 1.0f : (float)g_cfg.mouseSensitivity;
+    const float sens = (cfg.mouseSensitivity < 1) ? 1.0f : (float)cfg.mouseSensitivity;
     const float factor = 180.0f * (sens / 50.0f);
-    float rx = (float)g_mouseAccumX * factor;
-    float ry = (float)g_mouseAccumY * factor;
+    float rx = (float)accumX * factor;
+    float ry = (float)accumY * factor;
     if (rx > 32767.0f) rx = 32767.0f;
     if (rx < -32767.0f) rx = -32767.0f;
     if (ry > 32767.0f) ry = 32767.0f;
     if (ry < -32767.0f) ry = -32767.0f;
-    if (g_cfg.invertY) ry = -ry;
-    const int dz = (int)g_cfg.deadzone * 300;
+    if (cfg.invertY) ry = -ry;
+    const int dz = (int)cfg.deadzone * 300;
     pad.rightX = (short)((fabsf(rx) < (float)dz) ? 0.0f : rx);
     pad.rightY = (short)((fabsf(ry) < (float)dz) ? 0.0f : ry);
 
@@ -457,36 +510,34 @@ void Kbm_Tick(float dtMs) {
         if (decay < 0.05f) decay = 0.05f;
         if (decay > 0.98f) decay = 0.98f;
     }
-    g_mouseAccumX = (int)((float)g_mouseAccumX * decay);
-    g_mouseAccumY = (int)((float)g_mouseAccumY * decay);
+    accumX = (int)((float)accumX * decay);
+    accumY = (int)((float)accumY * decay);
 
-    g_pad = pad;
+    KbmLock();
+    g_mouseAccumX = accumX;
+    g_mouseAccumY = accumY;
+    PublishPad(pad);
     KbmUnlock();
 }
 
 bool Kbm_GetPadState(HidPadState& out) {
-    KbmLock();
-    out = g_pad;
-    const bool ready = (g_cfg.enabled != 0) && (g_pad.valid != 0);
-    KbmUnlock();
-    return ready;
+    // Sin spinlock: esta funcion se llama desde hooks de XInput a un IRQL que
+    // no permite esperar indefinidamente. El seqlock garantiza una copia
+    // completa y el aviso de "listo" se lee de flags alineados.
+    ReadPadSnapshot(out);
+    return (g_cfg.enabled != 0) && (out.valid != 0);
 }
 
 bool Kbm_IsActive() {
-    KbmLock();
     bool active = (g_active != 0);
 #ifdef _XBOX
     if (active && (NowMs() - g_activeMs) > 5000u) active = false;
 #endif
-    KbmUnlock();
     return active;
 }
 
 bool Kbm_IsReady() {
-    KbmLock();
-    const bool ready = (g_cfg.enabled != 0) && (g_seenDevice != 0);
-    KbmUnlock();
-    return ready;
+    return (g_cfg.enabled != 0) && (g_seenDevice != 0);
 }
 
 u8 Kbm_GetLastKey() {
@@ -522,9 +573,12 @@ u32 Kbm_GetGeneration() {
 
 // ---------------------------------------------------------------------------
 // Boot protocol: teclados/ratones que no exponen descriptor util.
+// Los tamanos se validan de forma estricta: el reporte boot de teclado son
+// exactamente 8 bytes y el de raton 3 (o 4 con rueda). Sin esto, un reporte
+// de mando de 8 bytes se "decodificaba" como teclado e inyectaba teclas.
 // ---------------------------------------------------------------------------
 bool Hid_DecodeKeyboardBoot(const u8* report, u16 len, HidKeyboardState& kb) {
-    if (!report || len < 8u) return false;
+    if (!report || len != 8u) return false;
     memset(&kb, 0, sizeof(kb));
     kb.modifiers = report[0];
     int n = 0;
@@ -540,7 +594,7 @@ bool Hid_DecodeKeyboardBoot(const u8* report, u16 len, HidKeyboardState& kb) {
 }
 
 bool Hid_DecodeMouseBoot(const u8* report, u16 len, HidMouseState& ms) {
-    if (!report || len < 3u) return false;
+    if (!report || len < 3u || len > 5u) return false;
     memset(&ms, 0, sizeof(ms));
     ms.buttons = report[0];
     ms.deltaX = (short)(signed char)report[1];

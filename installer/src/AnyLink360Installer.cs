@@ -58,6 +58,7 @@ namespace AnyLink360Installer
 
         private string baseDir;
         private string tempPayloadDir;
+        private bool isInstalling = false;
         private bool useFtp;
         private bool ftpUsePassive = true;
         private string driveRoot = "";
@@ -81,7 +82,7 @@ namespace AnyLink360Installer
         // auto, empty, conflict
         private static readonly string[][] kTr = new string[7][] {
             // EN
-            new[] { "AnyLink 360 v3.0 - Installer", "Back", "Next >", "Install", "Exit",
+            new[] { "AnyLink 360 v4.0 - Installer", "Back", "Next >", "Install", "Exit",
                 "Select your console's hack type:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (or BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "The installer will copy the correct plugin variant for your choice.",
@@ -127,7 +128,7 @@ namespace AnyLink360Installer
                 "WARNING: existing launch.ini could not be downloaded cleanly over FTP; skipped overwriting it so Aurora boot stays safe.",
                 "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}." },
             // ES
-            new[] { "AnyLink 360 v3.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
+            new[] { "AnyLink 360 v4.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (o BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "El instalador copiara la variante correcta del plugin segun tu eleccion.",
@@ -173,7 +174,7 @@ namespace AnyLink360Installer
                 "AVISO: no se pudo leer el launch.ini existente por FTP; se omitio sobrescribirlo para proteger tu arranque en Aurora.",
                 "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}." },
             // PT
-            new[] { "AnyLink 360 v3.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
+            new[] { "AnyLink 360 v4.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "O instalador copiara a variante correta do plugin conforme sua escolha.",
@@ -219,7 +220,7 @@ namespace AnyLink360Installer
                 "AVISO: nao foi possivel baixar launch.ini via FTP; a gravacao foi ignorada para proteger o boot no Aurora.",
                 "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}." },
             // FR
-            new[] { "AnyLink 360 v3.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
+            new[] { "AnyLink 360 v4.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "L'installateur copiera la bonne variante du plugin selon votre choix.",
@@ -265,7 +266,7 @@ namespace AnyLink360Installer
                 "AVERTISSEMENT : impossible de lire launch.ini via FTP ; ecriture annulee pour preserver votre demarrage Aurora.",
                 "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}." },
             // RU
-            new[] { "AnyLink 360 v3.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
+            new[] { "AnyLink 360 v4.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ili BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Ustanovshchik skopiruyet pravilnyy variant plagina.",
@@ -311,7 +312,7 @@ namespace AnyLink360Installer
                 "VNIMANIE: ne udalos skachat launch.ini po FTP; perezapis otmenena dlya sokhraneniya zapuska Aurora.",
                 "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}." },
             // PL
-            new[] { "AnyLink 360 v3.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
+            new[] { "AnyLink 360 v4.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (lub BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Instalator skopiuje właściwy wariant pluginu zgodnie z wyborem.",
@@ -357,7 +358,7 @@ namespace AnyLink360Installer
                 "OSTRZEZENIE: nie udalo sie pobrac launch.ini przez FTP; pominieto nadpisanie aby chronic start Aurora.",
                 "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}." },
             // DE
-            new[] { "AnyLink 360 v3.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
+            new[] { "AnyLink 360 v4.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (oder BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Das Installationsprogramm kopiert die richtige Plugin-Variante.",
@@ -409,7 +410,7 @@ namespace AnyLink360Installer
 
         public InstallerForm()
         {
-            Text = "AnyLink 360 v3.0 - Installer";
+            Text = "AnyLink 360 v4.0 - Installer";
             Size = new Size(680, 560);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -430,7 +431,7 @@ namespace AnyLink360Installer
         private string ResolvePayloadDir()
         {
             string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppDomain.CurrentDomain.BaseDirectory;
-            bool hasPlugin = File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) ||
+            bool hasPlugin = File.Exists(Path.Combine(exeDir, "AnyLink360_RGH.xex")) &&
                              File.Exists(Path.Combine(exeDir, "AnyLink360_XeUnshackle.xex"));
             bool hasManager = File.Exists(Path.Combine(exeDir, "Apps", "AnyLink 360 Manager", "default.xex"));
             bool hasFirmware = Directory.Exists(Path.Combine(exeDir, "firmware"));
@@ -469,6 +470,16 @@ namespace AnyLink360Installer
             }
             catch { }
             return exeDir;
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (isInstalling)
+            {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -792,9 +803,17 @@ namespace AnyLink360Installer
         {
             try
             {
-                if (di.DriveType == DriveType.Removable) return "usb";
-                // heuristica adicional por tamano/tipo
-                return "hdd";
+                // Nota: los discos externos USB/SATA que Windows reporta como "Fixed"
+                // no se distinguen de un HDD interno sin WMI (System.Management).
+                // El script PowerShell (AnyLink360_Installer.ps1) si lo hace via CIM.
+                switch (di.DriveType)
+                {
+                    case DriveType.Removable: return "usb";
+                    case DriveType.Fixed:     return "hdd";
+                    case DriveType.CDRom:     return "cd";
+                    case DriveType.Network:   return "network";
+                    default:                  return "unknown";
+                }
             }
             catch { return "unknown"; }
         }
@@ -816,7 +835,7 @@ namespace AnyLink360Installer
             {
                 Location = new Point(8, 60), Size = new Size(600, 185), View = View.Details,
                 FullRowSelect = true, GridLines = true, BackColor = Card, ForeColor = Color.White,
-                HideSelection = false
+                HideSelection = false, MultiSelect = false
             };
             lvConflicts.Columns.Add("Slot", 90);
             lvConflicts.Columns.Add("Plugin", 500);
@@ -1155,7 +1174,7 @@ namespace AnyLink360Installer
                                 hadNetworkErrorOnPrimary = true;
                         }
                     }
-                    if (launchIniFound) break;
+                    if (launchIniFound || (isPrimary && hadNetworkErrorOnPrimary)) break;
                 }
                 if (!launchIniFound)
                 {
@@ -1215,6 +1234,7 @@ namespace AnyLink360Installer
         // ----------------------------------------------------------------
         private void RunInstall()
         {
+            isInstalling = true;
             btnBack.Enabled = false;
             btnNext.Enabled = false;
             btnCancel.Enabled = false;
@@ -1253,6 +1273,12 @@ namespace AnyLink360Installer
                     return;
                 }
 
+                // Verificar que exista el plugin antes de borrar la instalacion anterior.
+                string xex = rbRgh.Checked
+                    ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
+                    : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex");
+                if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
+
                 // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
                 // para que el plugin arranque con valores por defecto y no arrastre
                 // ajustes que causan fallos (mandos no detectados, bloqueos, etc.).
@@ -1262,10 +1288,6 @@ namespace AnyLink360Installer
                 SetProgress(10);
 
                 Log(T(24));
-                string xex = rbRgh.Checked
-                    ? Path.Combine(baseDir, "AnyLink360_RGH.xex")
-                    : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex");
-                if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
 
                 // Carpetas base (incluye nxeart + aurora_assets dentro del Manager para cualquier dash)
                 string[] dirs = {
@@ -1396,6 +1418,7 @@ namespace AnyLink360Installer
             }
             finally
             {
+                isInstalling = false;
                 btnBack.Enabled = true;
                 btnNext.Enabled = true;
                 btnCancel.Enabled = true;
@@ -1408,11 +1431,15 @@ namespace AnyLink360Installer
             foreach (var line in launchRaw.Split('\n'))
             {
                 string l = line.TrimEnd('\r');
-                if (l.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    Regex.IsMatch(l, @"(?:^|[\\/= \t])xw\.xex(?:\s|$)", RegexOptions.IgnoreCase) ||
-                    Regex.IsMatch(l, @"(?:^|[\\/= \t])xa\.xex(?:\s|$)", RegexOptions.IgnoreCase)) continue;
+                // Solo eliminar lineas de plugin (pluginN = ...); nunca comentarios,
+                // [Paths] ni botones que mencionen el nombre del plugin por otra razon.
+                bool isPluginLine = Regex.IsMatch(l, @"^\s*plugin\s*[1-5]\s*=", RegexOptions.IgnoreCase);
+                if (isPluginLine &&
+                    (l.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     Regex.IsMatch(l, @"(?:^|[\\/= \t""])xw\.xex(?:[""\s;]|$)", RegexOptions.IgnoreCase) ||
+                     Regex.IsMatch(l, @"(?:^|[\\/= \t""])xa\.xex(?:[""\s;]|$)", RegexOptions.IgnoreCase))) continue;
                 keep.Add(l);
             }
             launchRaw = string.Join("\r\n", keep.ToArray());
@@ -1462,6 +1489,22 @@ namespace AnyLink360Installer
                 return;
             }
 
+            // 0. Recordar el slot que ya ocupa AnyLink/BT360 para no moverlo de
+            //    posicion al reinstalar (el orden de plugins de DashLaunch importa).
+            int existingSlot = 0;
+            foreach (var line in launchRaw.Split('\n'))
+            {
+                string l = line.TrimEnd('\r');
+                var sm = Regex.Match(l, @"^\s*plugin\s*([1-5])\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                if (sm.Success &&
+                    (sm.Groups[2].Value.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     sm.Groups[2].Value.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    existingSlot = int.Parse(sm.Groups[1].Value);
+                    break;
+                }
+            }
+
             // 1. Quitar CUALQUIER entrada existente de plugin1..plugin5 que apunte a
             //    AnyLink360 o BT360.xex sin tocar nunca [Paths] / Default=.
             var keep = new List<string>();
@@ -1486,8 +1529,9 @@ namespace AnyLink360Installer
                 }
             }
 
-            // 2. Slot objetivo: -1 = auto (primer vacio), 1..5 = manual.
+            // 2. Slot objetivo: -1 = auto (slot anterior o primer vacio), 1..5 = manual.
             int target = selectedSlot;
+            if (target <= 0) target = existingSlot;
             if (target <= 0)
             {
                 for (int i = 1; i <= 5; i++)
@@ -1497,9 +1541,10 @@ namespace AnyLink360Installer
             }
             if (target <= 0 || target > 5)
             {
+                // Sin slot libre: abortar en vez de escribir un launch.ini sin el
+                // plugin (el sintoma era "plugin activo pero sin Bluetooth").
                 Log(T(36));
-                PutLaunchIni(launchRaw);
-                return;
+                throw new InvalidOperationException(T(36));
             }
 
             // 3. Quitar la linea existente del slot elegido (si hay otro plugin).
@@ -1673,7 +1718,10 @@ namespace AnyLink360Installer
             };
             string[] cfgFiles = {
                 "config.ini", "remap.ini", "kbm.ini", "title_gate.ini", "title_seen.ini",
-                "xw.ini", "xw.presets", "AnyLink360.log", "manager.log", "bt360.ini", "bt360.log"
+                "exceptions.ini", "xw.ini", "xw.presets", "xw.settings", "xw.settings.new",
+                "AnyLink360.log", "AnyLink360.log.old",
+                "manager.log", "manager.log.old", "bt360.ini", "bt360.log",
+                "boot.lock", "seen_titles.txt"
             };
             string[] mgrFiles = {
                 "default.xex", "nxeart", "manager.log",
@@ -1820,6 +1868,9 @@ namespace AnyLink360Installer
                 }
                 catch when (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
                 {
+                    // ABadAvatar lee launch.ini de Usb0:. Si tampoco se puede
+                    // escribir en Hdd1:, abortar: instalar "en silencio" sin
+                    // plugin dejaria el Bluetooth apagado sin explicacion.
                     FtpUpload("/Hdd1/launch.ini", payload);
                     Log(Tf(57, launchFtpPath));
                 }
@@ -2138,7 +2189,7 @@ namespace AnyLink360Installer
             { "0BDA:8761", "rtl8761bu" }, { "2550:8761", "rtl8761bu" }, { "2357:0604", "rtl8761bu" },
             { "2357:0605", "rtl8761bu" }, { "37AD:0600", "rtl8761bu" }, { "0B05:190E", "rtl8761bu" },
             { "0BDA:8760", "rtl8761a" },  { "0BDA:B00A", "rtl8821c" },  { "0BDA:C820", "rtl8821c" },
-            { "0BDA:B00C", "rtl8822c" },  { "0BDA:B85B", "rtl8852bu" }, { "0BDA:4852", "rtl8852au" }
+            { "0BDA:B00C", "rtl8822cu" }, { "0BDA:B85B", "rtl8852bu" }, { "0BDA:4852", "rtl8852au" }
         };
 
         private string L(string enText, string esText) { return es ? esText : enText; }
@@ -2365,7 +2416,7 @@ namespace AnyLink360Installer
                     {
                         foreach (var devSubName in usbKey.GetSubKeyNames())
                         {
-                            var m = Regex.Match(devSubName, @"^VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})$");
+                            var m = Regex.Match(devSubName, @"^VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})(?:&MI_[0-9A-Fa-f]{2})?$");
                             if (!m.Success) continue;
                             string vid = m.Groups[1].Value.ToLowerInvariant();
                             string pid = m.Groups[2].Value.ToLowerInvariant();
@@ -2564,7 +2615,7 @@ namespace AnyLink360Installer
                         {
                             string tok = m.Groups[1].Value.ToLowerInvariant();
                             if (tok == "8821ce" || tok == "8821cu") return "rtl8821c";
-                            if (tok == "8822ce") return "rtl8822c";
+                            if (tok == "8822ce" || tok == "8822c") return "rtl8822cu";
                             if (tok == "8822be") return "rtl8822b";
                             if (tok == "8761buv") return "rtl8761bu";
                             return "rtl" + tok;

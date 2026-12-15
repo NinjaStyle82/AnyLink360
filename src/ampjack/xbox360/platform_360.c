@@ -58,6 +58,7 @@ long XaTransferDone(struct usbd_transfer *t, long status)
 enum { CALL_QUEUE = 1, CALL_CANCEL, CALL_RESET, CALL_RUN };
 
 struct usbd_call {
+	volatile u32 ready;
 	u32 op;
 	struct xa_usb *usb; /* NULL: a node that isn't the adapter */
 	void *node;         /* CALL_RUN: the argument */
@@ -70,7 +71,8 @@ struct usbd_call {
 struct ke_dpc_api ke_dpc;
 static struct kdpc360 call_dpc;
 static struct usbd_call calls[CALL_RING];
-static volatile u32 call_head, call_tail; /* head: the thread's, tail: the DPC's */
+static volatile LONG call_head;
+static volatile u32 call_tail; /* head: multi-producer CAS, tail: the DPC's */
 
 static void fail_xfer(struct xa_xfer *x, long status)
 {
@@ -92,11 +94,14 @@ static void drain_calls(void)
 		return;
 	drain_busy = 1;
 	BARRIER();
-	while (call_tail != call_head) {
+	while (call_tail != (u32)call_head) {
 		struct usbd_call *c = &calls[call_tail % CALL_RING];
-		bool stale = c->usb && (c->usb->gone || c->usb->node != c->node);
+		bool stale;
 
+		if (!c->ready)
+			break;
 		BARRIER();
+		stale = c->usb && (c->usb->gone || c->usb->node != c->node);
 		switch (c->op) {
 		case CALL_QUEUE:
 			if (stale)
@@ -116,6 +121,8 @@ static void drain_calls(void)
 			c->fn(c->node);
 			break;
 		}
+		BARRIER();
+		c->ready = 0;
 		BARRIER();
 		call_tail++;
 	}
@@ -143,18 +150,29 @@ void xa_usbd_calls_init(void)
 static void post_fn(u32 op, struct xa_usb *usb, void *node, struct xa_xfer *x,
 		    void (*fn)(void *))
 {
-	struct usbd_call *c;
+	struct usbd_call *c = NULL;
 
-	while (call_head - call_tail >= CALL_RING)
-		xa_sleep_ms(1);
-	c = &calls[call_head % CALL_RING];
-	c->op = op;
-	c->usb = usb;
-	c->node = node;
-	c->x = x;
-	c->fn = fn;
-	BARRIER();
-	call_head++;
+	for (;;) {
+		LONG h = call_head;
+		u32 t = call_tail;
+		if ((u32)h - t >= CALL_RING) {
+			xa_sleep_ms(1);
+			continue;
+		}
+		if (InterlockedCompareExchange(&call_head, h + 1, h) == h) {
+			c = &calls[(u32)h % CALL_RING];
+			while (c->ready)
+				xa_sleep_ms(1);
+			c->op = op;
+			c->usb = usb;
+			c->node = node;
+			c->x = x;
+			c->fn = fn;
+			BARRIER();
+			c->ready = 1;
+			break;
+		}
+	}
 	/* already queued is fine: that run drains this entry too */
 	ke_dpc.insert(&call_dpc, 0, 0);
 }
@@ -259,7 +277,7 @@ long XaInDone(struct usbd_transfer *t, long status)
 
 	x->status = status;
 	x->length_after = t->length;
-	if (status >= 0) {
+	if (status >= 0 && rx_ring && usb && !usb->gone) {
 		u32 len = frame_length(x), need = sizeof(struct rx_hdr) + ROUND_UP(len, 4);
 		struct rx_hdr h;
 		h.len = len;

@@ -86,14 +86,14 @@ static void WriteJump16Linked(u32* address, u32 destination) {
     address[3] = 0x4E800421;                                          // bctrl
 }
 
-// 6 instrucciones (24 bytes): preserva r0 en red zone (-0x30(r1)) para no
-// pisar r11 ni r12 (r11 es vivo tras insn 0 de XInputdReadState@486).
+// 6 instrucciones (24 bytes): preserva r0 en red zone (-0x118(r1), debajo del
+// area de guardado GPR/FPR de __savegprlr) para no pisar r11/r12 ni r26.
 static void WriteFarBranchPreserve(u32* out, u32 dest, bool linked, u32 bo, u32 bi) {
-    out[0] = 0xF801FFD0u;                                                // std   r0, -0x30(r1)
+    out[0] = 0xF801FEE8u;                                                // std   r0, -0x118(r1)
     out[1] = 0x3C000000u | ((dest >> 16) & 0xFFFFu);                     // lis   r0, hi
     out[2] = 0x60000000u | (dest & 0xFFFFu);                             // ori   r0, r0, lo
     out[3] = 0x7C0903A6u;                                                // mtctr r0
-    out[4] = 0xE801FFD0u;                                                // ld    r0, -0x30(r1)
+    out[4] = 0xE801FEE8u;                                                // ld    r0, -0x118(r1)
     out[5] = 0x4C000420u | ((bo & 31u) << 21) | ((bi & 31u) << 16) | (linked ? 1u : 0u); // bcctr BO, BI, LK
 }
 
@@ -165,27 +165,33 @@ static bool DecodePowerPCThunkTarget(const u32* addr, u32& outTarget, u32** outI
     u32 w2 = addr[2];
     u32 w3 = addr[3];
 
-    // lis r11, hi (0x3D60xxxx) ... mtctr r11 (0x7D6903A6) ... bctr (0x4E800420)
-    if ((w0 & 0xFFFF0000) != 0x3D600000 || w2 != 0x7D6903A6 || w3 != 0x4E800420) {
+    // lis rN, hi (0x3C000000 | (N<<21)) ... mtctr rN ... bctr (0x4E800420)
+    // Detecta r11, r12, r0 o cualquier registro scratch usado por plugins/stealth.
+    if ((w0 & 0xFC1F0000u) != 0x3C000000u || w3 != 0x4E800420u) {
+        return false;
+    }
+    const u32 reg = (w0 >> 21) & 31u;
+    if (w2 != (0x7C0903A6u | (reg << 21))) {
         return false;
     }
 
-    u32 hi = (w0 & 0xFFFF) << 16;
-    u32 op1 = (w1 & 0xFFFF0000);
+    u32 hi = (w0 & 0xFFFFu) << 16;
+    u32 op1 = (w1 & 0xFFFF0000u);
+    const u32 regPair = (reg << 21) | (reg << 16);
 
-    if (op1 == 0x616B0000) {
-        // ori r11, r11, lo
-        outTarget = hi | (w1 & 0xFFFF);
+    if (op1 == (0x60000000u | regPair)) {
+        // ori rN, rN, lo
+        outTarget = hi | (w1 & 0xFFFFu);
         return true;
     }
-    if (op1 == 0x396B0000) {
-        // addi r11, r11, lo (con signo)
-        outTarget = hi + static_cast<int>(static_cast<short>(w1 & 0xFFFF));
+    if (op1 == (0x38000000u | regPair)) {
+        // addi rN, rN, lo (con signo)
+        outTarget = hi + static_cast<int>(static_cast<short>(w1 & 0xFFFFu));
         return true;
     }
-    if (op1 == 0x816B0000) {
-        // lwz r11, lo(r11) -> indirección a puntero en memoria de datos
-        u32 slotAddr = hi + static_cast<int>(static_cast<short>(w1 & 0xFFFF));
+    if (op1 == (0x80000000u | regPair)) {
+        // lwz rN, lo(rN) -> indirección a puntero en memoria de datos
+        u32 slotAddr = hi + static_cast<int>(static_cast<short>(w1 & 0xFFFFu));
         u32* slot = reinterpret_cast<u32*>(slotAddr);
         if (IsMemoryAddressValid(slot)) {
             outTarget = *slot;
@@ -235,9 +241,9 @@ void* ResolveModuleExport(const char* moduleName, u32 ordinal) {
 }
 
 #ifdef _XBOX
-static __declspec(noinline) void PowerPC_Icbi(void* addr) {
-    (void)addr;
+extern "C" __declspec(naked) void AnyLink_PowerPC_Icbi(void* /*addr*/) {
     __emit(0x7C001FAC); // icbi 0, r3
+    __emit(0x4E800020); // blr
 }
 #endif
 
@@ -252,9 +258,12 @@ void FlushPowerPCCache(void* address, u32 size) {
         __dcbst(0, reinterpret_cast<void*>(addr));
     }
     __sync();
+    typedef void (*IcbiFn)(void*);
+    IcbiFn volatile pIcbi = AnyLink_PowerPC_Icbi;
     for (u32 addr = start; addr < end; addr += 128u) {
-        PowerPC_Icbi(reinterpret_cast<void*>(addr));
+        pIcbi(reinterpret_cast<void*>(addr));
     }
+    __sync();
     __emit(0x4C00012C); // isync
 #else
     (void)address;
@@ -794,6 +803,12 @@ bool InstallChainedTrampoline(
                     const u32 bo = (insn >> 21) & 31u;
                     const u32 bi = (insn >> 16) & 31u;
                     const bool lk = (insn & 1u) != 0;
+                    const u32 targetBase = reinterpret_cast<u32>(target);
+                    if ((bo & 4u) == 0u || (absDest >= targetBase && absDest < targetBase + 16u)) {
+                        LogError("Trampoline abortado en 0x%08X: bc incompatible en prologo (%08X -> 0x%08X).",
+                                 targetBase, static_cast<unsigned>(insn), absDest);
+                        return false;
+                    }
                     WriteFarBranchPreserve(&stub[outIdx], absDest, lk, bo, bi);
                     outIdx += 6u;
                 }
@@ -810,6 +825,12 @@ bool InstallChainedTrampoline(
                     }
                     const int rel = (static_cast<int>((insn & 0x03FFFFFCu) << 6)) >> 6;
                     const u32 absDest = reinterpret_cast<u32>(&target[i]) + rel;
+                    const u32 targetBase = reinterpret_cast<u32>(target);
+                    if (absDest >= targetBase && absDest < targetBase + 16u) {
+                        LogError("Trampoline abortado en 0x%08X: rama interna en prologo (%08X -> 0x%08X).",
+                                 targetBase, static_cast<unsigned>(insn), absDest);
+                        return false;
+                    }
                     const bool lk = (insn & 1u) != 0;
                     WriteFarBranchPreserve(&stub[outIdx], absDest, lk, 20u, 0u);
                     outIdx += 6u;
