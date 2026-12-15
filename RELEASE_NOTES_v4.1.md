@@ -22,8 +22,6 @@ Supports **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
   - Bluetooth: BLE report-map decoding, Flydigi fallback and Home from byte 12.
   - Switch mode: full Switch Pro USB handshake with retry until the controller reports the 0x30 full-mode report.
   - If a Flydigi unit only exposes native XInput (no vendor HID interface), use **DInput mode** on Xbox 360.
-- **OG Xbox / original Xbox games**
-  - Fixed the OG Xbox input path for `0xFFFE07D2`: virtual pads now register with contexts `0x10000005..0x10000008` and UID base `0xA7553952` (the same registration used by hiddriver360 and recognized by XeFu). `XamInputGetState` is bypassed for that title and the kernel `XInputdReadState` hook serves the pad. The log prints `[XV] Modo Xbox clasico activado` and the first `[XV] OG XInputdReadState ctx=...` line.
 - **t240.xex / 240p Dream 3.1**
   - AnyLink keeps its base at `0x91D00000`, separate from `t240.xex` and `hidmouse.xex`.
   - When `t240.xex` is loaded, AnyLink skips its HUD/VdSwap hook.
@@ -56,7 +54,7 @@ Supports **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 - **CSR 4.0** Bluetooth dongle, Bluetooth ready, **aftermarket PS4 controller** working.
 - **Peer Pressure** with **pploader** (community report).
 
-The other new device fixes (Flydigi, 8BitDo Pro 3 reconnect, Razer 17349, OG Xbox, t240/240p Dream, UB500 Plus) are included in this build but still need confirmation on each user's hardware. Please send logs after testing.
+The other new device fixes (Flydigi, 8BitDo Pro 3 reconnect, Razer 17349, t240/240p Dream, UB500 Plus) are included in this build but still need confirmation on each user's hardware. Please send logs after testing.
 
 ## Why the firmware tool does not guarantee 100% compatibility
 
@@ -183,6 +181,7 @@ For a release, upload `update.txt`, `firmware.txt`, `AnyLink360_firmware.pack`, 
 ## Important notes and known limitations
 
 - **Plugin/Manager compatibility:** the IPC protocol remains 3.1.4, so a v4.0 Manager can attach to a v4.1 plugin and vice versa. The installer tries the latest GitHub Release first and falls back to its embedded payload; it does not depend on loose local plugin/Manager files. For a manual update, use the plugin and `AnyLink360_Manager_v4.1.zip` from the same release to get all fixes.
+- **OG Xbox / original Xbox games (XeFu):** v4.1 does not resolve OG Xbox input. In original Xbox games, only native XInput controllers connected to the console's USB ports were reported to work; the virtual AnyLink pad registration is not confirmed. Use an original Xbox 360 controller for OG games for now.
 - **Firmware downloads:** the Manager FIRMWARE screen needs a release with `firmware.txt` and `AnyLink360_firmware.pack`. It downloads a complete redistributable pack (about 1.55 MB), verifies SHA256, and does not remove custom files. Reboot after updating. Xbox Wireless Adapter firmware and Windows Driver Store extraction remain exclusive to the PC installer's Bluetooth Dongle Firmware Tool.
 - **Long-press RB to exit Aurora** to the stock dashboard and **long-press PS/Guide to power off** can be registered as a simple press when using a controller through AnyLink. Use the original Xbox 360 controller for those two system actions for now.
 - Keep the plugin and Manager on the same storage root. USB0 works, but use the manual install and put AnyLink first in `launch.ini`.

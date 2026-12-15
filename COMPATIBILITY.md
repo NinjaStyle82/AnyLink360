@@ -22,7 +22,6 @@ This page lists what is confirmed, what was added in v4.1, and what is still wai
   - Bluetooth: BLE report-map decoding plus a 15-byte Flydigi fallback and Home from byte 12.
   - Switch mode: full Switch Pro USB handshake and retry until the controller reports the 0x30 full-mode report.
 - **Flydigi Direwolf 4 (#40):** same DInput/receiver path. If your Direwolf only exposes native XInput and has no vendor HID interface, switch it to DInput mode; that is the mode the controller manufacturer also recommends for Xbox 360.
-- **OG Xbox (original Xbox games, title `0xFFFE07D2`):** Fix for the XeFu/Xbox-classic input path. Virtual pads now register with the XInput contexts `0x10000005..0x10000008` and UID base `0xA7553952` used by hiddriver360 and recognized by XeFu. AnyLink stops hooking `XamInputGetState` for that title and serves the virtual contexts through the kernel `XInputdReadState` hook. The log shows `[XV] Modo Xbox clasico activado` and the first `[XV] OG XInputdReadState ctx=...` line.
 - **Razer Wolverine V2 on kernel 17349 (#34):** the AmpJack GIP bridge now has a direct mode when the kernel does not have the 17559 Usbd DPC address. It also avoids the 17559-only boot rescan, so plug the controller after the dashboard has started for the first test.
 - **Kernel 17511 (#42 log):** added to the supported build list together with the config-storage fix.
 - **Cold-boot Bluetooth detection:** the cold probe now uses the official USBD reset/re-enumeration path first and only falls back to direct attach if reset does not produce an AddDevice. BLE is armed after HCI reset and firmware upload. This applies independently of the adapter, console model or hack; please confirm on your dongle.
@@ -35,6 +34,7 @@ This page lists what is confirmed, what was added in v4.1, and what is still wai
 
 ## Known limitations
 
+- **OG Xbox / original Xbox games (XeFu, title `0xFFFE07D2`):** virtual AnyLink pads were not confirmed to work in v4.1; only native XInput controllers connected to the console's USB ports were reported to work. The experimental virtual-pad registration is still being investigated. Use an original Xbox 360 controller for OG games for now.
 - **Long-press RB to exit Aurora to the stock dashboard and long-press PS/Guide to power off** can be registered as a simple press when the controller is going through AnyLink. Use the original Xbox 360 controller for those two system actions for now.
 - Some low-cost Bluetooth dongles still need to be unplugged and plugged in again after the console starts. v4.1 adds cold-boot recovery, but it cannot fix every clone's USB power-up behavior.
 - **Flydigi in native XInput mode:** some models/dongles expose only `045E:028E` with no vendor HID interface. Those units need DInput mode on Xbox 360. The v4.1 Flydigi path uses the vendor HID interface when the controller exposes it.
