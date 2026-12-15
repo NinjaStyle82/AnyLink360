@@ -14,7 +14,6 @@ AnyLink 360 works with **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and 
 - **More Bluetooth adapters are supported,** including TP-Link UB500, UB500 Plus, and UB600.
 - **8BitDo Pro 3 and Bluetooth reconnects:** paired controllers keep their connection after a reboot.
 - **Flydigi Vader 4 Pro and Direwolf:** added support for their normal modes. If your Flydigi controller only shows up as an Xbox controller, switch it to its standard controller mode (DInput).
-- **240p Dream (t240.xex) compatibility:** AnyLink works alongside the 240p plugin without taking over its mouse and keyboard handling.
 - **Razer Wolverine V2 on older dashboard version 17349:** the controller is now detected.
 - **Xbox dashboard version 17511 is now supported.**
 - **USB-only consoles are supported** with the manual install.
@@ -82,6 +81,7 @@ You do not need to download the small update files by hand. The Manager uses the
 ## Important notes
 
 - **Original Xbox games:** only original Xbox 360 controllers connected to the console's USB ports were reported to work in original Xbox games. The virtual AnyLink controller may not be recognized. Use an original Xbox 360 controller for those games for now.
+- **240p Dream (t240.xex):** the compatibility work in v4.1 did not resolve this in testing. Controllers may still not be detected while 240p is active. Use an original Xbox 360 controller or run the console without the 240p add-on when using AnyLink, for now.
 - **Long-press RB to exit Aurora** and **long-press PS/Guide to turn off the console** may be read as a normal press. Use an original Xbox 360 controller for those two system actions for now.
 - Some low-cost Bluetooth adapters need to be unplugged and plugged back in after the Xbox starts.
 - The firmware button only helps supported Bluetooth adapters. It cannot make an unsupported controller work. The controller must also be in the correct mode.
