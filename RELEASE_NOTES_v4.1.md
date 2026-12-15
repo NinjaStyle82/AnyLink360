@@ -37,7 +37,7 @@ Before installing, remove or disable other controller, Bluetooth, and USB audio 
 
 **Important for Peer Pressure:** do not edit `launch.ini`. The installer updates the plugin list that pploader uses.
 
-**No internal hard drive?** The Windows installer is made for consoles with an internal hard drive. For a USB-only console, follow the manual install steps in `README_INSTALL.txt`.
+**No internal hard drive?** The Windows installer is made for consoles with an internal hard drive. For a USB-only console, follow the [manual install steps](https://github.com/Tupapa2712/AnyLink360/blob/main/README_INSTALL.txt).
 
 ## Peer Pressure + pploader (EXPERIMENTAL)
 
@@ -89,6 +89,8 @@ You do not need to download the small update files by hand. The Manager uses the
 - The Xbox Wireless Adapter firmware is available only through the PC installer's Bluetooth Dongle Firmware Tool.
 
 ## Feedback
+
+Before opening an issue, please check the troubleshooting section in the [README](https://github.com/Tupapa2712/AnyLink360/blob/main/README.md).
 
 If something still does not work, open an issue here: https://github.com/Tupapa2712/AnyLink360/issues
 
