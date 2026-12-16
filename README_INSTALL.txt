@@ -3,6 +3,11 @@ AnyLink 360 v4.1 - Manual Install (English)
 ======================================================================
 
 For most people, AnyLink360_Installer.exe is the easiest way to install.
+Run it on Windows, choose your console type, and under "Install files
+source" choose "Local files included in this installer (offline)" to use
+the files included in the .exe (no internet needed) or "Latest version
+from GitHub" to download the newest version.
+
 This file is for manual installation, including consoles with no internal
 hard drive.
 
@@ -101,9 +106,9 @@ PS3 CONTROLLER OVER BLUETOOTH
    the PS button. Use the same Bluetooth adapter you will play with.
 
 KNOWN LIMITATIONS
-   - In original Xbox games, only original Xbox 360 controllers connected
-     to the console's USB ports were reported to work. Use an original
-     Xbox 360 controller for those games for now.
+   - Original Xbox games are supported, including vibration.
+   - 240p Dream (t240.xex): controllers may still not be detected while
+     240p is active. Disable the 240p add-on for those games if needed.
    - Long-press RB to exit Aurora and long-press PS/Guide to turn off the
      console can be seen as a simple press. Use an original Xbox 360
      controller for those two system actions for now.

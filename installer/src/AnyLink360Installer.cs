@@ -37,6 +37,9 @@ namespace AnyLink360Installer
         private Button btnBtFwTool;
         private Label lblP1BtFwStatus;
         private CheckBox chkBtFwOnly;
+        // Origen de los archivos: ultima release de GitHub o archivos locales integrados
+        private RadioButton rbSrcGitHub, rbSrcLocal;
+        private Label lblSource, lblSourceHint;
         private readonly Dictionary<string, byte[]> customBtFirmwares = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         // Paso 2: destino
         private RadioButton rbDrive, rbFtp;
@@ -137,7 +140,11 @@ namespace AnyLink360Installer
                 "Firmware-only mode: preserving launch.ini, plugin, and existing settings untouched.",
                 "Firmware upload complete! Existing launch.ini and Aurora settings were NOT modified.",
                 "WARNING: existing launch.ini could not be downloaded cleanly over FTP; skipped overwriting it so Aurora boot stays safe.",
-                "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}." },
+                "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}.",
+                "Install files source (online / local):",
+                "Latest version from GitHub (recommended)",
+                "Local files included in this installer (offline)",
+                "GitHub downloads the newest plugin and Manager and verifies SHA256. If there is no connection, the local files are used. Local uses the files included in this installer without internet." },
             // ES
             new[] { "AnyLink 360 v4.1 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -183,7 +190,11 @@ namespace AnyLink360Installer
                 "Modo solo firmware: conservando launch.ini, plugin y ajustes actuales intactos.",
                 "Firmware subido! launch.ini y tu configuracion de Aurora NO fueron modificados.",
                 "AVISO: no se pudo leer el launch.ini existente por FTP; se omitio sobrescribirlo para proteger tu arranque en Aurora.",
-                "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}." },
+                "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}.",
+                "Origen de los archivos (online / local):",
+                "Ultima version de GitHub (recomendado)",
+                "Archivos locales incluidos en el instalador (sin conexion)",
+                "GitHub descarga el plugin y el Manager mas recientes y verifica su SHA256. Si no hay conexion, se usan los archivos locales. Local usa los archivos incluidos en este instalador sin internet." },
             // PT
             new[] { "AnyLink 360 v4.1 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -229,7 +240,11 @@ namespace AnyLink360Installer
                 "Modo apenas firmware: mantendo launch.ini, plugin e ajustes intactos.",
                 "Firmware enviado! launch.ini e Aurora NAO foram modificados.",
                 "AVISO: nao foi possivel baixar launch.ini via FTP; a gravacao foi ignorada para proteger o boot no Aurora.",
-                "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}." },
+                "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}.",
+                "Origem dos arquivos (online / local):",
+                "Ultima versao do GitHub (recomendado)",
+                "Arquivos locais incluidos no instalador (sem conexao)",
+                "GitHub baixa o plugin e o Manager mais recentes e verifica o SHA256. Sem conexao, sao usados os arquivos locais. Local usa os arquivos incluidos neste instalador sem internet." },
             // FR
             new[] { "AnyLink 360 v4.1 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -275,7 +290,11 @@ namespace AnyLink360Installer
                 "Mode firmware seul : launch.ini, plugin et reglages conserves intactes.",
                 "Firmware envoye ! launch.ini et Aurora n'ont PAS ete modifies.",
                 "AVERTISSEMENT : impossible de lire launch.ini via FTP ; ecriture annulee pour preserver votre demarrage Aurora.",
-                "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}." },
+                "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}.",
+                "Source des fichiers (en ligne / locale) :",
+                "Derniere version de GitHub (recommandee)",
+                "Fichiers locaux inclus dans l'installateur (hors ligne)",
+                "GitHub telecharge le plugin et le Manager les plus recents et verifie le SHA256. Sans connexion, les fichiers locaux sont utilises. Local utilise les fichiers inclus dans cet installateur sans internet." },
             // RU
             new[] { "AnyLink 360 v4.1 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -321,7 +340,11 @@ namespace AnyLink360Installer
                 "Rezhim tolko proshivki: launch.ini, plagin i nastroyki ne izmenyayutsya.",
                 "Proshivka zagruzhena! launch.ini i nastroyki Aurora NE izmeneny.",
                 "VNIMANIE: ne udalos skachat launch.ini po FTP; perezapis otmenena dlya sokhraneniya zapuska Aurora.",
-                "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}." },
+                "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}.",
+                "Istochnik faylov (online / lokalno):",
+                "Poslednyaya versiya s GitHub (rekomenduetsya)",
+                "Lokalnye fayly vnutri ustanovshchika (bez seti)",
+                "GitHub skachivayet noveyshiy plagin i Manager i proveryayet SHA256. Bez soedineniya ispolzuyutsya lokalnye fayly. Local ustanavlivayet fayly iz etogo ustanovshchika bez interneta." },
             // PL
             new[] { "AnyLink 360 v4.1 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -367,7 +390,11 @@ namespace AnyLink360Installer
                 "Tryb samego firmware: zachowanie launch.ini, pluginu i ustawien bez zmian.",
                 "Firmware wyslany! Plik launch.ini i Aurora NIE zostaly zmienione.",
                 "OSTRZEZENIE: nie udalo sie pobrac launch.ini przez FTP; pominieto nadpisanie aby chronic start Aurora.",
-                "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}." },
+                "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}.",
+                "Zrodlo plikow (online / lokalne):",
+                "Najnowsza wersja z GitHub (zalecane)",
+                "Pliki lokalne dolaczone do instalatora (offline)",
+                "GitHub pobiera najnowszy plugin i Manager oraz sprawdza SHA256. Bez polaczenia uzywane sa pliki lokalne. Local uzywa plikow dolaczonych do tego instalatora bez internetu." },
             // DE
             new[] { "AnyLink 360 v4.1 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
@@ -413,7 +440,11 @@ namespace AnyLink360Installer
                 "Nur-Firmware-Modus: launch.ini, Plugin und Einstellungen bleiben unveraendert.",
                 "Firmware-Upload abgeschlossen! launch.ini und Aurora blieben unveraendert.",
                 "WARNUNG: vorhandene launch.ini konnte per FTP nicht gelesen werden; Ueberschreiben zum Schutz von Aurora uebersprungen.",
-                "Keine launch.ini gefunden; Aurora unter {0} erkannt und als Default = {0} eingetragen." }
+                "Keine launch.ini gefunden; Aurora unter {0} erkannt und als Default = {0} eingetragen.",
+                "Dateiquelle (Online / Lokal):",
+                "Neueste Version von GitHub (empfohlen)",
+                "Lokale Dateien im Installer enthalten (offline)",
+                "GitHub laedt das neueste Plugin und den Manager herunter und prueft SHA256. Ohne Verbindung werden die lokalen Dateien verwendet. Lokal verwendet die in diesem Installer enthaltenen Dateien ohne Internet." }
         };
 
         // Textos nuevos de la variante Peer Pressure + pploader. Se mantienen
@@ -513,7 +544,7 @@ namespace AnyLink360Installer
         public InstallerForm()
         {
             Text = "AnyLink 360 v4.1 - Installer";
-            Size = new Size(680, 560);
+            Size = new Size(680, 670);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -839,13 +870,13 @@ namespace AnyLink360Installer
             cmbLang.SelectedIndex = 0;
             cmbLang.SelectedIndexChanged += (s, e) => { if (cmbLang.SelectedIndex >= 0) { currentLang = cmbLang.SelectedIndex; ApplyLanguage(); } };
 
-            pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 355) };
+            pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 465) };
 
-            btnBack = MakeButton(T(1), new Point(24, 462), 110, Color.FromArgb(45, 52, 66), Color.White);
+            btnBack = MakeButton(T(1), new Point(24, 572), 110, Color.FromArgb(45, 52, 66), Color.White);
             btnBack.Click += (s, e) => ShowPage((currentPage == 3 && chkBtFwOnly != null && chkBtFwOnly.Checked) ? 1 : currentPage - 1);
-            btnNext = MakeButton(T(2), new Point(534, 462), 110, Green, Color.Black);
+            btnNext = MakeButton(T(2), new Point(534, 572), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
-            btnCancel = MakeButton(T(4), new Point(144, 462), 110, Color.FromArgb(60, 26, 26), Color.White);
+            btnCancel = MakeButton(T(4), new Point(144, 572), 110, Color.FromArgb(60, 26, 26), Color.White);
             btnCancel.Click += (s, e) => Close();
 
             Controls.AddRange(new Control[] { lblTitle, lblSub, cmbLang, pnlContent, btnBack, btnNext, btnCancel });
@@ -884,6 +915,10 @@ namespace AnyLink360Installer
             if (lblConflictInfo != null) lblConflictInfo.Text = T(18);
 
             if (lblP4Title != null) lblP4Title.Text = T(19);
+            if (lblSource != null) lblSource.Text = T(64);
+            if (rbSrcGitHub != null) rbSrcGitHub.Text = T(65);
+            if (rbSrcLocal != null) rbSrcLocal.Text = T(66);
+            if (lblSourceHint != null) lblSourceHint.Text = T(67);
 
             // Refrescar la lista de slots si estamos en esa página (conservando la selección).
             if (currentPage == 2 && !string.IsNullOrEmpty(launchRaw))
@@ -943,10 +978,14 @@ namespace AnyLink360Installer
                 Text = T(5),
                 Location = new Point(8, 10), AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
             };
-            rbRgh = MakeRadio(T(6), new Point(16, 44));
-            rbXeu = MakeRadio(T(7), new Point(16, 76));
-            rbPP = MakeRadio(P(0), new Point(16, 108));
+            // Cada grupo de radios va en su propio Panel: en WinForms los
+            // RadioButton del mismo contenedor son mutuamente excluyentes.
+            var pnlVariants = new Panel { Location = new Point(0, 36), Size = new Size(610, 104) };
+            rbRgh = MakeRadio(T(6), new Point(16, 8));
+            rbXeu = MakeRadio(T(7), new Point(16, 40));
+            rbPP = MakeRadio(P(0), new Point(16, 72));
             rbRgh.Checked = true;
+            pnlVariants.Controls.AddRange(new Control[] { rbRgh, rbXeu, rbPP });
             lblP1Hint = new Label
             {
                 Text = T(8),
@@ -987,12 +1026,34 @@ namespace AnyLink360Installer
                 Checked = false,
                 ForeColor = Amber
             };
+            var pnlSourceGroup = new Panel { Location = new Point(0, 344), Size = new Size(610, 121) };
+            lblSource = new Label
+            {
+                Text = T(64),
+                Location = new Point(16, 6),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Color.White
+            };
+            rbSrcGitHub = MakeRadio(T(65), new Point(24, 34));
+            rbSrcLocal = MakeRadio(T(66), new Point(24, 60));
+            rbSrcGitHub.Checked = true;
+            lblSourceHint = new Label
+            {
+                Text = T(67),
+                Location = new Point(40, 90),
+                Size = new Size(570, 30),
+                AutoSize = false,
+                ForeColor = Color.LightGray,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            pnlSourceGroup.Controls.AddRange(new Control[] { lblSource, rbSrcGitHub, rbSrcLocal, lblSourceHint });
             EventHandler refreshVariantHint = (s, e) => RefreshVariantHint();
             rbRgh.CheckedChanged += refreshVariantHint;
             rbXeu.CheckedChanged += refreshVariantHint;
             rbPP.CheckedChanged += refreshVariantHint;
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, rbRgh, rbXeu, rbPP, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly });
+            pages[0] = WrapPage(new Control[] { lblP1Title, pnlVariants, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly, pnlSourceGroup });
         }
 
         private void RefreshVariantHint()
@@ -1630,13 +1691,23 @@ namespace AnyLink360Installer
                     return;
                 }
 
-                // Intentar la ultima release de GitHub. Si falla (sin red, sin
-                // update.txt, SHA invalido, etc.) se usa el payload integrado.
+                // Origen seleccionado en el paso 1. GitHub intenta la ultima
+                // release (si falla, usa el payload integrado). Local usa
+                // directamente los archivos incluidos en el instalador.
                 SetProgress(2);
                 string githubPlugin = null;
                 string githubManager = null;
                 string githubVersion = null;
-                TryDownloadLatestFromGitHub(out githubPlugin, out githubManager, out githubVersion);
+                bool useGitHubSource = (rbSrcGitHub == null || rbSrcGitHub.Checked);
+                if (useGitHubSource)
+                {
+                    TryDownloadLatestFromGitHub(out githubPlugin, out githubManager, out githubVersion);
+                }
+                else
+                {
+                    Log(L("Using local files included in the installer (GitHub download skipped).",
+                          "Usando los archivos locales incluidos en el instalador (sin descargar de GitHub)."));
+                }
 
                 // Verificar que exista el plugin antes de borrar la instalacion anterior.
                 string xex = !string.IsNullOrEmpty(githubPlugin)

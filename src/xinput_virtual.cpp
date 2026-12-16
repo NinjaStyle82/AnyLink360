@@ -171,7 +171,15 @@ static volatile LONG g_titleBlocked = 0;
 // aceptan los contextos virtuales 0x10000005..7 que usa el emulador, igual
 // que hiddriver360.
 static volatile LONG g_ogTitleMode = 0;
-static volatile LONG g_ogReadLogged = 0;
+// Diagnostico pasivo: el hook de kernel solo incrementa este contador (sin
+// logs ni llamadas al sistema dentro del hook); Xv_Tick imprime el aviso.
+static volatile LONG g_ogServedReads = 0;
+static volatile LONG g_ogServedLogged = 0;
+static volatile LONG g_ogSetStateStored = 0;
+static volatile LONG g_ogSetStateLogged = 0;
+static volatile LONG g_ogRumblePushLogged = 0;
+static volatile LONG g_ogLastLeft = 0;
+static volatile LONG g_ogLastRight = 0;
 
 static void InitXvSlots() {
     for (int i = 0; i < kMaxXvSlots; ++i) {
@@ -350,35 +358,23 @@ static bool PadHasInput(const HidPadState& st) {
 
 // Kernel state reader detour: serves virtual contexts (0x10000005..0x10000008).
 // CRITICAL BARRIER: a synthetic context must NEVER reach xboxkrnl!XInputdReadState.
+//
+// Igual que hiddriver360: este hook debe ser minimo y seguro dentro de XeFu
+// (juegos Xbox clasica). NO llamar a LogInfo/fopen, EnterCriticalSection,
+// GetCurrentThreadId ni MmIsAddressValid aqui dentro: XeFu puede invocar
+// XInputdReadState en un contexto donde esas llamadas cuelgan/bugcheckean la
+// consola (anillo rojo). Solo se leen/escriben estructuras del pad y contadores.
 static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DWORD* unk) {
-    if (pad && !MmIsAddressValid(pad)) return static_cast<LONG>(0xC000000DL);
-    if (pkt && !MmIsAddressValid(pkt)) return static_cast<LONG>(0xC000000DL);
-    if (unk && !MmIsAddressValid(unk)) return static_cast<LONG>(0xC000000DL);
-
     const bool virtualCtx =
         (ctx >= kCtxBase && ctx < kCtxBase + static_cast<DWORD>(kMaxXvSlots));
-    if (virtualCtx && InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0 &&
-        InterlockedCompareExchange(&g_ogReadLogged, 1, 0) == 0) {
-        LogInfo("[XV] OG XInputdReadState ctx=0x%08X", static_cast<unsigned>(ctx));
-    }
-
-    int reentSlot = -1;
-    const bool entered = EnterGuard(g_reentRead, reentSlot);
 
     if (virtualCtx) {
-        if (!entered || InterlockedCompareExchange(&g_titleBlocked, 0, 0) != 0) {
-            LeaveGuard(g_reentRead, reentSlot);
+        if (pad == NULL) return static_cast<LONG>(0xC000000DL);
+        if (InterlockedCompareExchange(&g_titleBlocked, 0, 0) != 0) {
             return STATUS_DEVICE_NOT_CONNECTED;
         }
-        if (pad == NULL) {
-            LeaveGuard(g_reentRead, reentSlot);
-            return static_cast<LONG>(0xC000000DL);
-        }
-        int v = FindSlotByContext(ctx);
-        if (v < 0) {
-            LeaveGuard(g_reentRead, reentSlot);
-            return STATUS_DEVICE_NOT_CONNECTED;
-        }
+        const int v = FindSlotByContext(ctx);
+        if (v < 0) return STATUS_DEVICE_NOT_CONNECTED;
         LONG result = STATUS_DEVICE_NOT_CONNECTED;
         __try {
             HidPadState st;
@@ -386,12 +382,14 @@ static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DW
                 FillGamepadFromPad(*pad, st, v);
                 if (pkt) *pkt = static_cast<DWORD>(InterlockedIncrement(&g_vslots[v].packet));
                 if (unk) *unk = 0;
+                if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0) {
+                    InterlockedIncrement(&g_ogServedReads);
+                }
                 result = STATUS_SUCCESS;
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             result = STATUS_DEVICE_NOT_CONNECTED;
         }
-        LeaveGuard(g_reentRead, reentSlot);
         return result;
     }
 
@@ -403,7 +401,6 @@ static LONG Hook_XInputdReadState(DWORD ctx, DWORD* pkt, XINPUT_GAMEPAD* pad, DW
             result = STATUS_DEVICE_NOT_CONNECTED;
         }
     }
-    LeaveGuard(g_reentRead, reentSlot);
     return result;
 }
 
@@ -415,6 +412,7 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentSetState, reentSlot);
     const bool anyUser = ((user & 0xFFu) == 0xFFu);
+    const bool ogMode = (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0);
 
     if (entered && !anyUser && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
         const int v = FindSlotByUser(user);
@@ -425,6 +423,11 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
                     InterlockedExchange(&g_vslots[v].leftMotor, vib->wLeftMotorSpeed);
                     InterlockedExchange(&g_vslots[v].rightMotor, vib->wRightMotorSpeed);
                     InterlockedExchange(&g_vslots[v].rumbleDirty, 1);
+                    if (ogMode) {
+                        InterlockedExchange(&g_ogLastLeft, vib->wLeftMotorSpeed);
+                        InterlockedExchange(&g_ogLastRight, vib->wRightMotorSpeed);
+                        InterlockedIncrement(&g_ogSetStateStored);
+                    }
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
                 r = ERROR_DEVICE_NOT_CONNECTED;
@@ -442,15 +445,25 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
             result = ERROR_DEVICE_NOT_CONNECTED;
         }
     }
-    if (entered && anyUser && result != ERROR_SUCCESS &&
-        InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
-        const int v = FindSlotByUser(user);
+    // anyUser: si XAM original no tiene mando nativo, usar el pad virtual.
+    // En modo OG (XeFu) ademas se redirige al primer pad virtual activo si
+    // XeFu pide la vibracion con otro indice de usuario sin mando nativo.
+    if (entered && result != ERROR_SUCCESS &&
+        InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0 &&
+        (anyUser || ogMode)) {
+        int v = FindSlotByUser(user);
+        if (v < 0 && ogMode) v = FindSlotByUser(0xFFu);
         if (v >= 0) {
             __try {
                 if (vib) {
                     InterlockedExchange(&g_vslots[v].leftMotor, vib->wLeftMotorSpeed);
                     InterlockedExchange(&g_vslots[v].rightMotor, vib->wRightMotorSpeed);
                     InterlockedExchange(&g_vslots[v].rumbleDirty, 1);
+                    if (ogMode) {
+                        InterlockedExchange(&g_ogLastLeft, vib->wLeftMotorSpeed);
+                        InterlockedExchange(&g_ogLastRight, vib->wRightMotorSpeed);
+                        InterlockedIncrement(&g_ogSetStateStored);
+                    }
                 }
                 result = ERROR_SUCCESS;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -651,11 +664,10 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
         }
     }
     if (!MmIsAddressValid(state)) return ERROR_DEVICE_NOT_CONNECTED;
-    // XeFu (juegos Xbox clasica) ya se encarga de leer el estado del mando
-    // virtual por XInputdReadState. El hook de XamInputGetState estorba el
-    // camino de entrada de XeFu (es el mismo motivo por el que hiddriver360
-    // dejo de hookear XamInputGetState en 2026). En titulos OG solo se deja
-    // pasar la llamada original.
+    // XeFu (juegos Xbox clasica) lee el mando virtual por la ruta original de
+    // XAM -> xboxkrnl!XInputdReadState (nuestro hook de kernel), igual que
+    // hiddriver360. El hook de XamInputGetState se deja pasar tal cual en OG
+    // para no interferir con la entrada de XeFu.
     if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0) {
         __try {
             return g_origGetState ? g_origGetState(user, flags, state)
@@ -832,8 +844,16 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
     if (g_bind) {
         BYTE assigned = 0xFF;
         const DWORD st = g_bind(vs.uid, vs.ctx, 0, FALSE, &assigned);
-        if (st == 0 && assigned < 4u &&
+        // Como hiddriver360: si XAM deja un indice de usuario valido en
+        // `assigned`, el bind es util aunque el valor de retorno no sea 0
+        // (algunas revisiones de XAM devuelven otro valor en exito). Si no
+        // escribe ningun indice, queda en 0xFF y se usa la ruta XAM.
+        if (assigned < 4u &&
             !physOccupied[assigned] && FindSlotByUser(assigned, v) < 0) {
+            if (st != 0) {
+                LogInfo("[XV] slot %d bind devolvio 0x%08X pero asigno P%u; se acepta igual.",
+                        v, static_cast<unsigned>(st), static_cast<unsigned>(assigned) + 1u);
+            }
             finalUser = static_cast<LONG>(assigned);
             InterlockedExchange(&vs.bound, 1);
             bindAccepted = true;
@@ -1141,6 +1161,23 @@ void Xv_Tick() {
         return;
     }
 
+    // Diagnostico pasivo (fuera de los hooks): si el hook de kernel sirvio el
+    // pad virtual en modo Xbox clasico, avisar una vez desde el hilo principal.
+    if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_ogServedReads, 0, 0) > 0 &&
+        InterlockedCompareExchange(&g_ogServedLogged, 1, 0) == 0) {
+        LogInfo("[XV] OG XInputdReadState virtual OK (lecturas=%ld).",
+                InterlockedCompareExchange(&g_ogServedReads, 0, 0));
+    }
+    if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_ogSetStateStored, 0, 0) > 0 &&
+        InterlockedCompareExchange(&g_ogSetStateLogged, 1, 0) == 0) {
+        LogInfo("[XV] OG XamInputSetState capturado (llamadas=%ld, ultimo L=%ld R=%ld).",
+                InterlockedCompareExchange(&g_ogSetStateStored, 0, 0),
+                InterlockedCompareExchange(&g_ogLastLeft, 0, 0),
+                InterlockedCompareExchange(&g_ogLastRight, 0, 0));
+    }
+
     // Calcular estado del mapeador teclado/raton en el hilo pasivo.
     Kbm_Tick(16.0f);
 
@@ -1230,8 +1267,25 @@ void Xv_Tick() {
 
         if (InterlockedExchange(&vs.rumbleDirty, 0) != 0 || vs.lastPushedUser != playerIdx) {
             vs.lastPushedUser = playerIdx;
-            const u16 left  = static_cast<u16>(InterlockedCompareExchange(&vs.leftMotor, 0, 0) & 0xFFFF);
-            const u16 right = static_cast<u16>(InterlockedCompareExchange(&vs.rightMotor, 0, 0) & 0xFFFF);
+            u16 left  = static_cast<u16>(InterlockedCompareExchange(&vs.leftMotor, 0, 0) & 0xFFFF);
+            u16 right = static_cast<u16>(InterlockedCompareExchange(&vs.rightMotor, 0, 0) & 0xFFFF);
+            // XeFu (Xbox clasica) entrega la fuerza de los motores en escala de
+            // 8 bits (0..255, p. ej. 54). Los backends (BT/USB/BLE/GIP) esperan
+            // el rango XInput de 16 bits (0..65535), asi que 54 >> 8 daba 0 y
+            // no vibraba ningun mando. Normalizar solo en modo OG y solo si el
+            // valor cabe en 8 bits (si ya viene en 16 bits se deja tal cual).
+            const u16 rawLeft  = left;
+            const u16 rawRight = right;
+            if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0) {
+                if (left  > 0u && left  <= 255u) left  = static_cast<u16>(left  * 257u);
+                if (right > 0u && right <= 255u) right = static_cast<u16>(right * 257u);
+                // XeFu entrega fuerzas bajas en juegos OG (p. ej. 0x47AD ~ 28%);
+                // en DS3/BT se sienten muy debiles. Refuerzo x3 con tope al
+                // maximo (~28% -> ~84%, cerca del 80% normal de un mando 360),
+                // solo en modo OG para no alterar juegos de Xbox 360.
+                if (left  > 0u) left  = (left  > 21845u) ? 65535u : static_cast<u16>(left  * 3u);
+                if (right > 0u) right = (right > 21845u) ? 65535u : static_cast<u16>(right * 3u);
+            }
             // Escala de vibracion configurable desde el Manager (0..100 %).
             const u16 vibScale = static_cast<u16>(Config_GetVibrationScale());
             const u16 sLeft  = static_cast<u16>((static_cast<u32>(left)  * vibScale) / 100u);
@@ -1240,6 +1294,14 @@ void Xv_Tick() {
             else if (st == static_cast<LONG>(XV_SRC_BT)) BtHid_SetSlotRumble(sl, sLeft, sRight, playerIdx);
             else if (st == static_cast<LONG>(XV_SRC_BLE))     BleHogp_SetRumble(sLeft, sRight);
             else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) AmpJack_SetSlotRumble(static_cast<int>(sl), static_cast<u8>(sLeft >> 8), static_cast<u8>(sRight >> 8));
+            if (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0 &&
+                (sLeft != 0u || sRight != 0u) &&
+                InterlockedCompareExchange(&g_ogRumblePushLogged, 1, 0) == 0) {
+                LogInfo("[XV] OG rumble enviado (src=%ld L=%u R=%u raw L=%u R=%u).",
+                        static_cast<long>(st), static_cast<unsigned>(sLeft),
+                        static_cast<unsigned>(sRight), static_cast<unsigned>(rawLeft),
+                        static_cast<unsigned>(rawRight));
+            }
         }
 
         bool srcGuide = false;
@@ -1305,7 +1367,16 @@ void Xv_SetKernelHooks(bool enabled) {
 void Xv_SetXbox1ModeEnabled(bool enabled) {
     const LONG previous = InterlockedExchange(&g_ogTitleMode, enabled ? 1 : 0);
     if (previous != (enabled ? 1 : 0)) {
-        LogInfo("[XV] Modo Xbox clasico %s.", enabled ? "activado" : "desactivado");
+        InterlockedExchange(&g_ogServedReads, 0);
+        InterlockedExchange(&g_ogServedLogged, 0);
+        InterlockedExchange(&g_ogSetStateStored, 0);
+        InterlockedExchange(&g_ogSetStateLogged, 0);
+        InterlockedExchange(&g_ogRumblePushLogged, 0);
+        InterlockedExchange(&g_ogLastLeft, 0);
+        InterlockedExchange(&g_ogLastRight, 0);
+        LogInfo("[XV] Modo Xbox clasico %s (pads activos=%u).",
+                enabled ? "activado" : "desactivado",
+                static_cast<unsigned>(Xv_GetActiveCount()));
     }
 }
 
