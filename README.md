@@ -59,7 +59,7 @@ Use this if you have no internal hard drive or prefer to copy the files yourself
 4. **ABadAvatar + XeUnshackle:** `launch.ini` must be saved on the exploit USB drive: `Usb0:\launch.ini`.
 5. **Restart the Xbox** and open **AnyLink 360 Manager** from Aurora.
 
-**Peer Pressure + pploader (experimental):** copy `AnyLink360_PeerPressure.xex` to `Hdd:\PeerPressure\AnyLink360.xex` and add `PluginN = Hdd:\PeerPressure\AnyLink360.xex` to `pploader.ini` (do **not** use `launch.ini`). Peer Pressure and pploader must already be installed. See the warning below.
+**Peer Pressure + pploader (experimental):** rename `AnyLink360_PeerPressure.xex` to `AnyLink360.xex`, copy it to `Hdd:\PeerPressure\AnyLink360.xex`, and add `PluginN = Hdd:\PeerPressure\AnyLink360.xex` to `pploader.ini` (do **not** use `launch.ini`). The name in `pploader.ini` must match the file you copied. Peer Pressure and pploader must already be installed. See the warning below.
 
 More detailed manual steps: [README_INSTALL.txt](README_INSTALL.txt).
 

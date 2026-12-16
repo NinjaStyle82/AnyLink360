@@ -26,8 +26,11 @@ from the same release.
    - Internal hard drive: Hdd1:\AnyLink360.xex
    - No internal hard drive / USB only: Usb0:\AnyLink360.xex
 
-   For Peer Pressure, copy AnyLink360_PeerPressure.xex to:
+   For Peer Pressure, rename AnyLink360_PeerPressure.xex to
+   AnyLink360.xex and copy it to:
    Hdd:\PeerPressure\AnyLink360.xex
+
+   The name you put in pploader.ini (step 4) must match this file.
 
    A 360 Slim with no hard drive was tested with everything on Usb0:.
    The Windows installer targets Hdd1:, so use this manual method for
