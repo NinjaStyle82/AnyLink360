@@ -11,6 +11,43 @@
 extern "C" {
     BOOLEAN __stdcall MmIsAddressValid(PVOID VirtualAddress);
     DWORD   __stdcall XexGetModuleHandle(LPCSTR moduleName, PHANDLE hand);
+
+    typedef struct _ANSI_STRING_COMPAT {
+        USHORT Length;
+        USHORT MaximumLength;
+        PCHAR  Buffer;
+    } ANSI_STRING_COMPAT, *PANSI_STRING_COMPAT;
+
+    typedef struct _OBJECT_ATTRIBUTES_COMPAT {
+        HANDLE RootDirectory;
+        PANSI_STRING_COMPAT ObjectName;
+        ULONG Attributes;
+    } OBJECT_ATTRIBUTES_COMPAT, *POBJECT_ATTRIBUTES_COMPAT;
+
+    typedef struct _IO_STATUS_BLOCK_COMPAT {
+        union {
+            LONG Status;
+            PVOID Pointer;
+        };
+        ULONG_PTR Information;
+    } IO_STATUS_BLOCK_COMPAT, *PIO_STATUS_BLOCK_COMPAT;
+
+    LONG __stdcall NtCreateFile(
+        PHANDLE FileHandle,
+        ACCESS_MASK DesiredAccess,
+        POBJECT_ATTRIBUTES_COMPAT ObjectAttributes,
+        PIO_STATUS_BLOCK_COMPAT IoStatusBlock,
+        PLARGE_INTEGER AllocationSize,
+        ULONG FileAttributes,
+        ULONG ShareAccess,
+        ULONG CreateDisposition,
+        ULONG CreateOptions);
+    LONG __stdcall NtReadFile(
+        HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext,
+        PIO_STATUS_BLOCK_COMPAT IoStatusBlock, PVOID Buffer, ULONG Length,
+        PLARGE_INTEGER ByteOffset);
+    LONG __stdcall NtClose(HANDLE Handle);
+    HRESULT __stdcall ObCreateSymbolicLink(PANSI_STRING_COMPAT SymbolicLinkName, PANSI_STRING_COMPAT DeviceName);
 }
 #endif
 
@@ -26,6 +63,33 @@ bool g_usbdSecActive = false;
 bool g_foreignHid = false;
 bool g_scanned = false;
 volatile bool g_notified = false;
+char g_activeDrive[16] = "";
+
+struct IniDrive {
+    const char* name;
+    const char* dev0;
+    const char* dev1;
+};
+
+static const IniDrive kIniDrives[] = {
+    { "Hdd1:", "\\Device\\Harddisk0\\Partition1", NULL },
+    { "Hdd:",  "\\Device\\Harddisk0\\Partition1", NULL },
+    { "Usb0:", "\\Device\\Mass0", NULL },
+    { "Usb1:", "\\Device\\Mass1", NULL },
+    { "Usb2:", "\\Device\\Mass2", NULL },
+    { "Usb3:", "\\Device\\Mass3", NULL },
+    { "IntMu:", "\\Device\\BuiltInMuSfc", "\\Device\\BuiltInMuMmcStorage" }
+};
+
+static const int kIniDriveCount = static_cast<int>(sizeof(kIniDrives) / sizeof(kIniDrives[0]));
+
+static const char* CompatIniFileName() {
+#if defined(ANYLINK_PEERPRESSURE) && ANYLINK_PEERPRESSURE
+    return "pploader.ini";
+#else
+    return "launch.ini";
+#endif
+}
 
 bool ContainsNoCase(const char* haystack, const char* needle) {
     if (!haystack || !needle || !needle[0]) return false;
@@ -88,12 +152,22 @@ bool IsForeignHidToken(const char* line) {
            ContainsPluginFileNoCase(line, "xa.xex");
 }
 
-bool ScanLaunchIni(const char* path, char* otherPlugin, int otherSize) {
-    FILE* f = fopen(path, "r");
-    if (!f) return false;
-    char line[256];
+bool ScanIniText(char* text, char* otherPlugin, int otherSize) {
+    if (!text) return false;
     bool found = false;
-    while (fgets(line, sizeof(line), f)) {
+    char* cursor = text;
+    while (cursor && *cursor) {
+        char* line = cursor;
+        char* nl = strchr(cursor, '\n');
+        if (nl) {
+            *nl = '\0';
+            cursor = nl + 1;
+        } else {
+            cursor = NULL;
+        }
+        char* cr = strchr(line, '\r');
+        if (cr) *cr = '\0';
+
         char* trim = line;
         while (*trim == ' ' || *trim == '\t') ++trim;
         if (*trim == '\0' || *trim == ';' || *trim == '#' || *trim == '\r' || *trim == '\n') continue;
@@ -103,9 +177,9 @@ bool ScanLaunchIni(const char* path, char* otherPlugin, int otherSize) {
         for (char* p = line; *p; ++p) {
             if (*p == '\\' || *p == '/') base = p + 1;
         }
-        char* nl = strchr(base, '\r');
-        if (!nl) nl = strchr(base, '\n');
-        if (nl) *nl = '\0';
+        char* nl2 = strchr(base, '\r');
+        if (!nl2) nl2 = strchr(base, '\n');
+        if (nl2) *nl2 = '\0';
         // Recortar espacios finales.
         size_t len = strlen(base);
         while (len > 0 && (base[len - 1] == ' ' || base[len - 1] == '\t')) {
@@ -117,8 +191,117 @@ bool ScanLaunchIni(const char* path, char* otherPlugin, int otherSize) {
             found = true;
         }
     }
-    fclose(f);
     return found;
+}
+
+#ifdef _XBOX
+static bool ReadIniNtPath(const char* ntPath, char* outBuf, int cap, int* outLen) {
+    if (!ntPath || !outBuf || cap <= 1) return false;
+    bool ok = false;
+    __try {
+        char path[260];
+        _snprintf(path, sizeof(path), "%s", ntPath);
+        path[sizeof(path) - 1] = '\0';
+        ANSI_STRING_COMPAT objName = { static_cast<USHORT>(strlen(path)),
+                                       static_cast<USHORT>(strlen(path) + 1u), path };
+        OBJECT_ATTRIBUTES_COMPAT objAttr = { NULL, &objName, 0x40u };
+        IO_STATUS_BLOCK_COMPAT ios;
+        memset(&ios, 0, sizeof(ios));
+        HANDLE hFile = NULL;
+        // FILE_READ_DATA | SYNCHRONIZE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT
+        LONG st = NtCreateFile(&hFile, 0x00100001u, &objAttr, &ios, NULL,
+                               FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               1u, 0x20u);
+        if (st == 0 && hFile != NULL) {
+            LARGE_INTEGER off;
+            off.HighPart = 0;
+            off.LowPart = 0;
+            memset(&ios, 0, sizeof(ios));
+            LONG rst = NtReadFile(hFile, NULL, NULL, NULL, &ios, outBuf,
+                                  static_cast<ULONG>(cap - 1), &off);
+            // STATUS_END_OF_FILE = 0xC0000011; un archivo vacio es valido.
+            if (rst == 0 || rst == static_cast<LONG>(0xC0000011)) {
+                int len = (rst == 0) ? static_cast<int>(ios.Information) : 0;
+                if (len < 0) len = 0;
+                if (len >= cap) len = cap - 1;
+                outBuf[len] = '\0';
+                if (outLen) *outLen = len;
+                ok = true;
+            }
+            NtClose(hFile);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+static void EnsureDriveLetterAlias(const char* driveName, const char* devicePath) {
+    if (!driveName || !devicePath) return;
+    __try {
+        char linkBuf[32];
+        char sysBuf[40];
+        char devBuf[64];
+        _snprintf(linkBuf, sizeof(linkBuf), "\\??\\%s", driveName);
+        _snprintf(sysBuf, sizeof(sysBuf), "\\System??\\%s", driveName);
+        _snprintf(devBuf, sizeof(devBuf), "%s", devicePath);
+        ANSI_STRING_COMPAT linkStr = { static_cast<USHORT>(strlen(linkBuf)),
+                                       static_cast<USHORT>(strlen(linkBuf) + 1u), linkBuf };
+        ANSI_STRING_COMPAT sysStr = { static_cast<USHORT>(strlen(sysBuf)),
+                                      static_cast<USHORT>(strlen(sysBuf) + 1u), sysBuf };
+        ANSI_STRING_COMPAT devStr = { static_cast<USHORT>(strlen(devBuf)),
+                                      static_cast<USHORT>(strlen(devBuf) + 1u), devBuf };
+        ObCreateSymbolicLink(&linkStr, &devStr);
+        ObCreateSymbolicLink(&sysStr, &devStr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+#endif
+
+static bool LoadIniFromDrive(const char* driveName, const IniDrive& drive, const char* fileName,
+                             char* outBuf, int cap, int* outLen) {
+    if (outLen) *outLen = 0;
+    if (outBuf && cap > 0) outBuf[0] = '\0';
+#ifdef _XBOX
+    // 1) Ruta con letra de unidad (creando el alias si falta).
+    const char* devs[2] = { drive.dev0, drive.dev1 };
+    for (int d = 0; d < 2; ++d) {
+        if (!devs[d]) continue;
+        EnsureDriveLetterAlias(driveName, devs[d]);
+        char aliasPath[260];
+        _snprintf(aliasPath, sizeof(aliasPath), "%s\\%s", driveName, fileName);
+        aliasPath[sizeof(aliasPath) - 1] = '\0';
+        FILE* f = fopen(aliasPath, "rb");
+        if (f) {
+            const size_t got = fread(outBuf, 1u, static_cast<size_t>(cap - 1), f);
+            fclose(f);
+            outBuf[got] = '\0';
+            if (outLen) *outLen = static_cast<int>(got);
+            return true;
+        }
+    }
+    // 2) Ruta NT nativa (\Device\...) como fallback en arranque temprano.
+    for (int d = 0; d < 2; ++d) {
+        if (!devs[d]) continue;
+        char ntPath[260];
+        _snprintf(ntPath, sizeof(ntPath), "%s\\%s", devs[d], fileName);
+        ntPath[sizeof(ntPath) - 1] = '\0';
+        if (ReadIniNtPath(ntPath, outBuf, cap, outLen)) {
+            return true;
+        }
+    }
+#else
+    (void)driveName; (void)drive;
+    FILE* f = fopen(fileName, "rb");
+    if (f) {
+        const size_t got = fread(outBuf, 1u, static_cast<size_t>(cap - 1), f);
+        fclose(f);
+        outBuf[got] = '\0';
+        if (outLen) *outLen = static_cast<int>(got);
+        return true;
+    }
+#endif
+    return false;
 }
 
 bool UsbdSecPatchActive() {
@@ -137,7 +320,34 @@ bool UsbdSecPatchActive() {
 #endif
 }
 
+int FindDriveIndexByName(const char* name) {
+    if (!name || !name[0]) return -1;
+    for (int i = 0; i < kIniDriveCount; ++i) {
+        if (_stricmp(kIniDrives[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
 } // namespace
+
+void Compat_SetActiveDir(const char* appsDir) {
+    g_activeDrive[0] = '\0';
+    if (!appsDir || !appsDir[0]) return;
+    if (strncmp(appsDir, "Hdd1:", 5) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Hdd1:");
+    else if (strncmp(appsDir, "Hdd:", 4) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Hdd:");
+    else if (strncmp(appsDir, "Usb0:", 5) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb0:");
+    else if (strncmp(appsDir, "Usb1:", 5) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb1:");
+    else if (strncmp(appsDir, "Usb2:", 5) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb2:");
+    else if (strncmp(appsDir, "Usb3:", 5) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb3:");
+    else if (strncmp(appsDir, "IntMu:", 6) == 0) _snprintf(g_activeDrive, sizeof(g_activeDrive), "IntMu:");
+    else if (strstr(appsDir, "Harddisk0") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Hdd1:");
+    else if (strstr(appsDir, "Mass3") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb3:");
+    else if (strstr(appsDir, "Mass2") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb2:");
+    else if (strstr(appsDir, "Mass1") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb1:");
+    else if (strstr(appsDir, "Mass0") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "Usb0:");
+    else if (strstr(appsDir, "BuiltInMu") != NULL) _snprintf(g_activeDrive, sizeof(g_activeDrive), "IntMu:");
+    g_activeDrive[sizeof(g_activeDrive) - 1] = '\0';
+}
 
 bool Compat_Scan() {
     if (g_scanned) return g_hasConflict;
@@ -151,30 +361,48 @@ bool Compat_Scan() {
     const bool secActive = UsbdSecPatchActive();
     Compat_SetUsbdSecPatchActive(secActive);
 
-    // 2) Driver HID ajeno declarado en launch.ini (se comprueba SIEMPRE,
-    //    aunque el parche integrado este activo: antes se saltaba por error).
-    //    No se sondean modulos del kernel: en ABadAvatar es innecesario y
-    //    preferimos no tocar nada que no sea estrictamente de lectura.
+    // 2) Driver HID ajeno declarado en launch.ini (o pploader.ini en la variante
+    //    Peer Pressure). Se comprueba la unidad activa primero y luego todas las
+    //    unidades estándar, con letra de unidad y fallback NT nativo.
     char iniPlugin[64];
     iniPlugin[0] = '\0';
-    bool iniFound = false;
-    const char* iniCandidates[6] = {
-        "Hdd:\\launch.ini",
-        "Usb0:\\launch.ini",
-        "Usb1:\\launch.ini",
-        "Usb2:\\launch.ini",
-        "Usb3:\\launch.ini",
-        "IntMu:\\launch.ini"
-    };
-    for (int i = 0; i < 6 && !iniFound; ++i) {
-        iniFound = ScanLaunchIni(iniCandidates[i], iniPlugin, sizeof(iniPlugin));
+    const char* iniFileName = CompatIniFileName();
+    const int activeIdx = FindDriveIndexByName(g_activeDrive);
+    char iniSource[96] = "-";
+    bool iniRead = false;
+
+    static char s_iniBuf[32768];
+    for (int pass = 0; pass < kIniDriveCount && !iniRead; ++pass) {
+        int idx = pass;
+        if (pass == 0 && activeIdx >= 0) {
+            idx = activeIdx;
+        } else if (activeIdx >= 0) {
+            if (pass <= activeIdx) idx = pass - 1;
+            if (idx < 0 || idx == activeIdx) continue;
+        }
+        if (idx < 0 || idx >= kIniDriveCount) continue;
+        const IniDrive& drv = kIniDrives[idx];
+        int len = 0;
+        if (LoadIniFromDrive(drv.name, drv, iniFileName, s_iniBuf, sizeof(s_iniBuf), &len)) {
+            iniRead = true;
+            _snprintf(iniSource, sizeof(iniSource), "%s\\%s", drv.name, iniFileName);
+            iniSource[sizeof(iniSource) - 1] = '\0';
+            const bool foreign = ScanIniText(s_iniBuf, iniPlugin, sizeof(iniPlugin));
+            if (foreign) {
+                g_foreignHid = true;
+                g_hasConflict = true;
+            }
+        }
     }
 
-    g_foreignHid = iniFound;
     if (g_foreignHid) {
-        g_hasConflict = true;
+#if defined(ANYLINK_PEERPRESSURE) && ANYLINK_PEERPRESSURE
+        const char* conflictIni = "pploader.ini";
+#else
+        const char* conflictIni = "launch.ini";
+#endif
         _snprintf(g_text, sizeof(g_text) - 1,
-                  "Conflicting HID driver active: %s. Remove it from launch.ini and reboot.", iniPlugin);
+                  "Conflicting HID driver active: %s. Remove it from %s and reboot.", iniPlugin, conflictIni);
         g_text[sizeof(g_text) - 1] = '\0';
     } else if (secActive) {
         _snprintf(g_text, sizeof(g_text) - 1,
@@ -186,8 +414,7 @@ bool Compat_Scan() {
     }
 
     LogInfo("[COMPAT] authPatch=%d foreignHid=%d ini=%s",
-            secActive ? 1 : 0, g_foreignHid ? 1 : 0,
-            iniFound ? iniPlugin : "-");
+            secActive ? 1 : 0, g_foreignHid ? 1 : 0, iniSource);
     if (g_hasConflict) {
         LogInfo("[COMPAT] %s", g_text);
     } else if (secActive) {

@@ -1,4 +1,15 @@
 #include "logger.h"
+#include "anylink_time.h"
+#include "anylink_ipc.h"
+#include "build_id.h"
+
+#if defined(ANYLINK_PEERPRESSURE) && ANYLINK_PEERPRESSURE
+static const char kLogVariantName[] = "PeerPressure/pploader";
+#elif defined(ANYLINK_INCLUDE_USBDSEC) && ANYLINK_INCLUDE_USBDSEC
+static const char kLogVariantName[] = "RGH/JTAG";
+#else
+static const char kLogVariantName[] = "XeUnshackle/ABadAvatar";
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -61,6 +72,7 @@ extern "C" {
 
 namespace {
 char g_logPath[260] = "";
+char g_logAppsDir[260] = "";
 #ifdef _XBOX
 CRITICAL_SECTION g_logCs;
 volatile LONG    g_logCsState = 0; // 0=uninit, 1=initing, 2=ready
@@ -138,21 +150,124 @@ bool TryAppendNtPath(const char* ntFilePath, const char* data, ULONG len) {
     return false;
 }
 
+void EnsureNtDirectoryTree(const char* ntDirPath) {
+    if (!ntDirPath || ntDirPath[0] == '\0') return;
+    char buf[192];
+    _snprintf(buf, sizeof(buf) - 1, "%s", ntDirPath);
+    buf[sizeof(buf) - 1] = '\0';
+    // Crear cada componente a partir de "\Device\<nombre>".
+    size_t start = 0;
+    if (strncmp(buf, "\\Device\\", 8) == 0) {
+        const char* p = buf + 8;
+        const char* slash = strchr(p, '\\');
+        start = slash ? static_cast<size_t>(slash - buf) : strlen(buf);
+    }
+    for (size_t i = start; i < strlen(buf); ++i) {
+        if (buf[i] == '\\' && i > 0) {
+            char saved = buf[i];
+            buf[i] = '\0';
+            if (buf[0] != '\0') EnsureNtDirectory(buf);
+            buf[i] = saved;
+        }
+    }
+    EnsureNtDirectory(buf);
+}
+
+void MapAppsDirToNtLog(const char* dir, char* out, size_t outCap, bool useMmcForIntMu = false) {
+    if (!out || outCap < 8u) return;
+    out[0] = '\0';
+    if (!dir || dir[0] == '\0') return;
+    if (_strnicmp(dir, "\\Device\\", 8) == 0) {
+        _snprintf(out, outCap, "%s", dir);
+        out[outCap - 1u] = '\0';
+        return;
+    }
+    struct Map { const char* prefix; const char* dev; };
+    static const Map kMap[] = {
+        { "Hdd1:", "\\Device\\Harddisk0\\Partition1" },
+        { "Hdd:",  "\\Device\\Harddisk0\\Partition1" },
+        { "Usb0:", "\\Device\\Mass0" },
+        { "Usb1:", "\\Device\\Mass1" },
+        { "Usb2:", "\\Device\\Mass2" },
+        { "Usb3:", "\\Device\\Mass3" },
+        { "Usb:",  "\\Device\\Mass0" },
+        { "IntMu:", "\\Device\\BuiltInMuSfc" }
+    };
+    for (unsigned int i = 0; i < sizeof(kMap) / sizeof(kMap[0]); ++i) {
+        const size_t n = strlen(kMap[i].prefix);
+        if (_strnicmp(dir, kMap[i].prefix, n) == 0) {
+            const char* dev = (useMmcForIntMu && _stricmp(kMap[i].prefix, "IntMu:") == 0)
+                ? "\\Device\\BuiltInMuMmcStorage" : kMap[i].dev;
+            const char* rest = dir + n;
+            while (*rest == '\\' || *rest == '/') ++rest;
+            if (*rest == '\0') rest = "Apps\\AnyLink 360";
+            _snprintf(out, outCap, "%s\\%s", dev, rest);
+            out[outCap - 1u] = '\0';
+            for (size_t j = 0; out[j] != '\0'; ++j) {
+                if (out[j] == '/') out[j] = '\\';
+            }
+            return;
+        }
+    }
+}
+
 bool AppendRawNtLog(const char* data, ULONG len) {
-    EnsureNtDirectory("\\Device\\Harddisk0\\Partition1\\Apps");
-    EnsureNtDirectory("\\Device\\Harddisk0\\Partition1\\Apps\\AnyLink 360");
-    if (TryAppendNtPath("\\Device\\Harddisk0\\Partition1\\Apps\\AnyLink 360\\AnyLink360.log", data, len)) {
-        return true;
+    char cand[9][192];
+    int count = 0;
+    char mapped[192];
+    MapAppsDirToNtLog(g_logAppsDir, mapped, sizeof(mapped), false);
+    if (mapped[0] != '\0') {
+        _snprintf(cand[count], sizeof(cand[count]) - 1, "%s", mapped);
+        cand[count][sizeof(cand[count]) - 1] = '\0';
+        ++count;
     }
-    EnsureNtDirectory("\\Device\\Mass0\\Apps");
-    EnsureNtDirectory("\\Device\\Mass0\\Apps\\AnyLink 360");
-    if (TryAppendNtPath("\\Device\\Mass0\\Apps\\AnyLink 360\\AnyLink360.log", data, len)) {
-        return true;
+    if (_strnicmp(g_logAppsDir, "IntMu:", 6) == 0) {
+        MapAppsDirToNtLog(g_logAppsDir, mapped, sizeof(mapped), true);
+        if (mapped[0] != '\0' && count < 9) {
+            _snprintf(cand[count], sizeof(cand[count]) - 1, "%s", mapped);
+            cand[count][sizeof(cand[count]) - 1] = '\0';
+            ++count;
+        }
     }
-    if (TryAppendNtPath("\\Device\\Harddisk0\\Partition1\\AnyLink360.log", data, len)) {
-        return true;
+    static const char* const kDeviceRoots[] = {
+        "\\Device\\Harddisk0\\Partition1",
+        "\\Device\\Mass0",
+        "\\Device\\Mass1",
+        "\\Device\\Mass2",
+        "\\Device\\Mass3",
+        "\\Device\\BuiltInMuSfc",
+        "\\Device\\BuiltInMuMmcStorage"
+    };
+    for (unsigned int i = 0; i < sizeof(kDeviceRoots) / sizeof(kDeviceRoots[0]) && count < 9; ++i) {
+        _snprintf(cand[count], sizeof(cand[count]) - 1, "%s\\Apps\\AnyLink 360", kDeviceRoots[i]);
+        cand[count][sizeof(cand[count]) - 1] = '\0';
+        bool dup = false;
+        for (int j = 0; j < count; ++j) {
+            if (strcmp(cand[j], cand[count]) == 0) { dup = true; break; }
+        }
+        if (!dup) ++count;
+    }
+    for (int i = 0; i < count; ++i) {
+        EnsureNtDirectoryTree(cand[i]);
+        char logPath[260];
+        _snprintf(logPath, sizeof(logPath) - 1, "%s\\AnyLink360.log", cand[i]);
+        logPath[sizeof(logPath) - 1] = '\0';
+        if (TryAppendNtPath(logPath, data, len)) {
+            return true;
+        }
     }
     return false;
+}
+
+void EnsureLogDriveSymlinks() {
+    EnsureLogSymlink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
+    EnsureLogSymlink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
+    EnsureLogSymlink("Usb0:", "\\Device\\Mass0");
+    EnsureLogSymlink("Usb1:", "\\Device\\Mass1");
+    EnsureLogSymlink("Usb2:", "\\Device\\Mass2");
+    EnsureLogSymlink("Usb3:", "\\Device\\Mass3");
+    EnsureLogSymlink("IntMu:", "\\Device\\BuiltInMuSfc");
+    EnsureLogSymlink("IntMu:", "\\Device\\BuiltInMuMmcStorage");
 }
 #endif
 
@@ -187,7 +302,7 @@ void WriteLogLine(const char* level, const char* fmt, va_list args) {
     EnsureLogCriticalSection();
     char lineBuf[600];
     int lineLen = _snprintf(lineBuf, sizeof(lineBuf) - 1, "[%s] [%lu] %s\r\n",
-                            level, static_cast<unsigned long>(GetTickCount()), buffer);
+                            level, static_cast<unsigned long>(AnyLink_NowMs()), buffer);
     if (lineLen <= 0) return;
     if (lineLen >= static_cast<int>(sizeof(lineBuf))) lineLen = static_cast<int>(sizeof(lineBuf)) - 1;
     lineBuf[lineLen] = '\0';
@@ -227,12 +342,14 @@ void LogInitEarly() {
 #ifdef _XBOX
     EnsureLogCriticalSection();
     EnterCriticalSection(&g_logCs);
-    EnsureLogSymlink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
-    EnsureLogSymlink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
-    char banner[128];
+    EnsureLogDriveSymlinks();
+    char banner[220];
     int blen = _snprintf(banner, sizeof(banner) - 1,
-                         "\r\n=== AnyLink 360 Plugin boot [%lu] ===\r\n",
-                         static_cast<unsigned long>(GetTickCount()));
+                         "\r\n=== AnyLink 360 Plugin boot [%lu] v%s [%s] build=%s ===\r\n",
+                         static_cast<unsigned long>(AnyLink_NowMs()),
+                         ANYLINK_RELEASE_VERSION_STR,
+                         kLogVariantName,
+                         ANYLINK_BUILD_ID);
     if (blen > 0) {
         if (blen >= static_cast<int>(sizeof(banner))) blen = static_cast<int>(sizeof(banner)) - 1;
         AppendRawNtLog(banner, static_cast<ULONG>(blen));
@@ -248,11 +365,25 @@ void LogInit(const char* logFilePath) {
 #ifdef _XBOX
     EnsureLogCriticalSection();
     EnterCriticalSection(&g_logCs);
-    EnsureLogSymlink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
-    EnsureLogSymlink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
+    EnsureLogDriveSymlinks();
 #endif
     _snprintf(g_logPath, sizeof(g_logPath), "%s", logFilePath);
     g_logPath[sizeof(g_logPath) - 1] = '\0';
+    // Guardar la carpeta activa del log para que el fallback NT escriba en la
+    // misma unidad donde vive el plugin antes de probar Hdd/Usb/IntMu.
+    {
+        const size_t n = strlen(g_logPath);
+        size_t cut = n;
+        for (size_t i = n; i > 0u; --i) {
+            if (g_logPath[i - 1u] == '\\' || g_logPath[i - 1u] == '/') {
+                cut = i - 1u;
+                break;
+            }
+        }
+        if (cut >= sizeof(g_logAppsDir)) cut = sizeof(g_logAppsDir) - 1u;
+        memcpy(g_logAppsDir, g_logPath, cut);
+        g_logAppsDir[cut] = '\0';
+    }
     EnsureParentDirs(g_logPath);
 
     // Rotacion: si el log supera 256 KB, se archiva y se empieza uno nuevo.
@@ -275,30 +406,61 @@ void LogInit(const char* logFilePath) {
 
     FILE* f = fopen(g_logPath, "a");
     if (!f) {
-        static const char* const kFallbacks[] = {
-            "Hdd1:\\Apps\\AnyLink 360\\AnyLink360.log",
-            "Hdd1:\\AnyLink360.log",
-            "Hdd:\\AnyLink360.log"
+        const char* drives[8];
+        int driveCount = 0;
+        char activeDrive[16];
+        activeDrive[0] = '\0';
+        if (g_logAppsDir[0] != '\0') {
+            const char* colon = strchr(g_logAppsDir, ':');
+            if (colon && (colon - g_logAppsDir) < (int)sizeof(activeDrive) - 1) {
+                size_t dn = static_cast<size_t>(colon - g_logAppsDir) + 1u;
+                memcpy(activeDrive, g_logAppsDir, dn);
+                activeDrive[dn] = '\0';
+                drives[driveCount++] = activeDrive;
+            }
+        }
+        static const char* const kFallbackDrives[] = {
+            "Hdd1:", "Hdd:", "Usb0:", "Usb1:", "Usb2:", "Usb3:", "IntMu:"
         };
-        for (size_t fi = 0; fi < sizeof(kFallbacks) / sizeof(kFallbacks[0]); ++fi) {
-            EnsureParentDirs(kFallbacks[fi]);
-            FILE* fb = fopen(kFallbacks[fi], "a");
-            if (fb) {
-                _snprintf(g_logPath, sizeof(g_logPath), "%s", kFallbacks[fi]);
-                f = fb;
-                break;
+        for (unsigned int di = 0; di < sizeof(kFallbackDrives) / sizeof(kFallbackDrives[0]) && driveCount < 8; ++di) {
+            if (activeDrive[0] != '\0' && strcmp(activeDrive, kFallbackDrives[di]) == 0) continue;
+            drives[driveCount++] = kFallbackDrives[di];
+        }
+        for (int di = 0; di < driveCount && !f; ++di) {
+            char candidates[2][300];
+            _snprintf(candidates[0], sizeof(candidates[0]) - 1,
+                      "%s\\Apps\\AnyLink 360\\AnyLink360.log", drives[di]);
+            candidates[0][sizeof(candidates[0]) - 1] = '\0';
+            _snprintf(candidates[1], sizeof(candidates[1]) - 1,
+                      "%s\\AnyLink360.log", drives[di]);
+            candidates[1][sizeof(candidates[1]) - 1] = '\0';
+            for (int ci = 0; ci < 2 && !f; ++ci) {
+                EnsureParentDirs(candidates[ci]);
+                FILE* fb = fopen(candidates[ci], "a");
+                if (fb) {
+                    _snprintf(g_logPath, sizeof(g_logPath), "%s", candidates[ci]);
+                    g_logPath[sizeof(g_logPath) - 1] = '\0';
+                    f = fb;
+                }
             }
         }
     }
     if (f) {
-        fprintf(f, "\n=== AnyLink 360 Plugin iniciado (Standalone Retail) ===\n");
+        fprintf(f, "\n=== AnyLink 360 Plugin iniciado (Standalone Retail) v%s [%s] build=%s ===\n",
+                ANYLINK_RELEASE_VERSION_STR, kLogVariantName, ANYLINK_BUILD_ID);
         fflush(f);
         fclose(f);
     }
 #ifdef _XBOX
     else {
-        const char hdr[] = "\r\n=== AnyLink 360 Plugin iniciado (NT fallback) ===\r\n";
-        AppendRawNtLog(hdr, static_cast<ULONG>(sizeof(hdr) - 1u));
+        char hdr[220];
+        int hlen = _snprintf(hdr, sizeof(hdr) - 1,
+                             "\r\n=== AnyLink 360 Plugin iniciado (NT fallback) v%s [%s] build=%s ===\r\n",
+                             ANYLINK_RELEASE_VERSION_STR, kLogVariantName, ANYLINK_BUILD_ID);
+        if (hlen > 0) {
+            if (hlen >= static_cast<int>(sizeof(hdr))) hlen = static_cast<int>(sizeof(hdr)) - 1;
+            AppendRawNtLog(hdr, static_cast<ULONG>(hlen));
+        }
     }
     LeaveCriticalSection(&g_logCs);
 #endif

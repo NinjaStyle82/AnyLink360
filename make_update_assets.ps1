@@ -1,4 +1,4 @@
-# Genera los assets del actualizador para un release de AnyLink 360.
+﻿# Genera los assets del actualizador para un release de AnyLink 360.
 # Uso:
 #   powershell -ExecutionPolicy Bypass -File .\make_update_assets.ps1
 #   powershell -ExecutionPolicy Bypass -File .\make_update_assets.ps1 -Version 4.2.0
@@ -10,7 +10,9 @@
 #   build\AnyLink360Manager\default.xex
 param(
     [string]$Version = "",
-    [string]$FirmwareVersion = "1.0.0"
+    [string]$FirmwareVersion = "5.0.0",
+    [string]$BuildId = "",
+    [switch]$TestPackage
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +38,20 @@ foreach ($p in @($rghSrc, $xeSrc, $ppSrc, $mgrSrc)) {
     }
 }
 
+if (-not $BuildId) {
+    $bidPath = Join-Path $root "src\build_id.h"
+    if (Test-Path -LiteralPath $bidPath) {
+        $bidRaw = Get-Content -LiteralPath $bidPath -Raw
+        if ($bidRaw -match 'ANYLINK_BUILD_ID\s+"([^"]+)"') {
+            $BuildId = $Matches[1]
+        }
+    }
+}
+if (-not $BuildId) {
+    $stamp = Get-Date -Format "yyyyMMdd-HHmm"
+    $BuildId = "$stamp+" + ((Get-FileHash -LiteralPath $rghSrc -Algorithm SHA256).Hash.ToLowerInvariant().Substring(0, 8))
+}
+
 $rghName = "AnyLink360_RGH.xex"
 $xeName  = "AnyLink360_XeUnshackle.xex"
 $ppName  = "AnyLink360_PeerPressure.xex"
@@ -59,6 +75,7 @@ $shaMgr = (Get-FileHash -LiteralPath $mgrDst -Algorithm SHA256).Hash.ToLowerInva
 $manifest = @(
     "manifest=1"
     "version=$Version"
+    "build=$BuildId"
     "rgh=$rghName"
     "xe=$xeName"
     "pp=$ppName"
@@ -73,7 +90,11 @@ $manifest += "`r`n"
 $manifestRoot = Join-Path $root "update.txt"
 [System.IO.File]::WriteAllText($manifestRoot, $manifest, [System.Text.Encoding]::ASCII)
 
-$dist = Join-Path $root ("dist\v" + $Version)
+$dist = if ($TestPackage) {
+    Join-Path $root ("dist\v" + $Version + "-" + $BuildId)
+} else {
+    Join-Path $root ("dist\v" + $Version)
+}
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 $firmwareInfo = & (Join-Path $root "make_firmware_pack.ps1") -FirmwareVersion $FirmwareVersion
 if (-not $firmwareInfo -or -not (Test-Path -LiteralPath $firmwareInfo.PackPath)) {
@@ -114,7 +135,15 @@ if (Test-Path -LiteralPath $installer) {
     Copy-Item -LiteralPath $installer -Destination $dist -Force
 }
 
-Write-Host "Update assets generados para v$Version"
+$sumFile = Join-Path $dist "SHA256SUMS.txt"
+$distFiles = Get-ChildItem -LiteralPath $dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
+$sumLines = foreach ($df in $distFiles) {
+    $dh = (Get-FileHash -LiteralPath $df.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$dh  $($df.Name)"
+}
+[System.IO.File]::WriteAllLines($sumFile, $sumLines, (New-Object System.Text.UTF8Encoding($false)))
+
+Write-Host "Update assets generados para v$Version (build=$BuildId)"
 Write-Host "  update.txt          $manifestRoot"
 Write-Host "  $rghName  $shaRgh"
 Write-Host "  $xeName   $shaXe"

@@ -40,6 +40,8 @@ void Xv_SetTitleEmulationAllowed(bool allowed);
     // entrada al que usa el emulador (contextos virtuales 0x10000005..8 y sin el
     // hook XamInputGetState).
 void Xv_SetXbox1ModeEnabled(bool enabled);
+// Reevalua/rebindea los slots virtuales al cambiar de titulo (XAM puede soltar binds).
+void Xv_OnTitleChanged();
 
 // Suprime la apertura de la Guia Xbox al pulsar el boton Guide (para que el
 // asistente de remapeo pueda capturarlo sin abrir la Guia).

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 
 #include "gip.h"
+#include "gip_rsa.h"
 #include "../micro-ecc/uECC.h"
 
 #define GIP_HDR_CLIENT_ID GENMASK(3, 0)
@@ -332,6 +333,7 @@ enum gip_auth_command {
 #define AUTH2_CLIENT_PUBKEY_LEN (64 + 64)
 #define AUTH2_CLIENT_FINISH_LEN (32 + 32)
 #define AUTH_CLIENT_HELLO_LEN (32 + 48)
+#define AUTH_CLIENT_CERT_MAX_LEN 1024
 
 #define AUTH_TRANSCRIPT_LEN 32
 #define AUTH_SESSION_KEY_LEN 16
@@ -412,8 +414,12 @@ static int auth_handle_ack(struct gip_client *gc)
 		return auth_send_finish(gc, GIP_AUTH2_CMD_HOST_FINISH);
 	case GIP_AUTH2_CMD_HOST_FINISH:
 		return auth_request(gc, GIP_AUTH2_CMD_CLIENT_FINISH, AUTH2_CLIENT_FINISH_LEN);
+	case GIP_AUTH_CMD_HOST_SECRET:
+		return auth_send_finish(gc, GIP_AUTH_CMD_HOST_FINISH);
 	case GIP_AUTH_CMD_HOST_HELLO:
 		return auth_request(gc, GIP_AUTH_CMD_CLIENT_HELLO, AUTH_CLIENT_HELLO_LEN);
+	case GIP_AUTH_CMD_HOST_FINISH:
+		return auth_request(gc, GIP_AUTH_CMD_CLIENT_FINISH, AUTH2_CLIENT_FINISH_LEN);
 	default:
 		return -XA_EINVAL;
 	}
@@ -452,6 +458,50 @@ static int auth2_exchange(struct gip_client *gc, const u8 *client_pubkey)
 	memset(priv, 0, sizeof(priv));
 	memset(secret, 0, sizeof(secret));
 	return auth_send(gc, GIP_AUTH2_CMD_HOST_PUBKEY, pkt, sizeof(pkt));
+}
+
+/*
+ * GIP auth v1, used by the original Xbox One controller (model 1537).
+ * The client sends an RSA public key in its certificate; we generate a random
+ * premaster secret, encrypt it with PKCS#1 v1.5, derive the master secret and
+ * continue through the same Finished exchange as v2.
+ */
+static int auth1_exchange_rsa(struct gip_client *gc, const u8 *cert, u32 cert_len)
+{
+	const u8 *pubkey;
+	u8 pms[GIP_RSA_PMS_LEN], ps[GIP_RSA_PS_LEN], encrypted[GIP_RSA_MOD_LEN];
+	u8 random[2 * GIP_AUTH_RANDOM_LEN];
+
+	pubkey = gip_rsa_find_pubkey_in_cert(cert, cert_len);
+	if (!pubkey) {
+		xa_log("gip: client %d auth v1 RSA pubkey not found in cert (%u bytes)\n",
+		       gc->id, cert_len);
+		return -XA_EINVAL;
+	}
+
+	if (xa_random(pms, sizeof(pms))) return -XA_EIO;
+	if (xa_random(ps, sizeof(ps))) return -XA_EIO;
+	for (int i = 0; i < (int)sizeof(ps); i++) {
+		while (ps[i] == 0u) {
+			if (xa_random(&ps[i], 1u)) return -XA_EIO;
+		}
+	}
+	if (!gip_rsa_pkcs1_encrypt(pubkey, pms, ps, encrypted)) {
+		xa_log("gip: client %d auth v1 RSA encrypt failed\n", gc->id);
+		return -XA_EINVAL;
+	}
+
+	memcpy(random, gc->auth.random_host, GIP_AUTH_RANDOM_LEN);
+	memcpy(random + GIP_AUTH_RANDOM_LEN, gc->auth.random_client, GIP_AUTH_RANDOM_LEN);
+	gip_prf("Master Secret", pms, sizeof(pms), random, sizeof(random),
+		gc->auth.master_secret, GIP_AUTH_SECRET_LEN);
+	memset(pms, 0, sizeof(pms));
+
+	u8 pkt[AUTH_HDR_LEN + GIP_RSA_MOD_LEN + AUTH_TRAILER_LEN] = { 0 };
+	memcpy(pkt + AUTH_HDR_LEN, encrypted, sizeof(encrypted));
+	memset(encrypted, 0, sizeof(encrypted));
+	xa_log("gip: client %d auth v1 HOST_SECRET sent (cert=%u B)\n", gc->id, cert_len);
+	return auth_send(gc, GIP_AUTH_CMD_HOST_SECRET, pkt, sizeof(pkt));
 }
 
 static int auth_complete(struct gip_client *gc)
@@ -541,10 +591,15 @@ static int auth_rx(struct gip_client *gc, const u8 *data, u32 len)
 			return -XA_EINVAL;
 		return auth2_exchange(gc, body);
 	case GIP_AUTH_CMD_CLIENT_HELLO:
+		if (body_len < AUTH_CLIENT_HELLO_LEN)
+			return -XA_EINVAL;
+		memcpy(gc->auth.random_client, body, GIP_AUTH_RANDOM_LEN);
+		xa_log("gip: client %d uses auth v1 (RSA)\n", gc->id);
+		return auth_request(gc, GIP_AUTH_CMD_CLIENT_CERTIFICATE, AUTH_CLIENT_CERT_MAX_LEN);
 	case GIP_AUTH_CMD_CLIENT_CERTIFICATE:
-		xa_log("gip: client %d uses the v1 (RSA) handshake, not supported yet\n",
-		       gc->id);
-		return -XA_EINVAL;
+		if (body_len > AUTH_CLIENT_CERT_MAX_LEN)
+			return -XA_EINVAL;
+		return auth1_exchange_rsa(gc, body, body_len);
 	}
 	return -XA_EINVAL;
 }

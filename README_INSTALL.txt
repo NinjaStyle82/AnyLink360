@@ -1,5 +1,5 @@
 ======================================================================
-AnyLink 360 v4.1 - Manual Install (English)
+AnyLink 360 v5.0 - Manual Install (English)
 ======================================================================
 
 For most people, AnyLink360_Installer.exe is the easiest way to install.
@@ -11,7 +11,7 @@ from GitHub" to download the newest version.
 This file is for manual installation, including consoles with no internal
 hard drive.
 
-If you update manually, use the plugin and AnyLink360_Manager_v4.1.zip
+If you update manually, use the plugin and AnyLink360_Manager_v5.0.zip
 from the same release.
 
 1. CHOOSE THE RIGHT PLUGIN FILE
@@ -33,11 +33,13 @@ from the same release.
    The name you put in pploader.ini (step 4) must match this file.
 
    A 360 Slim with no hard drive was tested with everything on Usb0:.
-   The Windows installer targets Hdd1:, so use this manual method for
-   a USB-only console.
+   The Windows installer also supports a console with no internal HDD:
+   it selects Usb0:, shows an explicit warning, and asks you to confirm
+   before copying. With an internal HDD, a fresh install defaults to Hdd1:.
+   You can still use this manual method if you prefer.
 
 3. COPY THE MANAGER AND ARTWORK
-   Extract AnyLink360_Manager_v4.1.zip to the same drive:
+   Extract AnyLink360_Manager_v5.0.zip to the same drive:
    - Hdd1:\ for an internal hard drive
    - Usb0:\ for a USB-only setup
 
@@ -78,17 +80,21 @@ from the same release.
    A green banner at the top means the plugin is active.
 
    UPDATE FROM THE MANAGER
-   In the v4.1 Manager, open Settings > ACTUALIZAR (GITHUB) and press A.
+   In the v5.0 Manager, open Settings > ACTUALIZAR (GITHUB) and press A.
    It downloads the correct plugin and newest Manager from GitHub, checks
    the files, keeps a backup, and restarts the Manager. Restart the Xbox
    after updating.
+   Coming from v4.1: the old Manager first updates plugin + Manager to
+   v5.0.0 and asks for a reboot/relaunch. Then the v5.0 Manager can
+   download the new firmware pack.
 
    FIRMWARE FROM THE MANAGER
-   Open Settings > FIRMWARE (GITHUB) and press A. It downloads firmware
-   for supported Bluetooth adapters and writes it to
+   Open Settings > FIRMWARE (GITHUB) and press A. It downloads the
+   60-file firmware pack (about 9.16 MB) and writes it with streaming to
    Apps\AnyLink 360\firmware. Restart the Xbox afterwards. The Xbox
-   Wireless Adapter firmware is not included; use the PC installer's
-   Bluetooth Dongle Firmware Tool for that adapter.
+   Wireless Adapter firmware (02FE/02E6) is not included; the PC
+   installer can download the official Microsoft firmware for that
+   adapter when you check the Xbox Wireless Adapter option.
 
    Both buttons need an internet connection. If a download fails, the
    old files stay in place.
@@ -99,9 +105,9 @@ OPTIONAL: BLUETOOTH
    TP-Link UB500 / UB500 Plus are supported. If the adapter is not found
    at startup, unplug it and plug it back in after the Xbox starts.
 
-   The Bluetooth firmware tool helps supported adapters, but it does not
-   make every controller or wireless receiver compatible. See
-   COMPATIBILITY.md in the release for details.
+   The built-in official 60-file firmware pack helps supported adapters,
+   but it does not make every controller or wireless receiver compatible.
+   See COMPATIBILITY.md in the release for details.
 
 PS3 CONTROLLER OVER BLUETOOTH
    With the Bluetooth adapter connected, plug the PS3 controller into the

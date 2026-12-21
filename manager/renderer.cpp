@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "manager_layout.h"
 #include "shaders_compiled.h"
 
 #include <math.h>
@@ -401,63 +402,85 @@ bool XboxClassicRenderer::Initialize() {
 
     XVIDEO_MODE vm;
     memset(&vm, 0, sizeof(vm));
-    XGetVideoMode(&vm);
+    __try {
+        XGetVideoMode(&vm);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        memset(&vm, 0, sizeof(vm));
+    }
     ManagerLog("[RENDER] video=%ux%u wide=%d", vm.dwDisplayWidth, vm.dwDisplayHeight,
                vm.fIsWideScreen ? 1 : 0);
 
-    int targetW = (vm.dwDisplayWidth >= 640u && vm.dwDisplayWidth <= 1920u)
-        ? static_cast<int>(vm.dwDisplayWidth) : 1280;
-    int targetH = (vm.dwDisplayHeight >= 480u && vm.dwDisplayHeight <= 1080u)
-        ? static_cast<int>(vm.dwDisplayHeight) : 720;
+    ManagerVideoModeIn modeIn;
+    modeIn.width = vm.dwDisplayWidth;
+    modeIn.height = vm.dwDisplayHeight;
+    modeIn.wideScreen = (vm.fIsWideScreen != FALSE);
+    int candidates[3][2];
+    const int candidateCount = Manager_BuildBackbufferCandidates(modeIn, candidates);
 
-    D3DPRESENT_PARAMETERS d3dpp;
-    memset(&d3dpp, 0, sizeof(d3dpp));
-    d3dpp.BackBufferWidth        = static_cast<UINT>(targetW);
-    d3dpp.BackBufferHeight       = static_cast<UINT>(targetH);
-    d3dpp.BackBufferFormat       = D3DFMT_A8R8G8B8;
-    d3dpp.BackBufferCount        = 1;
-    d3dpp.MultiSampleType        = D3DMULTISAMPLE_NONE;
-    d3dpp.SwapEffect             = D3DSWAPEFFECT_DISCARD;
-    // Sin depth buffer para caber holgadamente en los 10 MB de EDRAM hasta 1920x1080 nativo
-    d3dpp.EnableAutoDepthStencil = FALSE;
-    d3dpp.PresentationInterval   = D3DPRESENT_INTERVAL_ONE;
+    int chosenW = 0;
+    int chosenH = 0;
+    bool created = false;
+    for (int attempt = 0; attempt < candidateCount && !created; ++attempt) {
+        const int tryW = candidates[attempt][0];
+        const int tryH = candidates[attempt][1];
+        if (tryW <= 0 || tryH <= 0) continue;
+        if (m_device) {
+            m_device->Release();
+            m_device = NULL;
+        }
+        D3DPRESENT_PARAMETERS d3dpp;
+        memset(&d3dpp, 0, sizeof(d3dpp));
+        d3dpp.BackBufferWidth        = static_cast<UINT>(tryW);
+        d3dpp.BackBufferHeight       = static_cast<UINT>(tryH);
+        d3dpp.BackBufferFormat       = D3DFMT_A8R8G8B8;
+        d3dpp.BackBufferCount        = 1;
+        d3dpp.MultiSampleType        = D3DMULTISAMPLE_NONE;
+        d3dpp.SwapEffect             = D3DSWAPEFFECT_DISCARD;
+        d3dpp.hDeviceWindow          = NULL;
+        d3dpp.Windowed               = FALSE;
+        // Sin depth buffer para caber holgadamente en los 10 MB de EDRAM hasta 1920x1080 nativo
+        d3dpp.EnableAutoDepthStencil = FALSE;
+        d3dpp.PresentationInterval   = D3DPRESENT_INTERVAL_ONE;
 
-    HRESULT hr = d3d->CreateDevice(0, D3DDEVTYPE_HAL, NULL, 0, &d3dpp, &m_device);
-    ManagerLog("[RENDER] CreateDevice hr=0x%08X dev=%p %dx%d", static_cast<unsigned>(hr), m_device, targetW, targetH);
-    if (FAILED(hr) || !m_device) {
-        targetW = vm.fIsWideScreen ? 1280 : 640;
-        targetH = vm.fIsWideScreen ? 720  : 480;
-        d3dpp.BackBufferWidth  = static_cast<UINT>(targetW);
-        d3dpp.BackBufferHeight = static_cast<UINT>(targetH);
-        hr = d3d->CreateDevice(0, D3DDEVTYPE_HAL, NULL, 0, &d3dpp, &m_device);
-        ManagerLog("[RENDER] CreateDevice fallback hr=0x%08X dev=%p %dx%d", static_cast<unsigned>(hr), m_device, targetW, targetH);
+        HRESULT hr = d3d->CreateDevice(0, D3DDEVTYPE_HAL, NULL, 0, &d3dpp, &m_device);
+        ManagerLog("[RENDER] CreateDevice attempt=%d %dx%d hr=0x%08X dev=%p",
+                   attempt + 1, tryW, tryH, static_cast<unsigned>(hr), m_device);
+        if (SUCCEEDED(hr) && m_device) {
+            chosenW = tryW;
+            chosenH = tryH;
+            created = true;
+        } else if (m_device) {
+            m_device->Release();
+            m_device = NULL;
+        }
     }
     d3d->Release();
-    if (FAILED(hr) || !m_device) {
+    if (!created || !m_device || chosenW <= 0 || chosenH <= 0) {
         m_device = NULL;
         ManagerLog("[RENDER] CreateDevice FAILED");
         return false;
     }
 
-    m_width  = targetW;
-    m_height = targetH;
-    m_aspect = static_cast<float>(m_width) / static_cast<float>(m_height);
-    m_is4x3  = (!vm.fIsWideScreen) || (m_aspect < 1.48f);
-    m_scaleX = static_cast<float>(m_width) / 1280.0f;
-    m_scaleY = static_cast<float>(m_height) / 720.0f;
-    m_uiScale = (m_scaleX < m_scaleY) ? m_scaleX : m_scaleY;
-    // Legibilidad: en 480i/480p un glyph de 8 px es el minimo util. En HD se
-    // permite 0.9x para no romper los paneles ya ajustados.
-    m_textScaleFloor = (m_width <= 900 || m_height <= 650) ? 1.0f : 0.9f;
-    // Margen seguro del 5% contra overscan en CRT/SD/TV
-    m_safeMarginX = static_cast<float>(m_width)  * 0.05f;
-    m_safeMarginY = static_cast<float>(m_height) * 0.05f;
+    const ManagerLayoutInfo layout = Manager_ComputeLayout(chosenW, chosenH, modeIn.wideScreen);
+    m_width  = layout.width;
+    m_height = layout.height;
+    m_aspect = layout.aspect;
+    m_is4x3  = layout.is4x3;
+    m_scaleX = layout.scaleX;
+    m_scaleY = layout.scaleY;
+    m_uiScale = layout.uiScale;
+    m_textScaleFloor = layout.textScaleFloor;
+    m_safeMarginX = layout.safeMarginX;
+    m_safeMarginY = layout.safeMarginY;
+    ManagerLog("[RENDER] layout %dx%d aspect=%.3f 4x3=%d scaleX=%.3f scaleY=%.3f ui=%.3f",
+               m_width, m_height, m_aspect, m_is4x3 ? 1 : 0, m_scaleX, m_scaleY, m_uiScale);
 
     if (!CreateShaders() || !CreateProceduralTextures()) {
         ManagerLog("[RENDER] shaders/textures FAILED");
         Shutdown();
         return false;
     }
+    ManagerLog("[RENDER] fonts/textures OK");
     ManagerLog("[RENDER] Init OK %dx%d", m_width, m_height);
 
     m_device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
@@ -866,9 +889,37 @@ void XboxClassicRenderer::DrawButtonPrompt(float x, float y, char btnChar, D3DCO
     }
 }
 
+float XboxClassicRenderer::EffectiveTextScale(float scale) const {
+    return Manager_EffectiveTextScale(scale, m_textScaleFloor, m_is4x3);
+}
+
 float XboxClassicRenderer::MeasureTextWidth(const char* text, float scale) const {
-    if (!text) return 0.0f;
-    return static_cast<float>(CountUtf8Chars(text)) * (8.0f * scale);
+    if (!text || text[0] == '\0') return 0.0f;
+    return Manager_MeasureTextWidth(CountUtf8Chars(text), scale, m_textScaleFloor, m_is4x3);
+}
+
+void XboxClassicRenderer::DrawTextFitted(
+    float x, float y,
+    float maxWidthPx,
+    float maxScale,
+    float minScale,
+    D3DCOLOR col,
+    const char* text,
+    TextAlign align,
+    bool dropShadow
+) {
+    if (!text || text[0] == '\0' || maxWidthPx <= 8.0f) return;
+    const int chars = CountUtf8Chars(text);
+    if (chars <= 0) return;
+    const ManagerTextFitResult fit = Manager_ComputeTextFit(
+        chars, maxWidthPx, maxScale, minScale, m_is4x3, m_textScaleFloor);
+    if (!fit.canDraw) return;
+    if (fit.truncated) {
+        // No cabe ni al tamano minimo legible: truncado limpio con "...".
+        DrawTextTruncated(x, y, maxWidthPx, fit.scale, col, text, align, dropShadow);
+        return;
+    }
+    DrawText(x, y, fit.scale, col, text, align, dropShadow);
 }
 
 void XboxClassicRenderer::DrawTextTruncated(
@@ -881,12 +932,14 @@ void XboxClassicRenderer::DrawTextTruncated(
     bool dropShadow
 ) {
     if (!text || text[0] == '\0' || maxWidthPx <= 8.0f) return;
-    if (scale < m_textScaleFloor) scale = m_textScaleFloor;
+    const float effScale = EffectiveTextScale(scale);
+    if (!(effScale > 0.0f) || !Manager_FiniteF(effScale)) return;
     if (MeasureTextWidth(text, scale) <= maxWidthPx) {
         DrawText(x, y, scale, col, text, align, dropShadow);
         return;
     }
-    float charW = 8.0f * scale;
+    const float charW = 8.0f * effScale;
+    if (!(charW > 0.0f) || !Manager_FiniteF(charW)) return;
     int maxChars = static_cast<int>(maxWidthPx / charW);
     if (maxChars <= 0) return;
 
@@ -930,18 +983,16 @@ void XboxClassicRenderer::DrawTextFit(
     bool dropShadow
 ) {
     if (!text || text[0] == '\0' || maxWidthPx <= 8.0f) return;
-    if (minScale < m_textScaleFloor) minScale = m_textScaleFloor;
-    if (maxScale < minScale) maxScale = minScale;
-    float scale = maxScale;
-    const float textW = MeasureTextWidth(text, maxScale);
-    if (textW > maxWidthPx && textW > 0.0f) {
-        int charCount = CountUtf8Chars(text);
-        if (charCount > 0) {
-            scale = maxWidthPx / (static_cast<float>(charCount) * 8.0f);
-            if (scale < minScale) scale = minScale;
-        }
+    const int charCount = CountUtf8Chars(text);
+    if (charCount <= 0) return;
+    const ManagerTextFitResult fit = Manager_ComputeTextFit(
+        charCount, maxWidthPx, maxScale, minScale, m_is4x3, m_textScaleFloor);
+    if (!fit.canDraw) return;
+    if (fit.truncated) {
+        DrawTextTruncated(x, y, maxWidthPx, fit.scale, col, text, align, dropShadow);
+        return;
     }
-    DrawText(x, y, scale, col, text, align, dropShadow);
+    DrawText(x, y, fit.scale, col, text, align, dropShadow);
 }
 
 void XboxClassicRenderer::DrawTextWrapped(
@@ -956,8 +1007,9 @@ void XboxClassicRenderer::DrawTextWrapped(
     bool dropShadow
 ) {
     if (!text || text[0] == '\0' || maxWidthPx <= 8.0f || maxLines <= 0) return;
-    if (scale < m_textScaleFloor) scale = m_textScaleFloor;
-    int maxChars = static_cast<int>(maxWidthPx / (8.0f * scale));
+    const float effScale = EffectiveTextScale(scale);
+    if (!(effScale > 0.0f) || !Manager_FiniteF(effScale)) return;
+    int maxChars = static_cast<int>(maxWidthPx / (8.0f * effScale));
     if (maxChars < 1) maxChars = 1;
     if (maxChars > 190) maxChars = 190;
 
@@ -1018,7 +1070,8 @@ void XboxClassicRenderer::DrawText(
     bool dropShadow
 ) {
     if (!m_device || !m_fontTex || !text || text[0] == '\0') return;
-    if (scale < m_textScaleFloor) scale = m_textScaleFloor;
+    scale = EffectiveTextScale(scale);
+    if (!(scale > 0.0f) || !Manager_FiniteF(scale)) return;
 
     float adv = 8.0f * scale;
     float glyphW = 8.0f * scale;

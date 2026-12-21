@@ -1,6 +1,6 @@
-# AnyLink 360 v4.1 — Compatibility and known limitations
+﻿# AnyLink 360 v5.0 - Compatibility and known limitations
 
-This page lists what is confirmed, what was added in v4.1, and what is still waiting for more console tests. If something is not listed as confirmed, test it and send the log.
+This page lists what is confirmed, what was added in v5.0, and what is still waiting for more console tests. If something is not listed as confirmed, test it and send the log.
 
 ## Confirmed on real consoles
 
@@ -10,11 +10,11 @@ This page lists what is confirmed, what was added in v4.1, and what is still wai
 | ABadAvatar + XeUnshackle | Supported | Use the XeUnshackle plugin. |
 | Peer Pressure + pploader | **Experimental** | Community test plus new installer/Manager support. Peer Pressure does not officially support DashLaunch plugins. See warning below. |
 | Xbox 360 Slim with **no internal HDD**, manual install on **Usb0:** | Reported working | Plugin, Manager and launch.ini on USB. CSR 4.0 dongle, Bluetooth ready, aftermarket PS4 controller working. |
-| CSR 4.0 / clone Bluetooth dongles (`0A12:0001`) | Improved in v4.1 | Cold-boot recovery: if the USB reset does not re-enumerate the dongle, AnyLink closes the old node and retries. |
-| TP-Link UB500 / UB500 Plus / UB600 (`2357:0604`, RTL8761BU) | Improved in v4.1 | Firmware files already included. BLE now uses Extended Scan so the RTL8761BU does not fall into the legacy-scan timeout. |
+| CSR 4.0 / clone Bluetooth dongles (`0A12:0001`) | Improved in v5.0 | Cold-boot recovery: if the USB reset does not re-enumerate the dongle, AnyLink closes the old node and retries. |
+| TP-Link UB500 / UB500 Plus / UB600 (`2357:0604`, RTL8761BU) | Improved in v5.0 | Firmware files already included. BLE now uses Extended Scan so the RTL8761BU does not fall into the legacy-scan timeout. |
 | Xbox 360 wireless receiver / wired controller | Supported | Native Xbox 360 controller path. |
 
-## Added or improved in v4.1 (please confirm on your hardware)
+## Added or improved in v5.0 (please confirm on your hardware)
 
 - **8BitDo Pro 3 / Bluetooth auto-reconnect:** `config.ini` and Link Keys are now read through the Xbox NT filesystem even when the drive letter is not mounted yet. This is the fix for issue #42 and for controllers that paired correctly but did not reconnect after a reboot.
 - **Flydigi Vader 4 Pro (#38):**
@@ -35,12 +35,12 @@ This page lists what is confirmed, what was added in v4.1, and what is still wai
 ## Known limitations
 
 - **Long-press RB to exit Aurora to the stock dashboard and long-press PS/Guide to power off** can be registered as a simple press when the controller is going through AnyLink. Use the original Xbox 360 controller for those two system actions for now.
-- Some low-cost Bluetooth dongles still need to be unplugged and plugged in again after the console starts. v4.1 adds cold-boot recovery, but it cannot fix every clone's USB power-up behavior.
-- **Flydigi in native XInput mode:** some models/dongles expose only `045E:028E` with no vendor HID interface. Those units need DInput mode on Xbox 360. The v4.1 Flydigi path uses the vendor HID interface when the controller exposes it.
-- **t240.xex / 240p Dream compatibility:** the v4.1 compatibility work did not resolve this in testing. Controllers may still not be detected while 240p is active. Use an original Xbox 360 controller or run the console without the 240p add-on when using AnyLink, for now.
+- Some low-cost Bluetooth dongles still need to be unplugged and plugged in again after the console starts. v5.0 adds cold-boot recovery, but it cannot fix every clone's USB power-up behavior.
+- **Flydigi in native XInput mode:** some models/dongles expose only `045E:028E` with no vendor HID interface. Those units need DInput mode on Xbox 360. The v5.0 Flydigi path uses the vendor HID interface when the controller exposes it.
+- **t240.xex / 240p Dream compatibility:** the v5.0 compatibility work did not resolve this in testing. Controllers may still not be detected while 240p is active. Use an original Xbox 360 controller or run the console without the 240p add-on when using AnyLink, for now.
 - The Xbox 360's native XInput stack can be too old for some newer Xbox-mode controllers. This is a console-side limitation, not something a Bluetooth firmware file can solve.
 - **Peer Pressure + pploader:** Peer Pressure requires a compatible console and a mechanical HDD; pploader reads `Usb0:\pploader.ini` first and then `Hdd1:\pploader.ini`, only using `Plugin1..Plugin5` inside `[Plugins]`. The installer updates every accessible `pploader.ini`, creates an HDD fallback, writes without a UTF-8 BOM, rejects files of 16 KB or more before writing, and does not install Peer Pressure or pploader. In PC drive mode it scans other mounted drives; if the active USB file is only connected to the console or is not mountable on Windows, use FTP. A Peer Pressure update can require pploader to be reinstalled. Keep a clean `pploader.ini` USB for recovery.
-- **Manager FIRMWARE screen:** requires a release with `firmware.txt` and `AnyLink360_firmware.pack`. The download is the complete redistributable pack (about 1.55 MB); it does not include Xbox Wireless Adapter firmware or Driver Store files. Reboot after installing. Extra/custom files in the firmware folder are not deleted.
+- **Manager FIRMWARE screen:** requires a release with `firmware.txt` and `AnyLink360_firmware.pack`. The download is the complete redistributable pack of **60 files (about 9.16 MB)** and is installed with streaming; it does not include Xbox Wireless Adapter firmware or Driver Store files. Reboot after installing. Old legacy leftovers (`rtl8192ee/eu`, extracted `bt_*`) are cleaned, while `xone_dongle_02fe.bin`, `xone_dongle_02e6.bin`, and files named by `firmware=`/`config=` in `dongle.ini` are never deleted.
 
 ## Why the firmware tool is not a 100% compatibility guarantee
 
@@ -52,15 +52,16 @@ The installer and Manager already include a Bluetooth firmware loader for suppor
 4. **2.4 GHz dongles do not use Bluetooth firmware.** They need a USB HID profile and pairing mode support.
 5. **CSR 4.0 clones use ROM firmware** and cannot be reflashed by the tool; they need correct cold-boot timing and recovery.
 6. **The controller must be in the right mode** (DInput / XInput / Switch / 2.4 GHz / BLE) and in pairing mode.
-7. **USB enumeration and storage timing matter.** The installer copies files, but if the console has no HDD or the drive letter is not mounted at boot, the plugin must use the NT path; v4.1 now does this for `config.ini`.
+7. **USB enumeration and storage timing matter.** The installer copies files, but if the console has no HDD or the drive letter is not mounted at boot, the plugin must use the NT path; v5.0 now does this for `config.ini`.
 8. **Other plugins can still conflict.** Remove or disable other controller/Bluetooth/USB-audio plugins and put AnyLink first in `launch.ini` for the cleanest test.
 
-No installer can guarantee 100% compatibility with every controller and every dongle. v4.1 fixes the reported models and adds diagnostics, but each new proprietary device must be checked on a real console.
+No installer can guarantee 100% compatibility with every controller and every dongle. v5.0 fixes the reported models and adds diagnostics, but each new proprietary device must be checked on a real console.
 
 ## Installer and Manager version match
 
-- The IPC protocol remains **3.1.4** across v4.0 and v4.1. A v4.0 Manager can attach to a v4.1 plugin and a v4.1 Manager can attach to a v4.0 plugin, so a mixed installation does not produce the false `PLUGIN ON DISK - REBOOT CONSOLE` message.
-- The Windows installer now tries the **latest GitHub Release** for the selected plugin and Manager XEX, verifies SHA256, and falls back to its **embedded payload**. It does not depend on loose files next to the `.exe`; running it from a project folder with an old `Apps\AnyLink 360 Manager\default.xex` can no longer install the old Manager with the new plugin.
+- AnyLink 360 v5.0 uses IPC protocol **5.0**; the v5.0 plugin and v5.0 Manager must be updated together. A mixed installation does not produce the false `PLUGIN ON DISK - REBOOT CONSOLE` message.
+- The Windows installer is self-contained (no .NET install needed), detects an existing install and updates in place on the same unit/location while preserving settings. Fresh installs default to `Hdd1:` when an internal HDD is detected. With no HDD, `Usb0:` is selected only after an explicit warning and user confirmation. It reuses the AnyLink slot or the first free slot and never forces `plugin1`.
+- The Windows installer tries the **latest GitHub Release** for the selected plugin and Manager XEX, verifies SHA256, and falls back to its **embedded payload** (which includes all 60 firmware files). It does not depend on loose files next to the `.exe`; running it from a project folder with an old `Apps\AnyLink 360 Manager\default.xex` can no longer install the old Manager with the new plugin.
 - For a manual install, use the plugin and Manager from the same release to get all current fixes.
 
 ## Reporting a problem

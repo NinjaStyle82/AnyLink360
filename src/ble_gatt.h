@@ -88,6 +88,8 @@ private:
     void HandleReadByType(const u8* pdu, u16 len);
     void HandleReadRsp(const u8* pdu, u16 len);
     void HandleNotification(const u8* pdu, u16 len);
+    void RequestChars(u16 start);
+    void EnableNotifications();
 
     SendFn      m_send;
     ReportMapFn m_mapFn;

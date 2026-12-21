@@ -1,4 +1,6 @@
 #include "usb_audio.h"
+#include "anylink_time.h"
+#include "config_store.h"
 #include "ampjack_bridge.h"
 #include "logger.h"
 #include "lang.h"
@@ -276,7 +278,7 @@ struct UsbAudioState {
     volatile LONG micPeak;
     DWORD         micPeakTick;
 
-    u8 cfgBuf[4096];
+    __declspec(align(32)) u8 cfgBuf[4096];
     u16 cfgLen;
 
     // Ring SPSC (productor MEC -> consumidor isoch).
@@ -303,6 +305,7 @@ static volatile LONG g_uaParkedDevice = 0;
 __declspec(align(128)) static u8 g_isoDma[kIsochSlots][kMaxBytesPerMs * kIsochFrames];
 __declspec(align(128)) static u8 g_micDma[kIsochSlots][kMicMaxPacket * kMicIsochFrames];
 static volatile LONG g_usbAudioEnabled = 1; // Activo por defecto; main/config lo ajustan
+static volatile LONG g_dsAudioEnabled = 0;  // Audio UAC1 en DualSense/Edge (opt-in via ds4_audio_enabled; #44)
 
 static LONG OnAudioCtrlComplete(void* /*trb*/, LONG status) {
     InterlockedExchange(&g_ua.ctrlStatus, status);
@@ -329,12 +332,20 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
     }
 
     void* dmaBuf = buf;
+    bool inViaCtrlData = false;
     if ((bmReq & 0x80u) == 0u && buf != NULL && wLen > 0u) {
         if (wLen > sizeof(g_ua.ctrlData)) return false;
         if (buf != g_ua.ctrlData) {
             memcpy(g_ua.ctrlData, buf, wLen);
         }
         dmaBuf = g_ua.ctrlData;
+    } else if ((bmReq & 0x80u) != 0u && buf != NULL && wLen > 0u &&
+               buf != g_ua.ctrlData && wLen <= sizeof(g_ua.ctrlData)) {
+        // IN pequeno (GET_CONFIGURATION, cabecera de config): usar el buffer
+        // estatico alineado y copiar al llamador tras completar.
+        memset(g_ua.ctrlData, 0, wLen);
+        dmaBuf = g_ua.ctrlData;
+        inViaCtrlData = true;
     }
 
     memset(&g_ua.ctrlTrb, 0, sizeof(g_ua.ctrlTrb));
@@ -379,7 +390,11 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
         // Leave ctrlPending=1 if USBD never completed the cancel so we never reuse a live TRB.
         return false;
     }
-    return InterlockedCompareExchange(&g_ua.ctrlStatus, 0, 0) == 0;
+    const bool ok = (InterlockedCompareExchange(&g_ua.ctrlStatus, 0, 0) == 0);
+    if (ok && inViaCtrlData && buf != NULL && wLen > 0u) {
+        memcpy(buf, g_ua.ctrlData, wLen);
+    }
+    return ok;
 }
 
 static void OnIsochCompleteImpl(UsbIsochTrb* trb, LONG status, const u16* actual, const u8* frameStatus);
@@ -561,7 +576,7 @@ static void OnMicIsochCompleteImpl(UsbIsochTrb* trb, LONG status,
                 }
                 if (peak > static_cast<int>(InterlockedCompareExchange(&g_ua.micPeak, 0, 0))) {
                     InterlockedExchange(&g_ua.micPeak, peak);
-                    g_ua.micPeakTick = GetTickCount();
+                    g_ua.micPeakTick = AnyLink_NowMs();
                 }
             }
         }
@@ -851,10 +866,11 @@ static void ParseConfigurationDescriptor() {
                 }
             } else if (inAS && sub == 0x01u) { // AS_GENERAL
                 if (uacVer >= 2u && bLen >= 12u) {
-                    // UAC2/3 AS_GENERAL: bTerminalLink, bDelay, wFormatTag,
-                    // bmFormats(4), bNrChannels, ...
+                    // UAC2/3 AS_GENERAL: bTerminalLink, bmControls, wFormatTag,
+                    // bmFormats(4), bNrChannels (offset 11).
                     candTermLink = cfg[off + 3];
-                    asChannels = cfg[off + 11];
+                    candFmtTag   = ReadLe16(&cfg[off + 5]);
+                    asChannels   = cfg[off + 11];
                 } else if (uacVer == 1u && bLen >= 7u) {
                     candTermLink = cfg[off + 3];
                     candFmtTag   = ReadLe16(&cfg[off + 5]);
@@ -886,22 +902,15 @@ static void ParseConfigurationDescriptor() {
                         }
                     }
                 } else {
-                    if (bLen < 7u) goto next_desc;
+                    // UAC2/3 FORMAT_TYPE_I son 6 bytes: bFormatType,
+                    // bSubslotSize, bBitResolution. La frecuencia NO vive aqui,
+                    // sino en el Clock Source del AudioControl (se fija a 48 kHz
+                    // con SET_CUR en RunInitSequence).
+                    if (bLen < 6u || cfg[off + 3] != 0x01u) goto next_desc;
                     subframe = cfg[off + 4];
                     bitRes   = cfg[off + 5];
-                    sfType   = cfg[off + 6];
                     ch       = asChannels;
-                    if (cfg[off + 3] != 0x01u) goto next_desc;
-                    if (sfType == 0u && bLen >= 15u) {
-                        const u32 minR = ReadLe32(&cfg[off + 7]);
-                        const u32 maxR = ReadLe32(&cfg[off + 11]);
-                        if (minR <= 48000u && maxR >= 48000u) rate = 48000u;
-                    } else {
-                        for (u8 i = 0; i < sfType; ++i) {
-                            if (off + 7u + i * 4u + 4u > static_cast<u16>(off + bLen)) break;
-                            if (ReadLe32(&cfg[off + 7 + i * 4]) == 48000u) { rate = 48000u; break; }
-                        }
-                    }
+                    rate     = 48000u;
                 }
                 if (rate == 48000u && ch > 0u && ch <= 8u &&
                     (subframe == 2u || subframe == 3u || subframe == 4u)) {
@@ -1061,21 +1070,12 @@ static void ParseMicDescriptor() {
                         }
                     }
                 } else {
-                    if (bLen < 7u || cfg[off + 3] != 0x01u) goto mic_next;
+                    // UAC2/3 FORMAT_TYPE_I (6 bytes): sin lista de frecuencias.
+                    if (bLen < 6u || cfg[off + 3] != 0x01u) goto mic_next;
                     subframe = cfg[off + 4];
                     bitRes   = cfg[off + 5];
-                    sfType   = cfg[off + 6];
                     ch       = asChannels;
-                    if (sfType == 0u && bLen >= 15u) {
-                        const u32 minR = ReadLe32(&cfg[off + 7]);
-                        const u32 maxR = ReadLe32(&cfg[off + 11]);
-                        if (minR <= 48000u && maxR >= 48000u) r = 48000u;
-                    } else {
-                        for (u8 i = 0; i < sfType; ++i) {
-                            if (off + 7u + i * 4u + 4u > static_cast<u16>(off + bLen)) break;
-                            if (ReadLe32(&cfg[off + 7 + i * 4]) == 48000u) { r = 48000u; break; }
-                        }
-                    }
+                    r        = 48000u;
                 }
                 if (r == 48000u && ch > 0u && ch <= 2u &&
                     (subframe == 2u || subframe == 3u || subframe == 4u)) {
@@ -1121,6 +1121,35 @@ mic_next:
 static bool StartMicCapture() {
     if (!g_ua.hasMic || !g_ua.pOpenEndpoint || g_ua.device == NULL) return false;
     if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) return false;
+    // Apple USB-C/USB-A a 3.5 mm (05AC): su UAC2 + HID auxiliar congela la
+    // consola al activar el endpoint isochronous IN de microfono. Se conserva
+    // siempre la salida de audio y se descarta limpiamente la captura.
+    if (g_ua.vid == 0x05ACu) {
+        LogInfo("[USB-AUDIO] Apple 0x%04X:%04X: captura de microfono omitida por seguridad; solo salida.",
+                static_cast<unsigned>(g_ua.vid), static_cast<unsigned>(g_ua.pid));
+        return false;
+    }
+    // DualSense / DualSense Edge (054C:0CE6/0DF2) por cable: abrir ademas el
+    // isoch IN de microfono junto al isoch OUT de 4 canales + HID provocaba
+    // desconexiones aleatorias en XeUnshackle/Corona (#44). Se mantiene la
+    // salida UAC y se omite la captura de microfono.
+    if (g_ua.vid == 0x054Cu && (g_ua.pid == 0x0CE6u || g_ua.pid == 0x0DF2u)) {
+        LogInfo("[USB-AUDIO] DualSense 0x%04X:%04X: captura de microfono omitida (estabilidad USB); solo salida.",
+                static_cast<unsigned>(g_ua.vid), static_cast<unsigned>(g_ua.pid));
+        return false;
+    }
+    const u32 micBps = static_cast<u32>(g_ua.micBitDepth / 8u);
+    const u32 micCh  = static_cast<u32>(g_ua.micChannels ? g_ua.micChannels : 1u);
+    const u32 micNeed = 48u * micCh * micBps;
+    if (g_ua.micMaxPacket == 0u || g_ua.micMaxPacket > kMicMaxPacket ||
+        g_ua.micChannels == 0u || g_ua.micChannels > 2u ||
+        (g_ua.micBitDepth != 16u && g_ua.micBitDepth != 24u && g_ua.micBitDepth != 32u) ||
+        g_ua.micMaxPacket < micNeed || g_ua.micEpAddr == 0u) {
+        LogInfo("[USB-AUDIO] Endpoint de microfono invalido (ep=0x%02X pkt=%u ch=%u bits=%u); solo salida.",
+                static_cast<unsigned>(g_ua.micEpAddr), static_cast<unsigned>(g_ua.micMaxPacket),
+                static_cast<unsigned>(g_ua.micChannels), static_cast<unsigned>(g_ua.micBitDepth));
+        return false;
+    }
     if (AmpJack_IsIsochActive() != 0) {
         LogInfo("[USB-AUDIO] AmpJack isoch activo; captura de microfono USB omitida.");
         return false;
@@ -1162,7 +1191,7 @@ static bool StartMicCapture() {
     InterlockedExchange(&g_ua.micHead, 0);
     InterlockedExchange(&g_ua.micTail, 0);
     InterlockedExchange(&g_ua.micPeak, 0);
-    g_ua.micPeakTick = GetTickCount();
+    g_ua.micPeakTick = AnyLink_NowMs();
     InterlockedExchange(&g_ua.micBusy[0], 0);
     InterlockedExchange(&g_ua.micBusy[1], 0);
     InterlockedExchange(&g_ua.micReady, 1);
@@ -1201,8 +1230,14 @@ static bool RunInitSequence() {
     ParseMicDescriptor();
     if (g_ua.epAddr == 0 && !g_ua.hasMic) return false;
 
-    // 2.5) SET_CONFIGURATION(1) best effort (BT360 lo hace antes de SET_INTERFACE)
-    CtrlTransfer(0x00u, 0x09u, 0x0001u, 0u, 0u, NULL, 800);
+    // 2.5) Verificar configuracion activa antes de SET_CONFIGURATION. En
+    // dispositivos compuestos (Apple USB-C, DualSense, GameSir) un SET_CONFIG
+    // incondicional resetea interfaces hermanas y puede colgar USBD/OHCI.
+    u8 curCfg = 0u;
+    const bool gotCfg = CtrlTransfer(0x80u, 0x08u, 0x0000u, 0u, 1u, &curCfg, 500);
+    if (!gotCfg || curCfg != 1u) {
+        CtrlTransfer(0x00u, 0x09u, 0x0001u, 0u, 0u, NULL, 800);
+    }
 
     if (g_ua.epAddr != 0) {
         // 3) SET_INTERFACE de salida
@@ -1272,8 +1307,10 @@ static bool RunInitSequence() {
         }
         u32 handle = 0;
         const int interval = 1;
+        const u16 outPkt = (g_ua.maxPacket > kMaxBytesPerMs)
+            ? static_cast<u16>(kMaxBytesPerMs) : g_ua.maxPacket;
         if (!NT_SUCCESS(g_ua.pOpenEndpoint(g_ua.device, kUsbEpTypeIsoch, g_ua.epAddr,
-                                           g_ua.maxPacket, interval, &handle)) || handle == 0) {
+                                           outPkt, interval, &handle)) || handle == 0) {
             _snprintf(g_ua.lastError, sizeof(g_ua.lastError) - 1, "OpenEndpoint isoch fallo");
             LogError("[USB-AUDIO] UsbdOpenEndpoint(isoch 0x%02X) fallo.", g_ua.epAddr);
             return false;
@@ -1315,7 +1352,7 @@ static void AdvanceClose() {
     if (InterlockedCompareExchange(&g_ua.removeCompleted, 0, 0) != 0) return;
 
     if (InterlockedCompareExchange(&g_ua.inFlight, 0, 0) != 0) {
-        const DWORD now = GetTickCount();
+        const DWORD now = AnyLink_NowMs();
         if (static_cast<LONG>(now - static_cast<DWORD>(g_ua.closeDeadline)) > 0) {
             LogError("[USB-AUDIO] Teardown: transfers isoch aun en vuelo; se deja el slot en cuarentena.");
             InterlockedExchange(&g_ua.removeCompleted, 1);
@@ -1418,12 +1455,17 @@ static u32 UsbAudioMatchDevice(
         if (candidateDesc[5] == 0xE0u && candidateDesc[6] == 0x01u && candidateDesc[7] == 0x01u) return 0;
 
         // Mandos Sony: el DualShock 3/4 usa audio propietario por HID (se excluye
-        // para no chocar con la interfaz HID del mando). El DualSense (PS5) expone
-        // UAC1 REAL (interfaz 1 = 4ch 48 kHz speaker+haptic, interfaz 2 = mic),
-        // asi que se permite reclamarlo para enrutar el audio USB al jack.
+        // para no chocar con la interfaz HID del mando). El DualSense / DualSense Edge
+        // (0CE6/0DF2) expone UAC1 real, pero reclamarlo por defecto junto con HID-USB
+        // provoca contencion EP0/isoch y desconexiones cada ~34 s (#44). Solo se
+        // reclama UAC1 en DualSense si el usuario activa ds4_audio_enabled=1.
         if (vid == 0x054Cu) {
             const u16 pid = Le16(devDesc->idProduct);
             if (pid == 0x0268u || pid == 0x05C4u || pid == 0x09CCu || pid == 0x0BA0u) {
+                return 0;
+            }
+            if ((pid == 0x0CE6u || pid == 0x0DF2u) &&
+                InterlockedCompareExchange(&g_dsAudioEnabled, 0, 0) == 0) {
                 return 0;
             }
         }
@@ -1461,7 +1503,10 @@ static void UsbAudioAddDevice(void* device) {
         InterlockedExchange(&g_ua.tail, 0);
         g_ua.ep0 = 0;
         g_ua.isochHandle = 0;
+        g_ua.micHandle = 0;
         g_ua.epAddr = 0;
+        g_ua.vid = 0;
+        g_ua.pid = 0;
         g_ua.acIfNum = 0;
         g_ua.featUnitId = 0;
         g_ua.featUnitCount = 0;
@@ -1472,6 +1517,13 @@ static void UsbAudioAddDevice(void* device) {
         g_ua.bitDepth = 0;
         g_ua.lastError[0] = '\0';
         g_ua.device = device;
+        if (g_ua.pGetDevDesc) {
+            const UsbDeviceDescriptor* dd = g_ua.pGetDevDesc(device);
+            if (dd && IsMemoryAddressValid(dd) && dd->bLength >= sizeof(UsbDeviceDescriptor)) {
+                g_ua.vid = Le16(dd->idVendor);
+                g_ua.pid = Le16(dd->idProduct);
+            }
+        }
 
         u32 ep0 = 0;
         if (!NT_SUCCESS(g_ua.pOpenDefault(device, &ep0)) || ep0 == 0) {
@@ -1508,7 +1560,7 @@ static void UsbAudioRemoveDevice(void* device) {
         InterlockedExchange(&g_ua.streaming, 0);
         InterlockedExchange(&g_ua.closeStage, 0);
         InterlockedExchange(&g_ua.closeDone, 0);
-        InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(GetTickCount() + 300u));
+        InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(AnyLink_NowMs() + 300u));
 
         // NUNCA pasar UsbIsochTrb* a UsbdCancelAsyncTransfer (layout incompatible
         // con UsbTrb; corrompe la lista async de USBD). Con ready=0 / micReady=0 /
@@ -1584,7 +1636,7 @@ void UsbAudio_Shutdown() {
             if (g_ua.pCancelAsync && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
                 g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
             }
-            InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(GetTickCount() + 200u));
+            InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(AnyLink_NowMs() + 200u));
             for (int i = 0; i < 20 && g_ua.device != NULL; ++i) {
                 AdvanceClose();
                 Sleep(10);
@@ -1629,7 +1681,7 @@ void UsbAudio_TickPassive() {
                     InterlockedExchange(&g_ua.removing, 1);
                     InterlockedExchange(&g_ua.closeStage, 0);
                     InterlockedExchange(&g_ua.closeDone, 0);
-                    InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(GetTickCount() + 200u));
+                    InterlockedExchange(&g_ua.closeDeadline, static_cast<LONG>(AnyLink_NowMs() + 200u));
                 }
             }
         }
@@ -1670,8 +1722,10 @@ bool UsbAudio_PushStereo16(const short* pcm, u32 frames) {
             InterlockedCompareExchange(&g_ua.micReady, 0, 0) != 0) {
             short m = 0;
             if (ReadMicSamples(&m, 1u) == 1u) {
-                l += m;
-                r += m;
+                const int mg = static_cast<int>(Config_GetMicGainPercent());
+                const int ms = (mg <= 0) ? 0 : ((mg >= 100) ? static_cast<int>(m) : ((static_cast<int>(m) * mg) / 100));
+                l += ms;
+                r += ms;
             }
         }
         if (g <= 0.0f) { l = 0; r = 0; }
@@ -1710,7 +1764,7 @@ size_t UsbAudio_ReadMic16(short* dst, u32 maxSamples) {
 u16 UsbAudio_GetMicLevel() {
     if (InterlockedCompareExchange(&g_ua.micReady, 0, 0) == 0) return 0;
     LONG peak = InterlockedCompareExchange(&g_ua.micPeak, 0, 0);
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     if (peak > 0 && (now - g_ua.micPeakTick) >= 60u) {
         peak = (peak * 7) / 10;
         InterlockedExchange(&g_ua.micPeak, peak);
@@ -1985,6 +2039,10 @@ bool UsbAudio_IsEnabled() {
     return InterlockedCompareExchange(&g_usbAudioEnabled, 0, 0) != 0;
 }
 
+void UsbAudio_SetDualSenseAudioEnabled(bool enabled) {
+    InterlockedExchange(&g_dsAudioEnabled, enabled ? 1 : 0);
+}
+
 bool UsbAudio_MatchInterface(const unsigned char* ifDesc, const void* devDesc) {
     return UsbAudioMatchDevice(ifDesc, reinterpret_cast<const UsbDeviceDescriptor*>(devDesc), NULL) != 0;
 }
@@ -2039,6 +2097,7 @@ void UsbAudio_SetMute(bool) {}
 bool UsbAudio_IsMuted() { return false; }
 void UsbAudio_SetEnabled(bool) {}
 bool UsbAudio_IsEnabled() { return false; }
+void UsbAudio_SetDualSenseAudioEnabled(bool) {}
 bool UsbAudio_MatchInterface(const unsigned char*, const void*) { return false; }
 void UsbAudio_AddDevice(void*) {}
 void UsbAudio_RemoveDevice(void*) {}

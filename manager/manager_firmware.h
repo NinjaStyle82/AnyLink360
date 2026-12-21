@@ -28,3 +28,7 @@ bool AnyLinkFirmware_IsBusy();
 // su unidad para localizar Apps\AnyLink 360\firmware; si no, se deriva de la
 // ruta del Manager.
 bool AnyLinkFirmware_Start(const char* pluginPath);
+// Resuelve la ruta exacta de firmware y cuenta los archivos canonicos en disco.
+bool AnyLinkFirmware_VerifyLocal(const char* pluginPath, char* outFirmwareDir, size_t dirCap,
+                                 char* outAppsDir, size_t appsCap,
+                                 unsigned long* outFileCount, bool* outHasRtl8761bu);

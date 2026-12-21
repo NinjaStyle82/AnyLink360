@@ -36,6 +36,7 @@ static const u8 HCI_EVT_DISCONN_COMPLETE         = 0x05u;
 static const u8 HCI_EVT_AUTH_COMPLETE            = 0x06u;
 static const u8 HCI_EVT_REMOTE_NAME_REQ_COMPLETE = 0x07u;
 static const u8 HCI_EVT_ENCRYPTION_CHANGE        = 0x08u;
+static const u8 HCI_EVT_CMD_STATUS               = 0x0Fu;
 static const u8 HCI_EVT_HARDWARE_ERROR           = 0x10u;
 static const u8 HCI_EVT_ROLE_CHANGE              = 0x12u;
 static const u8 HCI_EVT_NUM_COMPLETED_PACKETS    = 0x13u;
@@ -194,6 +195,15 @@ public:
     void OnHciEvent(const u8* evt, u16 len);
     void OnAclPacket(const u8* data, u16 len);
     void Tick(u32 elapsedMs);
+    // Marca si hay un HCI_Inquiry BR/EDR activo para que el escaneo BLE no se
+    // solape ni compita por la radio/ACL.
+    void SetInquiryActive(bool active);
+    bool IsInquiryActive() const { return m_brInquiryActive; }
+    bool IsAudioBusy() const {
+        return m_streamActive || m_hfp.IsScoConnected() || m_state == BT_CONN_HFP_ACTIVE ||
+               m_state == BT_CONN_ACL_PENDING || m_state == BT_CONN_L2CAP_AVDTP_OPENING ||
+               m_state == BT_CONN_AVDTP_SIGNALING;
+    }
 
     // Envía tramas SBC empaquetadas en RTP/AVDTP por el canal L2CAP Media (Bulk OUT).
     bool SendA2dpMediaPacket(const u8* sbcFrames, u16 sbcBytes, u8 frameCount, u32 pcmSamples);
@@ -221,6 +231,8 @@ public:
     u16         GetAclCreditsMax() const { return m_maxAclPackets; }
     u16         GetAudioAclHandle() const { return m_aclHandle; }
     u32         GetAclCompletedCount() const { return m_aclCompletedCount; }
+    u16         GetRtpSeqNum() const { return m_rtpSeqNum; }
+    u32         GetRtpTimestamp() const { return m_rtpTimestamp; }
     int         GetNegotiatedSampleRate() const { return m_sampleRate; }
     u8          GetNegotiatedBitpool() const { return m_bitpool; }
     bool        IsJointStereo() const { return m_jointStereo; }
@@ -365,6 +377,8 @@ private:
     bool               m_incomingWaitAvdtp;
     u32                m_incomingAvdtpWaitMs;
     u32                m_bleRetryMs;
+    bool               m_brInquiryActive;
+    u32                m_lastDiagBadAcl;
 
     BtDiscoveredDevice m_hidPendingTarget;
     bool               m_hidPendingConnect;

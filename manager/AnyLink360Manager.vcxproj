@@ -44,13 +44,8 @@
       <StackReserveSize>262144</StackReserveSize>
       <StackCommitSize>262144</StackCommitSize>
     </Link>
-    <PreBuildEvent>
-      <Message>Compilando recursos SPA (Title ID 0xFFFF3601 + icon.png)...</Message>
-      <Command>"$(XEDK)\bin\win32\spac.exe" -nologo -noh -o "$(OutDir)spa.bin" "$(ProjectDir)AnyLink360Manager.xlast"</Command>
-    </PreBuildEvent>
     <ImageXex>
       <ConfigurationFile>xex.xml</ConfigurationFile>
-      <AdditionalSections>FFFF3601=$(OutDir)spa.bin</AdditionalSections>
     </ImageXex>
     <PostBuildEvent>
       <Message>Convirtiendo default.xex a Retail desencriptado (xextool -m r -e d -c u -r a)...</Message>
@@ -63,6 +58,7 @@
     <ClInclude Include="i18n.h" />
     <ClInclude Include="ipc_client.h" />
     <ClInclude Include="manager_https.h" />
+      <ClInclude Include="manager_speedtest.h" />
       <ClInclude Include="manager_update.h" />
       <ClInclude Include="manager_firmware.h" />
     <ClInclude Include="layout_images.h" />
@@ -77,6 +73,7 @@
     <ClCompile Include="ipc_client.cpp" />
     <ClCompile Include="manager_app.cpp" />
     <ClCompile Include="manager_https.cpp" />
+      <ClCompile Include="manager_speedtest.cpp" />
       <ClCompile Include="manager_update.cpp" />
       <ClCompile Include="manager_firmware.cpp" />
     <ClCompile Include="renderer.cpp" />

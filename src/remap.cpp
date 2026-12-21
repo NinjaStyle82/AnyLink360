@@ -41,6 +41,7 @@ u8 g_axisSrc[REMAP_AXIS_COUNT];
 u8 g_axisInv[REMAP_AXIS_COUNT];
 u8 g_swapAB;
 u8 g_lsToDpad;
+u8 g_guitarMode;
 
 const char* kAxisKeys[REMAP_AXIS_COUNT] = { "axis_lx", "axis_ly", "axis_rx", "axis_ry" };
 
@@ -52,6 +53,7 @@ void Remap_Reset() {
     memset(g_axisInv, 0, sizeof(g_axisInv));
     g_swapAB = 0;
     g_lsToDpad = 0;
+    g_guitarMode = 0;
 }
 
 void Remap_Init() {
@@ -145,6 +147,14 @@ void Remap_Apply(HidPadState& pad) {
         }
     }
 
+    // Modo guitarra: el stick izquierdo de muchos adaptadores de guitarra
+    // (especialmente PS2/PS3) descansa pegado a la izquierda. Se anula por
+    // completo; el resto de entradas queda para el remapeo de la guitarra.
+    if (g_guitarMode != 0u) {
+        pad.leftX = 0;
+        pad.leftY = 0;
+    }
+
     // En modo Hitbox / Arcade Stick: mapea stick izquierdo al D-Pad y anula LS.
     if (g_lsToDpad != 0u) {
         const int kThresh = 16384;
@@ -197,6 +207,14 @@ void Remap_SetLsToDpad(bool enabled) {
 
 bool Remap_GetLsToDpad() {
     return g_lsToDpad != 0u;
+}
+
+void Remap_SetGuitarMode(bool enabled) {
+    g_guitarMode = enabled ? 1u : 0u;
+}
+
+bool Remap_GetGuitarMode() {
+    return g_guitarMode != 0u;
 }
 
 const char* Remap_TargetName(u8 target) {
@@ -254,6 +272,9 @@ bool Remap_Load(const char* appsDir) {
             g_swapAB = (v != 0) ? 1u : 0u;
         } else if (sscanf(line, "ls_to_dpad=%d", &v) == 1) {
             g_lsToDpad = (v != 0) ? 1u : 0u;
+            ++loaded;
+        } else if (sscanf(line, "guitar_mode=%d", &v) == 1) {
+            g_guitarMode = (v != 0) ? 1u : 0u;
             ++loaded;
         } else {
             for (int ax = 0; ax < REMAP_AXIS_COUNT; ++ax) {
@@ -323,6 +344,7 @@ bool Remap_Save(const char* appsDir) {
     }
     fprintf(f, "swap_ab=%u\n", static_cast<unsigned>(g_swapAB));
     fprintf(f, "ls_to_dpad=%u\n", static_cast<unsigned>(g_lsToDpad));
+    fprintf(f, "guitar_mode=%u\n", static_cast<unsigned>(g_guitarMode));
     for (int ax = 0; ax < REMAP_AXIS_COUNT; ++ax) {
         fprintf(f, "%s=%u\n", kAxisKeys[ax], static_cast<unsigned>(g_axisSrc[ax]));
         fprintf(f, "%s_inv=%u\n", kAxisKeys[ax], static_cast<unsigned>(g_axisInv[ax]));

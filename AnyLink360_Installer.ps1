@@ -1,5 +1,5 @@
 # ============================================================================
-#  AnyLink 360 v4.1 - Windows Installer
+#  AnyLink 360 v5.0 - Windows Installer
 # ----------------------------------------------------------------------------
 #  Installs the AnyLink 360 plugin + Manager onto an Xbox 360 internal HDD,
 #  either from a drive mounted on the PC or over FTP.
@@ -42,7 +42,7 @@ function Write-Err  { param([string]$m) Write-Host "  [XX] $m" -ForegroundColor 
 
 Write-Host ""
 Write-Host "======================================================" -ForegroundColor Magenta
-Write-Host "  AnyLink 360 v4.1  -  Windows Installer"             -ForegroundColor Magenta
+Write-Host "  AnyLink 360 v5.0  -  Windows Installer"             -ForegroundColor Magenta
 Write-Host "======================================================" -ForegroundColor Magenta
 Write-Host ""
 

@@ -56,6 +56,24 @@ struct BtDiscoveredDevice {
     bool hasRssi;
     bool isAudioDevice;  // Audio Service bit (0x200000) o Major Class Audio/Video (0x04)
     bool nameResolved;
+    bool isBle;          // true si fue descubierto por BLE advertising
+    u8   bleAddrType;    // 0=public, 1=random
+};
+
+// Estado de firmware del adaptador (visible en el Manager/Diagnostico).
+enum BtFirmwareState {
+    BT_FW_NOT_ATTEMPTED = 0,
+    BT_FW_NOT_NEEDED    = 1,
+    BT_FW_LOADED        = 2,
+    BT_FW_MISSING       = 3,
+    BT_FW_FAILED        = 4
+};
+
+enum BtDetectSource {
+    BT_DETECT_NONE      = 0,
+    BT_DETECT_CLASS     = 1,
+    BT_DETECT_ALLOWLIST = 2,
+    BT_DETECT_DONGLEINI = 3
 };
 
 struct BtAdapterInfo {
@@ -74,7 +92,14 @@ struct BtAdapterInfo {
     char macStr[18];
     char hciVersionStr[24];
 
-    // Endpoints de Interfaz 0 (Control EP0, Interrupt IN, Bulk IN/OUT listos para Fase 2.3)
+    // Endpoints de la interfaz que hizo match (normalmente interfaz 0, pero
+    // guardamos la real para dongles compuestos con HCI en if=1/2).
+    u8   matchedInterface;
+    u8   matchedAltSetting;
+    u8   matchedBy;          // BtDetectSource
+    u8   devClass;
+    u8   devSubClass;
+    u8   devProtocol;
     u8   intrInAddr;
     u16  intrInMaxPkt;
     u8   intrInInterval;
@@ -84,6 +109,28 @@ struct BtAdapterInfo {
     bool hasBulkOut;
     u8   bulkOutAddr;
     u16  bulkOutMaxPkt;
+
+    // Diagnostico de adaptador (Fase 0): chipset, firmware y motivo exacto.
+    u8   firmwareState;      // BtFirmwareState
+    u8   preHciVersion;
+    u8   preLmpVersion;
+    u8   postHciVersion;
+    u8   postLmpVersion;
+    u16  preHciRevision;
+    u16  preManufacturerId;
+    u16  preLmpSubversion;
+    u16  postHciRevision;
+    u16  postManufacturerId;
+    u16  postLmpSubversion;
+    u32  quirks;
+    u32  dropEvents;
+    u32  dropAcl;
+    u32  usbErrors;
+    char chipsetFamily[24];
+    char firmwareFile[64];
+    char firmwareConfigFile[64];
+    char statusText[96];
+    char reasonText[96];
 };
 
 // Driver USB-HCI real en kernel Xbox 360 (xboxkrnl.exe) + secuencia de inicialización
@@ -96,6 +143,10 @@ public:
     // Ruta de Apps\AnyLink 360 (para localizar firmware\*.bin de adaptadores
     // Realtek/Broadcom que requieren parche de arranque).
     void SetAppsDir(const char* appsDir);
+    // Re-verifica el firmware canonico desde el plugin (usado por el Manager tras
+    // instalar/subir firmware). Si hay adaptador esperando firmware, solicita un
+    // reintento inmediato y devuelve en outFoundPath la ruta exacta detectada.
+    bool ReloadFirmware(const char* hintAppsDir, char* outFoundPath, size_t outCap);
     // Fallback avanzado de arranque en frio. Por defecto DESACTIVADO: no se
     // tocan registros OHCI ni puertos de Wi-Fi/almacenamiento.
     void SetOhciRescanEnabled(bool enabled);
@@ -109,6 +160,8 @@ public:
     // desde la carga del plugin (solo en arranque en frio) para no tocar el
     // bus mientras el logo de Xbox esta en pantalla.
     void SetBootGuard(bool enabled, unsigned int seconds);
+    // Timeout configurable de comandos HCI (0 = automatico; 100..10000 ms).
+    void SetHciCommandTimeoutMs(unsigned int ms);
     bool IsBootGuardReady() const;
     // Pausa el trabajo BT durante un cambio de titulo: evita tocar el dongle
     // mientras Aurora arranca (causa HCI_Reset sin respuesta y cuelgue).
@@ -127,6 +180,7 @@ public:
     bool StartConnectDevice(const BtDiscoveredDevice& dev, bool manual = true);
     void DisconnectActiveDevice();
     void DisconnectAllControllers();
+    void DisconnectControllerByMac(const char* macStr);
     // Detiene A2DP/HFP antes de lanzar Aurora (evita pantalla negra con audio).
     void StopAudioForExit();
     // Pausa A2DP y MEC durante una transicion de titulo (Manager -> Aurora)

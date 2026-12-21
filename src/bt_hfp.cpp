@@ -1,4 +1,5 @@
 #include "bt_hfp.h"
+#include "config_store.h"
 #include "logger.h"
 
 #include <stdio.h>
@@ -500,8 +501,12 @@ size_t BtHfpSession::ReadMicPcm16(short* dst, size_t maxSamples) {
     const u32 r = static_cast<u32>(m_micReadPos);
     const u32 avail = w - r;
     const u32 toRead = (avail < static_cast<u32>(maxSamples)) ? avail : static_cast<u32>(maxSamples);
+    const int micGain = static_cast<int>(Config_GetMicGainPercent());
     for (u32 i = 0; i < toRead; ++i) {
-        dst[i] = m_micRing[(r + i) & (kMicRingShorts - 1u)];
+        const short s = m_micRing[(r + i) & (kMicRingShorts - 1u)];
+        if (micGain <= 0) dst[i] = 0;
+        else if (micGain >= 100) dst[i] = s;
+        else dst[i] = static_cast<short>((static_cast<int>(s) * micGain) / 100);
     }
     if (toRead > 0u) {
         m_micReadPos = static_cast<long>(r + toRead);

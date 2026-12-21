@@ -12,7 +12,7 @@
 # firmware\. Se excluyen los binarios propietarios del Xbox Wireless Adapter
 # (02FE/02E6); esos siguen siendo exclusivos del instalador de PC.
 param(
-    [string]$FirmwareVersion = "1.0.0"
+    [string]$FirmwareVersion = "5.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,7 +31,9 @@ if (-not (Test-Path -LiteralPath $fwDir)) {
 # Excluir explicitamente los firmwares propietarios de Microsoft/Xbox Wireless
 # Adapter y cualquier resto temporal/backup. Solo .bin y .hcd redistribuibles.
 $files = @(Get-ChildItem -LiteralPath $fwDir -File | Where-Object {
-    ($_.Extension -ieq ".bin" -or $_.Extension -ieq ".hcd") -and
+    ($_.Extension -ieq ".bin" -or $_.Extension -ieq ".hcd" -or
+     $_.Extension -ieq ".sfi" -or $_.Extension -ieq ".ddc" -or
+     $_.Extension -ieq ".bseq") -and
     $_.Name -notmatch '^(xone_dongle|FW_ACC)' -and
     $_.Name -notmatch '\.(bak|tmp)$'
 } | Sort-Object Name)

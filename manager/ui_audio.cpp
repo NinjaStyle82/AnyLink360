@@ -150,21 +150,33 @@ bool UiAudio::Initialize() {
     static const char* kMovePaths[] = {
         "Hdd:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav",
         "Hdd:\\Apps\\AnyLink 360\\Sounds\\move.wav",
-        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav"
+        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav",
+        "Usb1:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav",
+        "Usb2:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav",
+        "Usb3:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav",
+        "IntMu:\\Apps\\AnyLink 360 Manager\\Sounds\\move.wav"
     };
     static const char* kClickPaths[] = {
         "Hdd:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav",
         "Hdd:\\Apps\\AnyLink 360\\Sounds\\click.wav",
-        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav"
+        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav",
+        "Usb1:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav",
+        "Usb2:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav",
+        "Usb3:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav",
+        "IntMu:\\Apps\\AnyLink 360 Manager\\Sounds\\click.wav"
     };
     static const char* kBackPaths[] = {
         "Hdd:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav",
         "Hdd:\\Apps\\AnyLink 360\\Sounds\\back.wav",
-        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav"
+        "Usb0:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav",
+        "Usb1:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav",
+        "Usb2:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav",
+        "Usb3:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav",
+        "IntMu:\\Apps\\AnyLink 360 Manager\\Sounds\\back.wav"
     };
 
     m_moveSamples = 0;
-    for (int i = 0; i < 3 && m_moveSamples == 0; ++i) {
+    for (int i = 0; i < 7 && m_moveSamples == 0; ++i) {
         UiAudio_LoadWavMono48k(kMovePaths[i], m_move, 2400, m_moveSamples);
     }
     if (m_moveSamples == 0) {
@@ -174,7 +186,7 @@ bool UiAudio::Initialize() {
     }
 
     m_clickSamples = 0;
-    for (int i = 0; i < 3 && m_clickSamples == 0; ++i) {
+    for (int i = 0; i < 7 && m_clickSamples == 0; ++i) {
         UiAudio_LoadWavMono48k(kClickPaths[i], m_click, 4800, m_clickSamples);
     }
     if (m_clickSamples == 0) {
@@ -191,7 +203,7 @@ bool UiAudio::Initialize() {
     }
 
     m_backSamples = 0;
-    for (int i = 0; i < 3 && m_backSamples == 0; ++i) {
+    for (int i = 0; i < 7 && m_backSamples == 0; ++i) {
         UiAudio_LoadWavMono48k(kBackPaths[i], m_back, 4800, m_backSamples);
     }
     if (m_backSamples == 0) {

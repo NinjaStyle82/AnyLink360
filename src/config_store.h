@@ -49,6 +49,10 @@ struct AnyLinkConfig {
     // encendidos antes de arrancar la consola.
     bool btBootGuard;
     u8   btBootGuardSec;   // segundos de espera desde la carga del plugin (8..60)
+    // USB Ethernet interno (Fase E2, solo kernel 17559; apagado por defecto).
+    bool usbEthEnabled;
+    // Override de timeout por comando HCI (0 = automatico por opcode/quirk; 100..10000 ms).
+    u16  btHciCmdTimeoutMs;
     // Audio Bluetooth (A2DP). OFF por defecto en ABadAvatar/XeUnshackle (el
     // audio BT sobrecarga la memoria y crashea); el usuario puede activarlo con
     // bt_audio_enabled=1 para probar en esa variante.
@@ -84,7 +88,7 @@ struct AnyLinkConfig {
     // kernel (XInput/Guide/Overlay) ni captura MEC. Deja USB/BT/HID y el
     // microfono, pero desactiva el enrutado de audio del juego.
     bool safeMode;
-    bool overlayEnabled;   // overlay con combinacion de botones
+    bool guideQuickPanel;  // mini-panel rapido en el menu Guia (guide_quick_panel)
     u8 language;           // 0 EN, 1 ES, 2 PT, 3 FR, 4 RU, 5 PL, 6 DE
     u8 uiTheme;            // 0 verde, 1 azul, 2 rojo, 3 naranja, 4 morado
     // Interfaz del Manager: modo simple por defecto; el avanzado muestra
@@ -94,6 +98,9 @@ struct AnyLinkConfig {
     u8 vibrationScale;
     // Gatillos de impulso (Xbox One/Series por GIP): true = activados.
     bool impulseTriggers;
+    // Diagnostico verboso ([RAZER-DIAG], [FLYDIGI-DIAG], [WLS-DIAG], [TITLE-BEFORE/AFTER]).
+    // Apagado por defecto (0) para no llenar el log; activar con diag_verbose=1 en config.ini.
+    bool diagVerbose;
     char lastDeviceAddress[18]; // "AA:BB:CC:DD:EE:FF"
     int savedDeviceCount;
     SavedBtDevice savedDevices[kMaxSavedBtDevices];
@@ -124,3 +131,14 @@ void Config_SetVibrationScale(u8 percent);
 u8   Config_GetVibrationScale();
 void Config_SetImpulseTriggers(bool enabled);
 bool Config_GetImpulseTriggers();
+// Control en caliente de volumen/mute del microfono (BT y USB). Devuelve 0..100.
+void Config_SetMicControl(u8 volumePercent, bool enabled, bool muted);
+u8   Config_GetMicGainPercent();
+// Flag de diagnostico verboso (diag_verbose=1 en config.ini; por defecto 0).
+void Config_SetDiagVerbose(bool enabled);
+bool Config_GetDiagVerbose();
+#ifdef __cplusplus
+extern "C" int AnyLink_IsDiagVerbose(void);
+#else
+int AnyLink_IsDiagVerbose(void);
+#endif

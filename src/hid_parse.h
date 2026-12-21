@@ -40,7 +40,8 @@ enum HidFamily {
     HID_FAMILY_XBOX_XID    = 9,
     HID_FAMILY_WII_REMOTE  = 10,
     HID_FAMILY_FLYDIGI     = 11,
-    HID_FAMILY_COUNT       = 12
+    HID_FAMILY_STEAM       = 12,
+    HID_FAMILY_COUNT       = 13
 };
 
 static const u16 HID_PAD_GUIDE_BIT = 0x0400u;
@@ -64,6 +65,7 @@ enum HidBrand {
     HID_BRAND_MADCATZ,
     HID_BRAND_BROOK,
     HID_BRAND_LOGITECH,
+    HID_BRAND_VALVE,
     HID_BRAND_GENERIC
 };
 
@@ -87,6 +89,7 @@ enum HidModel {
     HID_MODEL_PS2_ADAPTER,
     HID_MODEL_DIRECTINPUT,
     HID_MODEL_ANDROID,
+    HID_MODEL_STEAM_CONTROLLER,
     HID_MODEL_GENERIC
 };
 
@@ -193,6 +196,9 @@ bool Hid_ParseReportDescriptor(const u8* desc, u16 len, HidDeviceInfo& out);
 // Decodifica un reporte de entrada. Devuelve true si actualizo el estado.
 bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
                        HidPadState& pad);
+// Xiaomi Mi Gamepad Bluetooth: reporte 0x04 de 21 bytes. Se usa como
+// decodificador best-effort para mandos Android que el descriptor no resuelve.
+bool Hid_DecodeXiaomiBt(const u8* report, u16 len, HidPadState& pad);
 
 // Decodificadores de familia usados tambien por el camino BLE/HOGP.
 bool DecodeXboxBt(const u8* data, u16 dataLen, HidPadState& pad);
@@ -202,6 +208,20 @@ bool DecodeWiiRemote(const u8* report, u16 len, HidPadState& pad);
 // Flydigi Vader/Apex: reporte propietario de 32 bytes (USB) y reporte BLE de
 // 15 bytes. El reporte BLE tambien se usa como respaldo para el modo Bluetooth.
 bool DecodeFlydigiBle(const u8* report, u16 len, HidPadState& pad);
+// Steam Controller: reporte vendor de 64 bytes (USB/dongle o reconstruido BLE).
+bool DecodeSteamControllerReport(const u8* report, u16 len, HidPadState& pad);
+
+// Steam Controller BLE (HOGP): reensambla segmentos de 18 bytes (report ID 0x03)
+// y decodifica el estado BLE incremental (chunks opcionales por mascara).
+struct SteamBleState {
+    u8    expectedSeg;
+    u8    buf[144];
+    u8    buttons[3];
+    u8    trigL;
+    u8    trigR;
+    short lx, ly, rx, ry;
+};
+bool SteamBle_HandleReport(SteamBleState& st, const u8* report, u16 len, HidPadState& pad);
 // Codificacion del hat: 0 = DS4 oficial (0..7 + 8 neutral), 1 = clones (0 neutral, 1..8).
 u8 Hid_HatBase(const HidDeviceInfo& info);
 bool Hid_DecodeKeyboard(const HidDeviceInfo& info, const u8* report, u16 len,

@@ -120,10 +120,23 @@ int  xw_bridge_is_device(void *node);
 void xw_bridge_remove_device(void *node);
 void xw_bridge_tick(void);
 int  xw_bridge_audio_active(void);
+int  Aj_UsbdRescanBlocked(void);
 void xw_bridge_boot_rescan(void);
 void xw_bridge_shutdown(void);
 
 /* Wireless MT76 bridge */
+struct xa_link_status {
+	u32 attached;
+	u32 state;
+	u32 firmware_size;
+	s32 last_error;
+	u32 client_count;
+	u16 vid;
+	u16 pid;
+	u8 mac[6];
+	char firmware[32];
+};
+
 int  xa_bridge_init(void);
 u32  xa_bridge_match(const u8 *ifdesc, const u8 *devdesc);
 void xa_bridge_add_device(void *node);
@@ -131,3 +144,4 @@ int  xa_bridge_is_device(void *node);
 void xa_bridge_remove_device(void *node);
 void xa_bridge_tick(void);
 void xa_bridge_shutdown(void);
+int  xa_bridge_get_status(struct xa_link_status *out);

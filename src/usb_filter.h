@@ -17,6 +17,14 @@
 
 bool UsbFilter_IsKnownGamepadVid(u16 vid);
 
+// Lista blanca estricta para la re-enumeracion quirurgica en arranque en frio
+// de dongles 2.4 GHz (nunca 0x045E ni receptores desconocidos).
+bool UsbFilter_IsColdBoot24GHzAllowlisted(u16 vid, u16 pid);
+
+// Detecta dongles AICSemi AIC8800D80 en modo almacenamiento USB/CD-ROM (#38).
+// Solo para diagnostico en el Manager; nunca se reclama ni se hace mode-switch.
+bool UsbFilter_IsAicSemiStorage(u16 vid, u16 pid, u8 devClass);
+
 bool UsbFilter_ShouldClaim(
     u16 vid, u16 pid,
     u8 devClass,

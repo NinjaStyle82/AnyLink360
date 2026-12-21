@@ -58,6 +58,11 @@ void HidUsb_NoteAudioDevice(u16 vid, u16 pid);
 void HidUsb_AddDevice(void* device);
 void HidUsb_RemoveDevice(void* device);
 bool HidUsb_IsDevice(void* device);
+// Devuelve true si ya hay un slot HID activo/reclamado con ese VID:PID.
+bool HidUsb_HasActiveVidPid(u16 vid, u16 pid);
+// Diagnostico #40 (Direwolf 4): comprueba si 04B4:2412 estuvo activo/desconectado
+// recientemente (<= 30 s) para correlacionar la aparicion de 045E:028E.
+bool HidUsb_CheckRecentFlydigi2412Cycle(u32* outElapsedMs, u32* outPrevReports);
 
 // Estado actual (para IPC y para la inyeccion XInput).
 // HidUsb_GetStatus devuelve el primer slot con mando (o el primero ocupado).

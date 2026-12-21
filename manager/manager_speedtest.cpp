@@ -1,0 +1,441 @@
+#include "manager_speedtest.h"
+#include "manager_https.h"
+#include "manager_firmware.h"
+#include "manager_update.h"
+#include "../src/anylink_ipc.h"
+#include "XboxTcp.h"
+
+#include <xtl.h>
+#include <winsockx.h>
+#include <xbox.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdarg.h>
+#include <math.h>
+
+void ManagerLog(const char* fmt, ...);
+
+namespace {
+
+// Se prueba la descarga completa de cada candidato antes de medir el ping
+// contra el host, IP y puerto efectivos (incluidas las redirecciones).
+struct SpeedEndpoint {
+    const char*  name;
+    const char*  downloadUrl;
+};
+
+static const SpeedEndpoint kEndpoints[] = {
+    { "github",
+      "https://github.com/Tupapa2712/AnyLink360/releases/latest/download/AnyLink360_firmware.pack" },
+    { "cloudflare",
+      "https://speed.cloudflare.com/__down?bytes=4000000" }
+};
+static const int kEndpointCount = static_cast<int>(sizeof(kEndpoints) / sizeof(kEndpoints[0]));
+
+static const unsigned long kPingSamples = 3;            // promedio de 3 handshakes TCP
+static const unsigned long kPingTimeoutMs = 3000;
+static const unsigned long long kDownloadMaxBytes = 4ull * 1000ull * 1000ull; // 2-4 MB
+static const unsigned long long kDownloadMaxMs = 6500ull;                      // 5-8 s
+static const unsigned int kHandshakeTimeoutMs = 6000u;
+static const unsigned int kBodyTimeoutMs = 800u;
+
+static volatile LONG g_cancel = 0;
+static volatile LONG g_lockState = 0;
+static bool g_netInitialized = false;
+static CRITICAL_SECTION g_lock;
+static HANDLE g_worker = NULL;
+static bool g_stopping = false;
+static AnyLinkSpeedTestSnapshot g_snap;
+static unsigned long long g_freqQ = 0;
+
+static unsigned long long NowTicks() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return static_cast<unsigned long long>(t.QuadPart);
+}
+
+static unsigned long long TicksToMs(unsigned long long ticks) {
+    if (g_freqQ == 0) return ticks / 50000ull;
+    return (ticks * 1000ull) / static_cast<unsigned long long>(g_freqQ);
+}
+
+static bool IsCancelled(void* = NULL) {
+    return InterlockedCompareExchange(&g_cancel, 0, 0) != 0;
+}
+
+static void EnsureLock() {
+    if (InterlockedCompareExchange(&g_lockState, 1, 0) == 0) {
+        InitializeCriticalSection(&g_lock);
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        g_freqQ = (f.QuadPart > 0) ? static_cast<unsigned long long>(f.QuadPart) : 50000000ull;
+        memset(&g_snap, 0, sizeof(g_snap));
+        strcpy(g_snap.server, "github.com:443");
+        _snprintf(g_snap.message, sizeof(g_snap.message) - 1u,
+                  "Listo para medir ping y descarga HTTPS.");
+        g_snap.message[sizeof(g_snap.message) - 1u] = '\0';
+        InterlockedExchange(&g_lockState, 2);
+        return;
+    }
+    while (InterlockedCompareExchange(&g_lockState, 0, 0) != 2) Sleep(1);
+}
+
+static void SetErr(char* err, size_t errCap, const char* fmt, ...) {
+    if (!err || errCap == 0u) return;
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(err, errCap - 1u, fmt, ap);
+    va_end(ap);
+    err[errCap - 1u] = '\0';
+}
+
+// XNetStartup (bypass security) + WSAStartup una sola vez por proceso.
+// El updater/firmware dependen del socket Xbox; WSAStartup tambien es
+// necesario para socket()/connect()/closesocket() del ping TCP.
+static bool EnsureNetInit() {
+    if (g_netInitialized) return true;
+
+    XNetStartupParams xnsp;
+    memset(&xnsp, 0, sizeof(xnsp));
+    xnsp.cfgSizeOfStruct = sizeof(xnsp);
+    xnsp.cfgFlags = XNET_STARTUP_BYPASS_SECURITY;
+    const int xr = XNetStartup(&xnsp);
+
+    WSADATA wsa;
+    memset(&wsa, 0, sizeof(wsa));
+    const int wr = WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    ManagerLog("[SPEEDTEST] Red init: XNetStartup=%d WSAStartup=%d (BYPASS_SECURITY).", xr, wr);
+    g_netInitialized = (wr == 0);
+    return g_netInitialized;
+}
+
+static bool TcpHandshakeOnce(const char* ip, unsigned short port,
+                             unsigned long& outMs, char* err, size_t errCap) {
+    if (!ip || ip[0] == '\0') {
+        SetErr(err, errCap, "IP vacia");
+        return false;
+    }
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        const int we = WSAGetLastError();
+        SetErr(err, errCap, "socket() fallo (%d)", we);
+        return false;
+    }
+    BOOL optTrue = TRUE;
+    setsockopt(s, SOL_SOCKET, 0x5801, (const char*)&optTrue, sizeof(optTrue));
+
+    sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    sa.sin_addr.s_addr = inet_addr(ip);
+    if (sa.sin_addr.s_addr == INADDR_NONE) {
+        closesocket(s);
+        SetErr(err, errCap, "IP invalida %s", ip);
+        return false;
+    }
+
+    const unsigned long long t0 = NowTicks();
+    const int we = XboxTcpConnect(s, sa, kPingTimeoutMs, IsCancelled, NULL);
+    const unsigned long long t1 = NowTicks();
+    closesocket(s);
+    if (we != 0) {
+        SetErr(err, errCap, "connect(%s:%u) fallo (%d)", ip, static_cast<unsigned>(port), we);
+        return false;
+    }
+    unsigned long long ms = TicksToMs(t1 - t0);
+    if (ms < 1ull) ms = 1ull;
+    outMs = static_cast<unsigned long>(ms);
+    return true;
+}
+
+static bool MeasurePingEndpoint(const AnyLinkHttpsSpeedResult& server,
+                                char* err, size_t errCap) {
+    EnterCriticalSection(&g_lock);
+    g_snap.state = ANYLINK_SPEED_PING;
+    strcpy(g_snap.message, "Midiendo latencia (ping TCP 3 muestras)...");
+    g_snap.progress = 80ul;
+    LeaveCriticalSection(&g_lock);
+    unsigned long long sumMs = 0ull;
+    unsigned long minMs = 0xFFFFFFFFul;
+    unsigned long maxMs = 0ul;
+    for (unsigned long i = 0; i < kPingSamples; ++i) {
+        if (IsCancelled()) {
+            SetErr(err, errCap, "Cancelado");
+            return false;
+        }
+        unsigned long sample = 0ul;
+        char perr[128];
+        perr[0] = '\0';
+        if (!TcpHandshakeOnce(server.ip, server.port, sample, perr, sizeof(perr))) {
+            SetErr(err, errCap, "Ping %s fallo: %s", server.host,
+                   perr[0] ? perr : "connect");
+            return false;
+        }
+        sumMs += sample;
+        if (sample < minMs) minMs = sample;
+        if (sample > maxMs) maxMs = sample;
+        const unsigned long avgNow = static_cast<unsigned long>(sumMs / (i + 1ul));
+        ManagerLog("[SPEEDTEST] Ping %s:%u (%s) muestra %lu/%lu: %lu ms",
+                   server.host, static_cast<unsigned>(server.port), server.ip,
+                   i + 1ul, kPingSamples, sample);
+        EnterCriticalSection(&g_lock);
+        g_snap.pingSamplesDone = i + 1ul;
+        g_snap.pingSamplesTotal = kPingSamples;
+        g_snap.pingLastMs = sample;
+        g_snap.pingMs = avgNow;
+        g_snap.pingMinMs = minMs;
+        g_snap.pingMaxMs = maxMs;
+        g_snap.progress = 80ul + ((i + 1ul) * 19ul) / kPingSamples;
+        LeaveCriticalSection(&g_lock);
+    }
+    return true;
+}
+
+static void SetServerLocked(const AnyLinkHttpsSpeedResult& server) {
+    SetErr(g_snap.server, sizeof(g_snap.server), "%s:%u", server.host, static_cast<unsigned>(server.port));
+}
+
+struct DownloadCtx {
+    unsigned long long firstByteTicks;
+    unsigned long long lastLogTicks;
+    const AnyLinkHttpsSpeedResult* server;
+};
+
+static void DownloadProgressCb(unsigned long long received,
+                               unsigned long long total,
+                               void* userData) {
+    DownloadCtx* ctx = static_cast<DownloadCtx*>(userData);
+    if (!ctx) return;
+    const unsigned long long now = NowTicks();
+    if (ctx->firstByteTicks == 0ull && received > 0ull) ctx->firstByteTicks = now;
+    const unsigned long long denom = total != 0ull && total < kDownloadMaxBytes
+        ? total : kDownloadMaxBytes;
+    unsigned long pct = static_cast<unsigned long>((received * 100ull) / denom);
+    if (pct > 100ul) pct = 100ul;
+
+    EnterCriticalSection(&g_lock);
+    g_snap.downloadBytes = received;
+    g_snap.downloadTotal = denom;
+    g_snap.progress = (pct * 80ul) / 100ul;
+    if (ctx->lastLogTicks == 0ull) SetServerLocked(*ctx->server);
+    LeaveCriticalSection(&g_lock);
+
+    if (ctx->lastLogTicks == 0ull || TicksToMs(now - ctx->lastLogTicks) >= 500u) {
+        ctx->lastLogTicks = now;
+        const unsigned long long elapsedMs =
+            (ctx->firstByteTicks != 0ull && now > ctx->firstByteTicks)
+                ? TicksToMs(now - ctx->firstByteTicks) : 0ull;
+        const double partialMbps = (elapsedMs > 0ull)
+            ? (static_cast<double>(received) * 8.0) / (static_cast<double>(elapsedMs) * 1000.0)
+            : 0.0;
+        ManagerLog("[SPEEDTEST] Descarga progreso: %llu/%llu bytes (%lu%%) %.2f Mbps parciales",
+                   static_cast<unsigned long long>(received),
+                    denom,
+                   pct, partialMbps);
+    }
+}
+
+static bool RunDownloadForEndpoint(const SpeedEndpoint& ep,
+                                   AnyLinkHttpsSpeedResult& res, char* err, size_t errCap) {
+    DownloadCtx dctx = { 0ull, 0ull, &res };
+    EnterCriticalSection(&g_lock);
+    g_snap.state = ANYLINK_SPEED_DOWNLOAD;
+    strcpy(g_snap.message, "Midiendo velocidad de descarga (HTTPS)...");
+    g_snap.server[0] = '\0';
+    g_snap.pingSamplesDone = 0ul;
+    g_snap.pingMs = 0ul;
+    g_snap.pingMinMs = 0ul;
+    g_snap.pingMaxMs = 0ul;
+    g_snap.pingLastMs = 0ul;
+    g_snap.downloadBytes = 0ull;
+    g_snap.downloadTotal = kDownloadMaxBytes;
+    g_snap.downloadMs = 0ul;
+    g_snap.downloadMbpsX100 = 0ul;
+    g_snap.progress = 0ul;
+    LeaveCriticalSection(&g_lock);
+
+    ManagerLog("[SPEEDTEST] Descarga inicio endpoint=%s url=%s maxBytes=%llu maxMs=%llu "
+               "handshakeTimeout=%u bodyTimeout=%u",
+                ep.name, ep.downloadUrl,
+               static_cast<unsigned long long>(kDownloadMaxBytes),
+               static_cast<unsigned long long>(kDownloadMaxMs),
+               kHandshakeTimeoutMs, kBodyTimeoutMs);
+
+    const bool ok = AnyLinkHttpsSpeedDownloadWindow(
+        ep.downloadUrl, kDownloadMaxBytes, kDownloadMaxMs,
+        kHandshakeTimeoutMs, kBodyTimeoutMs,
+        DownloadProgressCb, &dctx,
+        IsCancelled, NULL, &res, err, errCap);
+    const unsigned long long tEnd = NowTicks();
+    if (IsCancelled()) {
+        SetErr(err, errCap, "Cancelado");
+        return false;
+    }
+    if (!ok) return false;
+    if (res.bytes < 1024ull) {
+        SetErr(err, errCap, "Descarga demasiado corta (%llu bytes)",
+                res.bytes);
+        return false;
+    }
+    const unsigned long long tFirst = dctx.firstByteTicks ? dctx.firstByteTicks : tEnd;
+    const unsigned long long elapsedTicks = (tEnd > tFirst) ? (tEnd - tFirst) : 1ull;
+    unsigned long elapsedMs = static_cast<unsigned long>(TicksToMs(elapsedTicks));
+    if (elapsedMs < 1ul) elapsedMs = 1ul;
+
+    EnterCriticalSection(&g_lock);
+    SetServerLocked(res);
+    g_snap.downloadBytes = res.bytes;
+    g_snap.downloadMs = elapsedMs;
+    g_snap.progress = 80ul;
+    LeaveCriticalSection(&g_lock);
+
+    ManagerLog("[SPEEDTEST] Descarga fin endpoint=%s host=%s:%u ip=%s bytes=%llu ms=%lu windowReached=%d",
+                ep.name, res.host, static_cast<unsigned>(res.port), res.ip, res.bytes, elapsedMs,
+               res.windowReached ? 1 : 0);
+    return true;
+}
+
+static bool RunWorkerBody(AnyLinkHttpsSpeedResult& result, char* err, size_t errCap) {
+    result.phase = "red-init";
+    if (IsCancelled()) return false;
+    if (!EnsureNetInit()) {
+        SetErr(err, errCap, "No se pudo iniciar Winsock");
+        return false;
+    }
+    for (int e = 0; e < kEndpointCount && !IsCancelled(); ++e) {
+        err[0] = '\0';
+        if (RunDownloadForEndpoint(kEndpoints[e], result, err, errCap) && !IsCancelled()) {
+            result.phase = "tcp-ping";
+            if (MeasurePingEndpoint(result, err, errCap)) return true;
+        }
+        ManagerLog("[SPEEDTEST] Intento endpoint=%s fase=%s host=%s ip=%s resultado=%s detalle=%s",
+                   kEndpoints[e].name, result.phase, result.host, result.ip,
+                   IsCancelled() ? "cancelado" : "error", err);
+    }
+    return false;
+}
+
+static DWORD WINAPI SpeedWorkerThreadProc(LPVOID) {
+    char err[192] = "";
+    AnyLinkHttpsSpeedResult result;
+    memset(&result, 0, sizeof(result));
+    bool ok = false;
+    ManagerLog("[SPEEDTEST] Inicio de test (worker).");
+    __try {
+        ok = RunWorkerBody(result, err, sizeof(err));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        SetErr(err, sizeof(err), "Excepcion durante el test (0x%08X)",
+               static_cast<unsigned>(GetExceptionCode()));
+    }
+
+    EnterCriticalSection(&g_lock);
+    const bool cancelled = IsCancelled();
+    if (cancelled) {
+        g_snap.state = ANYLINK_SPEED_CANCELLED;
+        strcpy(g_snap.message, "Test cancelado.");
+    } else if (!ok) {
+        g_snap.state = ANYLINK_SPEED_ERROR;
+        if (result.host[0]) SetServerLocked(result);
+        SetErr(g_snap.errorText, sizeof(g_snap.errorText), "%s", err[0] ? err : "Fallo el test");
+        SetErr(g_snap.message, sizeof(g_snap.message), "%s", g_snap.errorText);
+    } else {
+        const double mbpsX100 = (static_cast<double>(g_snap.downloadBytes) * 0.8) /
+                                static_cast<double>(g_snap.downloadMs);
+        g_snap.downloadMbpsX100 = static_cast<unsigned long>(mbpsX100 + 0.5);
+        g_snap.progress = 100ul;
+        g_snap.state = ANYLINK_SPEED_DONE;
+        SetErr(g_snap.message, sizeof(g_snap.message), "Ping: %lu ms | Descarga: %lu.%02lu Mbps",
+               g_snap.pingMs, g_snap.downloadMbpsX100 / 100ul, g_snap.downloadMbpsX100 % 100ul);
+    }
+    char message[sizeof(g_snap.message)];
+    strcpy(message, g_snap.message);
+    LeaveCriticalSection(&g_lock);
+    ManagerLog("[SPEEDTEST] Fin resultado=%s fase=%s host=%s:%u ip=%s: %s",
+               cancelled ? "cancelado" : (ok ? "ok" : "error"),
+               result.phase ? result.phase : "worker", result.host, static_cast<unsigned>(result.port),
+               result.ip, message);
+    return 0;
+}
+
+} // namespace
+
+void AnyLinkSpeedTest_Init() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    const unsigned long prevState = g_snap.state;
+    if (prevState == ANYLINK_SPEED_IDLE) {
+        _snprintf(g_snap.message, sizeof(g_snap.message) - 1u,
+                  "Listo para medir ping y descarga HTTPS.");
+        g_snap.message[sizeof(g_snap.message) - 1u] = '\0';
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+bool AnyLinkSpeedTest_IsBusy() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    const bool busy = g_worker && WaitForSingleObject(g_worker, 0) != WAIT_OBJECT_0;
+    LeaveCriticalSection(&g_lock);
+    return busy;
+}
+
+bool AnyLinkSpeedTest_Start() {
+    EnsureLock();
+    if (AnyLinkFirmware_IsBusy() || AnyLinkUpdate_IsBusy()) return false;
+    EnterCriticalSection(&g_lock);
+    if (g_stopping || (g_worker && WaitForSingleObject(g_worker, 0) != WAIT_OBJECT_0)) {
+        LeaveCriticalSection(&g_lock);
+        return false;
+    }
+    if (g_worker) CloseHandle(g_worker);
+    InterlockedExchange(&g_cancel, 0);
+    memset(&g_snap, 0, sizeof(g_snap));
+    g_snap.state = ANYLINK_SPEED_DOWNLOAD;
+    g_snap.pingSamplesTotal = kPingSamples;
+    g_snap.downloadTotal = kDownloadMaxBytes;
+    strcpy(g_snap.message, "Iniciando test de velocidad...");
+    g_worker = CreateThread(NULL, 256u * 1024u, SpeedWorkerThreadProc, NULL, 0, NULL);
+    const bool started = (g_worker != NULL);
+    if (!started) {
+        g_snap.state = ANYLINK_SPEED_ERROR;
+        strcpy(g_snap.errorText, "No se pudo iniciar el hilo del test.");
+        strcpy(g_snap.message, g_snap.errorText);
+    }
+    LeaveCriticalSection(&g_lock);
+    return started;
+}
+
+void AnyLinkSpeedTest_Cancel() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    if (g_snap.state == ANYLINK_SPEED_PING || g_snap.state == ANYLINK_SPEED_DOWNLOAD) {
+        InterlockedExchange(&g_cancel, 1);
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+void AnyLinkSpeedTest_Shutdown() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    g_stopping = true;
+    InterlockedExchange(&g_cancel, 1);
+    HANDLE worker = g_worker;
+    LeaveCriticalSection(&g_lock);
+    if (worker) {
+        WaitForSingleObject(worker, INFINITE);
+        EnterCriticalSection(&g_lock);
+        CloseHandle(worker);
+        g_worker = NULL;
+        LeaveCriticalSection(&g_lock);
+    }
+}
+
+void AnyLinkSpeedTest_GetSnapshot(AnyLinkSpeedTestSnapshot& out) {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    out = g_snap;
+    LeaveCriticalSection(&g_lock);
+}

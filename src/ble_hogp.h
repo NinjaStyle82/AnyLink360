@@ -25,10 +25,13 @@ void BleHogp_SetTransport(BleHogpSendHciCmdFn sendCmd,
 
 void BleHogp_Reset();
 void BleHogp_SetLocalAddress(const u8 addr[6]);
-bool BleHogp_StartConnect(const u8 addr[6], u8 addrType);
+bool BleHogp_StartConnect(const u8 addr[6], u8 addrType, bool isSteam = false, const char* peerName = 0);
 bool BleHogp_IsConnecting();
 bool BleHogp_IsConnected();
 bool BleHogp_IsHandle(u16 handle);
+bool BleHogp_GetConnectedMac(char outMac[18]);
+bool BleHogp_GetDisplayName(char outName[64]);
+u32  BleHogp_GetReportCount();
 bool BleHogp_OnHciEvent(const u8* evt, u16 len); // true si el evento era de esta conexion LE
 void BleHogp_OnAclPacket(u16 handle, u8 pbFlag, const u8* payload, u16 len);
 void BleHogp_Tick(u32 elapsedMs);

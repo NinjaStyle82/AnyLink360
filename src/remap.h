@@ -79,6 +79,12 @@ bool Remap_GetSwapAB();
 void Remap_SetLsToDpad(bool enabled);
 bool Remap_GetLsToDpad();
 
+// Modo guitarra generico: el pad virtual se anuncia como XInput Guitar y se
+// anula el stick izquierdo. Los botones, el D-Pad y el stick derecho siguen
+// disponibles para el remapeo normal y para el whammy/tilt de cada guitarra.
+void Remap_SetGuitarMode(bool enabled);
+bool Remap_GetGuitarMode();
+
 const char* Remap_TargetName(u8 target);
 
 bool Remap_Load(const char* appsDir);

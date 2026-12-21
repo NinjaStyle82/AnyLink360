@@ -56,6 +56,7 @@
 #include <stdint.h>
 #include "Debug.h"
 #include "XboxTLS.h"
+#include "XboxTcp.h"
 #define MAX_ANCHORS 255
 static br_hmac_drbg_context g_drbg;
 
@@ -106,6 +107,11 @@ struct XboxTLSInternal {
     br_x509_minimal_context xc;                  // X.509 cert validation context (minimal)
     br_sslio_context ioc;                        // I/O context for read/write abstraction
     SOCKET sock;                                 // Underlying socket handle
+    DWORD timeoutMs;
+    DWORD ioStarted;
+    XboxTLSCancelFn cancel;
+    void* cancelUser;
+    int socketError;
     br_x509_trust_anchor anchors[MAX_ANCHORS];   // Trust anchor certificates
     int anchor_count;                            // Count of loaded anchors
     unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];    // TLS I/O buffer
@@ -150,9 +156,24 @@ const br_hash_class* XboxTLS_GetHashVTable(XboxTLSHash hash) {
  * Returns:
  *   Number of bytes read, or a negative value on error.
  */
+static int tls_socket_io(XboxTLSInternal* ic, unsigned char* readBuf, const unsigned char* writeBuf,
+                         size_t len) {
+    for (;;) {
+        if (ic->timeoutMs) {
+            ic->socketError = XboxTcpWait(ic->sock, writeBuf != NULL, ic->ioStarted,
+                                         ic->timeoutMs, ic->cancel, ic->cancelUser);
+            if (ic->socketError != 0) return -1;
+        }
+        const int rc = writeBuf ? send(ic->sock, reinterpret_cast<const char*>(writeBuf), (int)len, 0)
+                                : recv(ic->sock, reinterpret_cast<char*>(readBuf), (int)len, 0);
+        if (rc > 0) return rc;
+        ic->socketError = rc == 0 ? WSAECONNRESET : WSAGetLastError();
+        if (!ic->timeoutMs || ic->socketError != WSAEWOULDBLOCK) return -1;
+    }
+}
+
 static int tls_socket_read(void* ctx, unsigned char* buf, size_t len) {
-    SOCKET s = *(SOCKET*)ctx;
-    return recv(s, (char*)buf, (int)len, 0);
+    return tls_socket_io(static_cast<XboxTLSInternal*>(ctx), buf, NULL, len);
 }
 
 /*
@@ -170,8 +191,7 @@ static int tls_socket_read(void* ctx, unsigned char* buf, size_t len) {
  *   Number of bytes written, or a negative value on error.
  */
 static int tls_socket_write(void* ctx, const unsigned char* buf, size_t len) {
-    SOCKET s = *(SOCKET*)ctx;
-    return send(s, (const char*)buf, (int)len, 0);
+    return tls_socket_io(static_cast<XboxTLSInternal*>(ctx), NULL, buf, len);
 }
 
 
@@ -198,6 +218,7 @@ bool XboxTLS_CreateContext(XboxTLSContext* ctx, const char* hostname) {
     XboxTLSInternal* internal = (XboxTLSInternal*)malloc(sizeof(XboxTLSInternal));
     if (!internal) return false;
     memset(internal, 0, sizeof(XboxTLSInternal));
+    internal->sock = INVALID_SOCKET;
 
     ctx->internal = internal;
     return true;
@@ -318,7 +339,8 @@ bool XboxTLS_AddTrustAnchor_EC(XboxTLSContext* ctx,
  *   - Only one connection can be active per XboxTLSContext at a time.
  *   - Use XboxTLS_Write / XboxTLS_Read for I/O after a successful connection.
  */
-bool XboxTLS_Connect(XboxTLSContext* ctx, const char* ip, const char* hostname, int port) {
+bool XboxTLS_ConnectTimed(XboxTLSContext* ctx, const char* ip, const char* hostname, int port,
+                          unsigned int timeoutMs, XboxTLSCancelFn cancel, void* user) {
     if (!ctx || !ctx->internal || !ip || !hostname) {
         debug_tls("XboxTLS_Connect: Invalid arguments.");
         return false;
@@ -354,17 +376,17 @@ bool XboxTLS_Connect(XboxTLSContext* ctx, const char* ip, const char* hostname, 
         return false;
     }
 
-    if (connect(sock, (struct sockaddr*)&sa, sizeof(sa)) == SOCKET_ERROR) {
+    const int connectError = timeoutMs
+        ? XboxTcpConnect(sock, sa, timeoutMs, cancel, user)
+        : (connect(sock, (struct sockaddr*)&sa, sizeof(sa)) == SOCKET_ERROR ? WSAGetLastError() : 0);
+    if (connectError != 0) {
         debug_tls("connect() failed.");
-        int wsaErr = WSAGetLastError();
         char debugBuf[64];
-        sprintf(debugBuf, "WSA Error: %d", wsaErr);
+        sprintf(debugBuf, "WSA Error: %d", connectError);
         debug_tls(debugBuf);
         closesocket(sock);
         return false;
     }
-
-    ic->sock = sock;
 
     const br_hash_class* hash = XboxTLS_GetHashVTable(ctx->hashAlgo);
     if (!hash) {
@@ -379,12 +401,39 @@ bool XboxTLS_Connect(XboxTLSContext* ctx, const char* ip, const char* hostname, 
 
     br_ssl_client_init_full(&ic->sc, &ic->xc, ic->anchors, ic->anchor_count);
     br_ssl_engine_set_buffer(&ic->sc.eng, ic->iobuf, sizeof(ic->iobuf), 1);
-    br_ssl_client_reset(&ic->sc, hostname, 0);
-    br_sslio_init(&ic->ioc, &ic->sc.eng, tls_socket_read, &ic->sock, tls_socket_write, &ic->sock);
+    if (!br_ssl_client_reset(&ic->sc, hostname, 0)) {
+        debug_tls("Could not initialize TLS client.");
+        closesocket(sock);
+        return false;
+    }
+    ic->sock = sock;
+    ic->timeoutMs = timeoutMs;
+    ic->cancel = cancel;
+    ic->cancelUser = user;
+    br_sslio_init(&ic->ioc, &ic->sc.eng, tls_socket_read, ic, tls_socket_write, ic);
 
     return true;
 }
 
+bool XboxTLS_Connect(XboxTLSContext* ctx, const char* ip, const char* hostname, int port) {
+    return XboxTLS_ConnectTimed(ctx, ip, hostname, port, 0, NULL, NULL);
+}
+
+bool XboxTLS_Handshake(XboxTLSContext* ctx) {
+    XboxTLSInternal* ic = static_cast<XboxTLSInternal*>(ctx->internal);
+    ic->ioStarted = GetTickCount();
+    ic->socketError = 0;
+    if (br_sslio_flush(&ic->ioc) == 0) return true;
+    char msg[96];
+    sprintf(msg, "TLS handshake error: %d (WSA %d)",
+            br_ssl_engine_last_error(&ic->sc.eng), ic->socketError);
+    debug_tls(msg);
+    return false;
+}
+
+int XboxTLS_GetSocketError(XboxTLSContext* ctx) {
+    return static_cast<XboxTLSInternal*>(ctx->internal)->socketError;
+}
 
 
 /*
@@ -414,6 +463,8 @@ int XboxTLS_Write(XboxTLSContext* ctx, const void* buf, int len) {
 
     XboxTLSInternal* ic = (XboxTLSInternal*)ctx->internal;
 
+    ic->ioStarted = GetTickCount();
+    ic->socketError = 0;
     if (br_sslio_write_all(&ic->ioc, buf, len) < 0) {
         int err = br_ssl_engine_last_error(&ic->sc.eng);
         char msg[64];
@@ -448,6 +499,22 @@ int XboxTLS_Write(XboxTLSContext* ctx, const void* buf, int len) {
  * Returns:
  *   The number of bytes read on success, or -1 on error.
  */
+bool XboxTLS_SetIoTimeout(XboxTLSContext* ctx, unsigned int timeoutMs) {
+    if (!ctx || !ctx->internal) return false;
+    XboxTLSInternal* ic = (XboxTLSInternal*)ctx->internal;
+    if (ic->sock == INVALID_SOCKET) return false;
+    DWORD ioTimeoutMs = (timeoutMs > 0u) ? static_cast<DWORD>(timeoutMs) : 15000u;
+    if (ic->timeoutMs) {
+        ic->timeoutMs = ioTimeoutMs;
+        return true;
+    }
+    const int rc1 = setsockopt(ic->sock, SOL_SOCKET, SO_RCVTIMEO,
+                               (const char*)&ioTimeoutMs, sizeof(ioTimeoutMs));
+    const int rc2 = setsockopt(ic->sock, SOL_SOCKET, SO_SNDTIMEO,
+                               (const char*)&ioTimeoutMs, sizeof(ioTimeoutMs));
+    return (rc1 == 0 && rc2 == 0);
+}
+
 int XboxTLS_Read(XboxTLSContext* ctx, void* buf, int len) {
     if (!ctx || !ctx->internal || !buf || len <= 0) {
         debug_tls("XboxTLS_Read: Invalid arguments.");
@@ -456,11 +523,14 @@ int XboxTLS_Read(XboxTLSContext* ctx, void* buf, int len) {
 
     XboxTLSInternal* ic = (XboxTLSInternal*)ctx->internal;
 
+    ic->ioStarted = GetTickCount();
+    ic->socketError = 0;
     int r = br_sslio_read(&ic->ioc, buf, len);
     if (r <= 0) {
         int err = br_ssl_engine_last_error(&ic->sc.eng);
-        char msg[64];
-        sprintf(msg, "TLS read error code: %d", err);
+        if (ic->timeoutMs && err == 0 && ic->socketError == 0) return 0; // close_notify
+        char msg[96];
+        sprintf(msg, "TLS read error: %d (WSA %d)", err, ic->socketError);
         debug_tls(msg);
     }
 
@@ -484,7 +554,7 @@ void XboxTLS_Free(XboxTLSContext* ctx) {
     if (!ctx || !ctx->internal) return;
     XboxTLSInternal* ic = (XboxTLSInternal*)ctx->internal;
 
-    closesocket(ic->sock);
+    if (ic->sock != INVALID_SOCKET) closesocket(ic->sock);
 
     for (int i = 0; i < ic->anchor_count; ++i) {
         free((void*)ic->anchors[i].dn.data);

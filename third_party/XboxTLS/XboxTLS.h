@@ -6,7 +6,7 @@
   Overview:
   ---------
   XboxTLS provides a lightweight TLS 1.2 client implementation designed to run
-  on modded or development Xbox 360 consoles. It is built on top of BearSSL’s 
+  on modded or development Xbox 360 consoles. It is built on top of BearSSLâ€™s 
   minimal TLS and X.509 engine, using platform-specific APIs for networking 
   (Winsock/XNet) and cryptographic randomness (XeCryptRandom).
 
@@ -18,12 +18,12 @@
 
   Features:
   ---------
-    • TLS 1.2 protocol with encrypted socket communication
-    • Minimal X.509 certificate validation (trust anchor only)
-    • EC and RSA root certificate support (manual injection)
-    • SHA-256, SHA-384, SHA-512, SHA-1, SHA-224 support
-    • Works with Let’s Encrypt, Google, Cloudflare, etc.
-    • Fully static, no dynamic BearSSL dependencies
+    â€¢ TLS 1.2 protocol with encrypted socket communication
+    â€¢ Minimal X.509 certificate validation (trust anchor only)
+    â€¢ EC and RSA root certificate support (manual injection)
+    â€¢ SHA-256, SHA-384, SHA-512, SHA-1, SHA-224 support
+    â€¢ Works with Letâ€™s Encrypt, Google, Cloudflare, etc.
+    â€¢ Fully static, no dynamic BearSSL dependencies
 
   Usage Workflow:
   ---------------
@@ -37,15 +37,15 @@
 
   Notes:
   ------
-    • This library targets Xbox 360 environments.
-    • Trust anchors must be embedded manually; no system store is used.
-    • Only TLS 1.2 is supported. TLS 1.3 is not implemented yet.
+    â€¢ This library targets Xbox 360 environments.
+    â€¢ Trust anchors must be embedded manually; no system store is used.
+    â€¢ Only TLS 1.2 is supported. TLS 1.3 is not implemented yet.
 
   Author:
     Jakob Rangel (@jakobrangel)
 
   License:
-    MIT License (MIT) — see LICENSE file for details
+    MIT License (MIT) â€” see LICENSE file for details
 
  ============================================================================
 */
@@ -176,6 +176,12 @@ bool XboxTLS_AddTrustAnchor_EC(XboxTLSContext* ctx,
  * @return true on success, false on failure
  */
 bool XboxTLS_Connect(XboxTLSContext* ctx, const char* ip, const char* hostname, int port);
+typedef bool (*XboxTLSCancelFn)(void*);
+// Optional timed, cancellable TCP and TLS I/O for the Speed Test.
+bool XboxTLS_ConnectTimed(XboxTLSContext* ctx, const char* ip, const char* hostname, int port,
+                         unsigned int timeoutMs, XboxTLSCancelFn cancel, void* user);
+bool XboxTLS_Handshake(XboxTLSContext* ctx);
+int XboxTLS_GetSocketError(XboxTLSContext* ctx);
 
 /**
  * @brief Sends encrypted data over the established TLS connection.
@@ -200,6 +206,18 @@ int XboxTLS_Write(XboxTLSContext* ctx, const void* buf, int len);
  * @return Number of bytes read on success, or -1 on error
  */
 int XboxTLS_Read(XboxTLSContext* ctx, void* buf, int len);
+
+/**
+ * @brief Adjusts the receive/send timeouts (ms) of an already connected socket.
+ *
+ * Used by the Manager speed test to bound TLS handshake and body reads so the
+ * controlled download window and the B cancel respond quickly.
+ *
+ * @param ctx       TLS context after XboxTLS_Connect
+ * @param timeoutMs Timeout in milliseconds (0 = restore default 15000 ms)
+ * @return true on success, false on invalid state
+ */
+bool XboxTLS_SetIoTimeout(XboxTLSContext* ctx, unsigned int timeoutMs);
 
 /**
  * @brief Frees all resources and closes the TLS connection.

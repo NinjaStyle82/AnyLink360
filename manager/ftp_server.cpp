@@ -1,4 +1,5 @@
 #include "ftp_server.h"
+#include "manager_update.h"
 
 #include <xtl.h>
 #include <winsockx.h>
@@ -8,7 +9,7 @@
 
 namespace {
 
-const char* kRoot = "Usb0:\\";
+char   g_root[16]   = "\\";
 const int   kFtpPort = 2121;
 
 SOCKET g_listen     = INVALID_SOCKET;
@@ -67,12 +68,14 @@ bool JoinPath(const char* arg, char* out, int cap) {
     tmp[0] = '\0';
 
     if (arg && arg[0]) {
-        if ((arg[0] == 'U' || arg[0] == 'u') && arg[1] == 's' && arg[2] == 'b' && arg[3] == '0') {
-            _snprintf(tmp, sizeof(tmp) - 1, "Usb0:\\%s", (arg[4] == '/' || arg[4] == '\\') ? arg + 5 : arg + 4);
+        if ((arg[0] == 'U' || arg[0] == 'u') && arg[1] == 's' && arg[2] == 'b' && arg[3] >= '0' && arg[3] <= '3') {
+            _snprintf(tmp, sizeof(tmp) - 1, "Usb%c:\\%s", arg[3], (arg[4] == '/' || arg[4] == '\\') ? arg + 5 : arg + 4);
         } else if ((arg[0] == 'H' || arg[0] == 'h') && arg[1] == 'd' && arg[2] == 'd' && arg[3] == '1') {
             _snprintf(tmp, sizeof(tmp) - 1, "Hdd1:\\%s", (arg[4] == '/' || arg[4] == '\\') ? arg + 5 : arg + 4);
+        } else if (_strnicmp(arg, "IntMu:", 6) == 0) {
+            _snprintf(tmp, sizeof(tmp) - 1, "IntMu:\\%s", (arg[6] == '/' || arg[6] == '\\') ? arg + 7 : arg + 6);
         } else if (arg[0] == '/' || arg[0] == '\\') {
-            _snprintf(tmp, sizeof(tmp) - 1, "%s%s", kRoot, arg + 1);
+            _snprintf(tmp, sizeof(tmp) - 1, "%s%s", g_root, arg + 1);
         } else {
             _snprintf(tmp, sizeof(tmp) - 1, "%s%s", g_cwd, arg);
         }
@@ -308,7 +311,7 @@ void HandleCommand(char* line) {
             SendLine(g_ctrl, 550, "No such directory.");
         }
     } else if (!strcmp(cmd, "CDUP")) {
-        _snprintf(g_cwd, sizeof(g_cwd) - 1, "%s", kRoot);
+        _snprintf(g_cwd, sizeof(g_cwd) - 1, "%s", g_root);
         g_cwd[sizeof(g_cwd) - 1] = '\0';
         SendLine(g_ctrl, 250, "Directory changed.");
     } else if (!strcmp(cmd, "TYPE")) {
@@ -387,6 +390,52 @@ void HandleCommand(char* line) {
 void Ftp_Init() {
     if (g_inited) return;
 
+    // Raiz FTP en la misma unidad donde corre el Manager (auto-detectada);
+    // si no se conoce, elegir la primera unidad con Apps\AnyLink 360.
+    _snprintf(g_root, sizeof(g_root) - 1, "%s", "\\");
+    g_root[sizeof(g_root) - 1] = '\0';
+    char managerPath[260];
+    if (AnyLinkUpdate_GetManagerPath(managerPath, sizeof(managerPath)) && managerPath[0]) {
+        char drive[16];
+        const char* colon = strchr(managerPath, ':');
+        if (colon) {
+            size_t n = static_cast<size_t>(colon - managerPath) + 1u;
+            if (n >= 3u && n < sizeof(drive)) {
+                memcpy(drive, managerPath, n);
+                drive[n] = '\0';
+                _snprintf(g_root, sizeof(g_root) - 1, "%s\\", drive);
+                g_root[sizeof(g_root) - 1] = '\0';
+            }
+        }
+    }
+    if (strcmp(g_root, "\\") == 0) {
+        static const char* const kProbe[] = {
+            "Hdd1:\\Apps\\AnyLink 360", "Usb0:\\Apps\\AnyLink 360",
+            "Usb1:\\Apps\\AnyLink 360", "Usb2:\\Apps\\AnyLink 360",
+            "Usb3:\\Apps\\AnyLink 360", "IntMu:\\Apps\\AnyLink 360"
+        };
+        for (size_t i = 0; i < sizeof(kProbe) / sizeof(kProbe[0]); ++i) {
+            if (GetFileAttributesA(kProbe[i]) != 0xFFFFFFFFu) {
+                char drive[16];
+                const char* colon = strchr(kProbe[i], ':');
+                if (colon) {
+                    size_t n = static_cast<size_t>(colon - kProbe[i]) + 1u;
+                    if (n < sizeof(drive)) {
+                        memcpy(drive, kProbe[i], n);
+                        drive[n] = '\0';
+                        _snprintf(g_root, sizeof(g_root) - 1, "%s\\", drive);
+                        g_root[sizeof(g_root) - 1] = '\0';
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (strcmp(g_root, "\\") == 0) {
+        _snprintf(g_root, sizeof(g_root) - 1, "%s", "Usb0:\\");
+        g_root[sizeof(g_root) - 1] = '\0';
+    }
+
     XNetStartupParams xnsp;
     memset(&xnsp, 0, sizeof(xnsp));
     xnsp.cfgSizeOfStruct = sizeof(xnsp);
@@ -442,7 +491,7 @@ void Ftp_Poll() {
                 ioctlsocket(g_ctrl, FIONBIO, &nb);
                 g_lineLen = 0;
                 g_loggedIn = false;
-                _snprintf(g_cwd, sizeof(g_cwd) - 1, "%s", kRoot);
+                _snprintf(g_cwd, sizeof(g_cwd) - 1, "%s", g_root);
                 g_cwd[sizeof(g_cwd) - 1] = '\0';
                 SendLine(g_ctrl, 220, "AnyLink Manager FTP ready.");
             }

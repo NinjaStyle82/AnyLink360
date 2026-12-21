@@ -16,9 +16,14 @@ AnyLink 360 - Dashboard & Aurora Cover Art (Title ID: FFFF3601)
    Series360, XeXMenu, and any dashboard supporting Xbox 360 NXE art.
 
 2) Native Aurora RXEA .asset files (placed in `Apps\AnyLink 360 Manager\aurora_assets\`):
-   - GCFFFF3601.asset : Full Box Cover (900x600)
-   - BKFFFF3601.asset : Full Background Wallpaper (1280x720)
+   v5.0 HD (assets RGBA8 sin perdida, sin numeros de version en portada):
+   - GCFFFF3601.asset : Full Box Cover (900x600, arte 1200x800 HD)
+   - BKFFFF3601.asset : Full HD Background Wallpaper (1920x1080)
    - GLFFFF3601.asset : Game Icon (128x128) + Banner (512x128)
+   - PNG fuentes: cover_full_1200x800.png, cover_front_600x849.png,
+     background_1920x1080.png, banner_1024x256.png, icon_512x512.png/256/128/64.
+   - Icono SPA del Manager (manager/icon.png, 64x64 optimizado <16 KB)
+     incrustado en AnyLink360_Manager.xex.
 
    The Windows Setup (`AnyLink360_Installer.exe`) AND AnyLink 360 Manager itself
    automatically detect your real Aurora path from `launch.ini` (such as

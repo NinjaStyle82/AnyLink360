@@ -127,6 +127,26 @@ static void NormalizePath(const char* in, char* out, size_t outCap) {
         _snprintf(mapped, sizeof(mapped) - 1u, "Usb0:%s", p + 13);
         mapped[sizeof(mapped) - 1u] = '\0';
         p = mapped;
+    } else if (StartsWithNoCase(p, "\\Device\\Mass1")) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "Usb1:%s", p + 13);
+        mapped[sizeof(mapped) - 1u] = '\0';
+        p = mapped;
+    } else if (StartsWithNoCase(p, "\\Device\\Mass2")) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "Usb2:%s", p + 13);
+        mapped[sizeof(mapped) - 1u] = '\0';
+        p = mapped;
+    } else if (StartsWithNoCase(p, "\\Device\\Mass3")) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "Usb3:%s", p + 13);
+        mapped[sizeof(mapped) - 1u] = '\0';
+        p = mapped;
+    } else if (StartsWithNoCase(p, "\\Device\\BuiltInMuSfc")) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "IntMu:%s", p + 20);
+        mapped[sizeof(mapped) - 1u] = '\0';
+        p = mapped;
+    } else if (StartsWithNoCase(p, "\\Device\\BuiltInMuMmcStorage")) {
+        _snprintf(mapped, sizeof(mapped) - 1u, "IntMu:%s", p + 27);
+        mapped[sizeof(mapped) - 1u] = '\0';
+        p = mapped;
     } else if (StartsWithNoCase(p, "Hdd:\\")) {
         _snprintf(mapped, sizeof(mapped) - 1u, "Hdd1:%s", p + 4);
         mapped[sizeof(mapped) - 1u] = '\0';
@@ -440,16 +460,33 @@ static bool ParseManifest(char* text, Manifest& m, char* err, size_t errCap) {
 static const char* const kManagerCandidates[] = {
     "Hdd1:\\Apps\\AnyLink 360 Manager\\default.xex",
     "Usb0:\\Apps\\AnyLink 360 Manager\\default.xex",
+    "Usb1:\\Apps\\AnyLink 360 Manager\\default.xex",
+    "Usb2:\\Apps\\AnyLink 360 Manager\\default.xex",
+    "Usb3:\\Apps\\AnyLink 360 Manager\\default.xex",
     "Hdd1:\\Apps\\AnyLink 360 Manager\\AnyLink360_Manager.xex",
     "Usb0:\\Apps\\AnyLink 360 Manager\\AnyLink360_Manager.xex",
+    "Usb1:\\Apps\\AnyLink 360 Manager\\AnyLink360_Manager.xex",
+    "Usb2:\\Apps\\AnyLink 360 Manager\\AnyLink360_Manager.xex",
+    "Usb3:\\Apps\\AnyLink 360 Manager\\AnyLink360_Manager.xex",
     "Hdd1:\\Apps\\AnyLink 360\\default.xex",
     "Usb0:\\Apps\\AnyLink 360\\default.xex",
+    "Usb1:\\Apps\\AnyLink 360\\default.xex",
+    "Usb2:\\Apps\\AnyLink 360\\default.xex",
+    "Usb3:\\Apps\\AnyLink 360\\default.xex",
     "Hdd1:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
     "Usb0:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
+    "Usb1:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
+    "Usb2:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
+    "Usb3:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
     "Hdd1:\\AnyLink360_Manager.xex",
     "Usb0:\\AnyLink360_Manager.xex",
+    "Usb1:\\AnyLink360_Manager.xex",
+    "Usb2:\\AnyLink360_Manager.xex",
+    "Usb3:\\AnyLink360_Manager.xex",
     "IntMu:\\Apps\\AnyLink 360 Manager\\default.xex",
-    "IntMu:\\Apps\\AnyLink 360\\default.xex"
+    "IntMu:\\Apps\\AnyLink 360\\default.xex",
+    "IntMu:\\Apps\\AnyLink 360\\AnyLink360_Manager.xex",
+    "IntMu:\\AnyLink360_Manager.xex"
 };
 
 static bool AnsiImageToPath(ANSI_STRING_XE* s, char* out, size_t outCap) {
@@ -552,7 +589,10 @@ static bool FindPluginPathInLaunchIni(char* out, size_t outCap) {
         "Hdd:\\launch.ini",
         "Usb0:\\launch.ini",
         "Usb1:\\launch.ini",
-        "Usb:\\launch.ini"
+        "Usb2:\\launch.ini",
+        "Usb3:\\launch.ini",
+        "Usb:\\launch.ini",
+        "IntMu:\\launch.ini"
     };
     for (size_t i = 0; i < sizeof(kLaunchIniPaths) / sizeof(kLaunchIniPaths[0]); ++i) {
         char iniPath[260];
@@ -589,8 +629,12 @@ static bool FindPluginPathInPploaderIni(char* out, size_t outCap) {
     static const char* kIniPaths[] = {
         "Usb0:\\pploader.ini",
         "Usb:\\pploader.ini",
+        "Usb1:\\pploader.ini",
+        "Usb2:\\pploader.ini",
+        "Usb3:\\pploader.ini",
         "Hdd1:\\pploader.ini",
-        "Hdd:\\pploader.ini"
+        "Hdd:\\pploader.ini",
+        "IntMu:\\pploader.ini"
     };
     for (size_t i = 0; i < sizeof(kIniPaths) / sizeof(kIniPaths[0]); ++i) {
         char iniPath[260];
@@ -637,7 +681,57 @@ static bool FindPluginPathInPploaderIni(char* out, size_t outCap) {
     return false;
 }
 
+static bool GetDrivePrefix(const char* path, char* out, size_t outCap) {
+    if (!path || !out || outCap < 4u) return false;
+    out[0] = '\0';
+    const char* colon = strchr(path, ':');
+    if (!colon) return false;
+    const size_t n = static_cast<size_t>(colon - path) + 1u;
+    if (n < 2u || n >= outCap) return false;
+    for (size_t i = 0; i < n - 1u; ++i) {
+        const char c = path[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9'))) return false;
+    }
+    memcpy(out, path, n);
+    out[n] = '\0';
+    return true;
+}
+
+static bool FindPluginPathOnDrive(const char* drive, char* out, size_t outCap) {
+    if (!drive || !drive[0]) return false;
+    static const char* const kRels[] = {
+        "AnyLink360.xex",
+        "Plugins\\AnyLink360.xex",
+        "Apps\\AnyLink 360\\AnyLink360.xex",
+        "DashLaunch\\Plugins\\AnyLink360.xex",
+        "PeerPressure\\AnyLink360.xex",
+        "PeerPressure\\AnyLink360_PeerPressure.xex",
+        "AnyLink360_RGH.xex",
+        "AnyLink360_XeUnshackle.xex"
+    };
+    for (size_t i = 0; i < sizeof(kRels) / sizeof(kRels[0]); ++i) {
+        char p[260];
+        _snprintf(p, sizeof(p) - 1u, "%s\\%s", drive, kRels[i]);
+        p[sizeof(p) - 1u] = '\0';
+        if (FileExists(p)) {
+            _snprintf(out, outCap - 1u, "%s", p);
+            out[outCap - 1u] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool FindPluginPath(char* out, size_t outCap, bool preferPploader) {
+    // Prioridad: la unidad real donde esta corriendo el Manager (auto-deteccion).
+    char selfPath[260];
+    if (GetSelfPath(selfPath, sizeof(selfPath))) {
+        char drive[16];
+        if (GetDrivePrefix(selfPath, drive, sizeof(drive))) {
+            if (FindPluginPathOnDrive(drive, out, outCap)) return true;
+        }
+    }
     if (preferPploader) {
         if (FindPluginPathInPploaderIni(out, outCap)) return true;
         if (FindPluginPathInLaunchIni(out, outCap)) return true;
@@ -667,7 +761,17 @@ static bool FindPluginPath(char* out, size_t outCap, bool preferPploader) {
         "Hdd1:\\PeerPressure\\AnyLink360.xex",
         "Usb0:\\PeerPressure\\AnyLink360.xex",
         "Hdd1:\\PeerPressure\\AnyLink360_PeerPressure.xex",
-        "Usb0:\\PeerPressure\\AnyLink360_PeerPressure.xex"
+        "Usb0:\\PeerPressure\\AnyLink360_PeerPressure.xex",
+        "Usb1:\\AnyLink360.xex",
+        "Usb1:\\Plugins\\AnyLink360.xex",
+        "Usb2:\\AnyLink360.xex",
+        "Usb2:\\Plugins\\AnyLink360.xex",
+        "Usb3:\\AnyLink360.xex",
+        "Usb3:\\Plugins\\AnyLink360.xex",
+        "Usb1:\\AnyLink360_RGH.xex",
+        "Usb1:\\AnyLink360_XeUnshackle.xex",
+        "IntMu:\\AnyLink360.xex",
+        "IntMu:\\Plugins\\AnyLink360.xex"
     };
     for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i) {
         char p[260];
@@ -1286,7 +1390,11 @@ static bool FindSelfUpdateStatePath(char* out, size_t outCap) {
     }
     static const char* kStates[] = {
         "Hdd1:\\AnyLink360_update.ini",
-        "Usb0:\\AnyLink360_update.ini"
+        "Usb0:\\AnyLink360_update.ini",
+        "Usb1:\\AnyLink360_update.ini",
+        "Usb2:\\AnyLink360_update.ini",
+        "Usb3:\\AnyLink360_update.ini",
+        "IntMu:\\AnyLink360_update.ini"
     };
     for (size_t i = 0; i < sizeof(kStates) / sizeof(kStates[0]); ++i) {
         if (FileExists(kStates[i])) {

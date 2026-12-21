@@ -92,7 +92,52 @@ typedef int64_t  s64;
 #define AJ_SMT_MED()  __emit(0x7C421378)
 
 static __forceinline u32 aj_mftb32(void) { return (u32)__mftb(); }
-static __forceinline u64 aj_mftb64(void) { return (u64)__mftb(); }
+// Time Base de 64 bits monotono y seguro: los 32 bits bajos de __mftb() son
+// fiables; los altos pueden ser inexactos 4 ciclos en cada wrap de 32 bits
+// (~85.9 s a 50 MHz). Se extiende en software con CAS de 64 bits (sin locks)
+// siguiendo AmpJackTbPolicy::Extend; una muestra obsoleta nunca retrocede ni
+// incrementa el contador alto por error.
+static volatile unsigned __int64 aj_mftb64State = 0xFFFFFFFFFFFFFFFFULL;
+static __forceinline u64 aj_mftb64(void) {
+    const u32 lo = static_cast<u32>(__mftb());
+    u64 state = aj_mftb64State;
+    if (state == 0xFFFFFFFFFFFFFFFFULL) {
+        const u64 first = static_cast<u64>(lo);
+        const u64 prev = static_cast<u64>(InterlockedCompareExchange64(
+            reinterpret_cast<volatile LONG64*>(&aj_mftb64State),
+            static_cast<LONG64>(first), static_cast<LONG64>(-1LL)));
+        if (prev == 0xFFFFFFFFFFFFFFFFULL) return first;
+        state = prev;
+    }
+    for (;;) {
+        const u32 lastLo = static_cast<u32>(state);
+        const u32 hi = static_cast<u32>(state >> 32);
+        if (lo == lastLo) return state;
+        if (lo > lastLo) {
+            if ((lo - lastLo) < 0x80000000u) {
+                const u64 ns = (static_cast<u64>(hi) << 32) | lo;
+                const u64 prev = static_cast<u64>(InterlockedCompareExchange64(
+                    reinterpret_cast<volatile LONG64*>(&aj_mftb64State),
+                    static_cast<LONG64>(ns), static_cast<LONG64>(state)));
+                if (prev == state) return ns;
+                state = prev;
+                continue;
+            }
+            return state; // muestra obsoleta de la epoca anterior al wrap
+        } else {
+            if ((lastLo - lo) > 0x80000000u) {
+                const u64 ns = (static_cast<u64>(hi + 1u) << 32) | lo;
+                const u64 prev = static_cast<u64>(InterlockedCompareExchange64(
+                    reinterpret_cast<volatile LONG64*>(&aj_mftb64State),
+                    static_cast<LONG64>(ns), static_cast<LONG64>(state)));
+                if (prev == state) return ns;
+                state = prev;
+                continue;
+            }
+            return state; // muestra obsoleta de unos ticks atras
+        }
+    }
+}
 static __forceinline u16 aj_bswap16(u16 v) { return (u16)_byteswap_ushort(v); }
 static __forceinline u32 aj_bswap32(u32 v) { return (u32)_byteswap_ulong(v); }
 static __forceinline u32 aj_clz32(u32 v) { return (u32)_CountLeadingZeros((long)v); }

@@ -1,4 +1,6 @@
 #include "usb_hid.h"
+#include "anylink_time.h"
+#include "config_store.h"
 #include "usb_filter.h"
 #include "remap.h"
 #include "compat.h"
@@ -195,6 +197,11 @@ struct HidUsbSlot {
     u8    switchFull;      // Switch Pro: ya llegaron reportes 0x30 (modo completo)
     u8    switchCounter;   // contador del output report 0x01
     DWORD switchRetryMs;   // ultimo reintento de 03 30 por USB
+    u8    steamSeenState;  // Steam Controller: llego al menos un Update 0x01/0x01
+    u8    steamLizardDone; // feature report 0x81+0x87 aceptado por el mando
+    u8    flydigiV2;       // 1 = reporte Flydigi V2/Direwolf (00 14 ...)
+    u8    flydigiDiagLines; // tope 10 lineas [FLYDIGI-DIAG] por dispositivo
+    DWORD steamCfgMs;      // ultimo intento de desactivar Lizard Mode
     u16   ps5FwVersion;
     u16   lastLeftMotor;
     u16   lastRightMotor;
@@ -344,6 +351,10 @@ static volatile LONG g_workerRunning = 0;
 static volatile LONG g_shuttingDown = 0;
 static volatile LONG g_generation = 0;
 static volatile LONG g_slotLimitPending = 0;
+static volatile LONG g_flydigi2412Seen = 0;
+static volatile LONG g_flydigi2412LastDetachMs = 0;
+static volatile LONG g_flydigi2412LastReports = 0;
+static volatile LONG g_flydigi2412TransitionSeen = 0;
 static volatile LONG g_guideLatched = 0;
 static volatile LONG g_matchSeq = 0;
 static HANDLE g_workerThread = NULL;
@@ -561,7 +572,7 @@ static void SubmitInterruptIn(HidUsbSlot& s, bool fromDpc) {
         s.intTrb.length        = s.maxPkt;
         s.intTrb.flags         = 1;
         s.intTrb.callback      = reinterpret_cast<u32>(Hid_OnInterruptComplete);
-        InterlockedExchange(&s.lastSubmitMs, static_cast<LONG>(GetTickCount()));
+        InterlockedExchange(&s.lastSubmitMs, static_cast<LONG>(AnyLink_NowMs()));
         InterlockedIncrement(&s.inFlight);
         inFlightInc = true;
         if (fromDpc) {
@@ -610,7 +621,7 @@ LONG Hid_OnInterruptComplete(void* trb, LONG status) {
                     InterlockedIncrement(&s->dropped);
                 }
             }
-            InterlockedExchange(&s->lastReportMs, static_cast<LONG>(GetTickCount()));
+            InterlockedExchange(&s->lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
         } else if (status != static_cast<LONG>(0xC0000120L)) {
             // Error transitorio: no se hace I/O aqui; solo se cuenta.
             InterlockedIncrement(&s->dropped);
@@ -761,6 +772,31 @@ static void RetrySwitchProMode(HidUsbSlot& s, DWORD now) {
     SendSwitchProSubcmdUsb(s, 0x03u, 0x30u);
 }
 
+// Valve Steam Controller: desactiva Lizard Mode con Feature Reports reales.
+//  - 0x81 len 0: CLEAR_DIGITAL_MAPPINGS (quita teclado/raton emulados).
+//  - 0x87 len 6: LEFT_TRACKPAD_MODE=NONE (7), RIGHT_TRACKPAD_MODE=NONE (8).
+// El reporte de feature es de 64 bytes sin Report ID (wValue=0x0300).
+static bool SteamDisableLizard(HidUsbSlot& s) {
+    if (!s.device || s.ep0 == 0) return false;
+    if (s.vid != 0x28DEu || s.info.family != HID_FAMILY_STEAM) return false;
+
+    memset(s.ctrlData, 0, 64u);
+    s.ctrlData[0] = 0x81u; // CLEAR_DIGITAL_MAPPINGS
+    s.ctrlData[1] = 0x00u;
+    const bool ok1 = CtrlTransfer(s, 0x21u, 0x09u, 0x0300u, s.ifNum, 64u, s.ctrlData, 300);
+
+    memset(s.ctrlData, 0, 64u);
+    s.ctrlData[0] = 0x87u; // SET_SETTINGS_VALUES
+    s.ctrlData[1] = 0x06u; // 2 ajustes x 3 bytes
+    s.ctrlData[2] = 0x07u; s.ctrlData[3] = 0x00u; s.ctrlData[4] = 0x00u; // LEFT_TRACKPAD_MODE = NONE
+    s.ctrlData[5] = 0x08u; s.ctrlData[6] = 0x00u; s.ctrlData[7] = 0x00u; // RIGHT_TRACKPAD_MODE = NONE
+    const bool ok2 = CtrlTransfer(s, 0x21u, 0x09u, 0x0300u, s.ifNum, 64u, s.ctrlData, 300);
+
+    LogInfo("[HID-USB] Steam Controller (if=%u PID=0x%04X) Lizard OFF: clearMappings=%d trackpadsNone=%d.",
+            static_cast<unsigned>(s.ifNum), static_cast<unsigned>(s.pid), ok1 ? 1 : 0, ok2 ? 1 : 0);
+    return ok1 || ok2;
+}
+
 static bool RunInitSequence(HidUsbSlot& s) {
     if (!s.device) return false;
 
@@ -790,8 +826,13 @@ static bool RunInitSequence(HidUsbSlot& s) {
     }
     const u16 want = (total < sizeof(s.cfgBuf)) ? total : static_cast<u16>(sizeof(s.cfgBuf));
     if (!CtrlTransfer(s, 0x80u, 0x06u, 0x0200u, 0, want, s.cfgBuf, 1200)) {
-        SetError(s, "GET config full fallo");
-        return false;
+        // Reintento unico: algunos mandos que conmutan de modo (Flydigi,
+        // receptores 2.4G) tardan un instante en responder el config completo.
+        Sleep(15);
+        if (!CtrlTransfer(s, 0x80u, 0x06u, 0x0200u, 0, want, s.cfgBuf, 1200)) {
+            SetError(s, "GET config full fallo");
+            return false;
+        }
     }
 
     if (!ParseConfigurationForInterface(s) || s.epAddr == 0) {
@@ -873,6 +914,35 @@ static bool RunInitSequence(HidUsbSlot& s) {
                 descLen = reqLen;
             }
             parsed = Hid_ParseReportDescriptor(s.repDesc, descLen, s.info);
+        }
+        // Valve Steam Controller (cable 1102 if2 / dongle 1142 if1..4): el
+        // descriptor vendor solo declara un blob de 64 bytes. El layout real
+        // es el protocolo Valve (reporte 0x01 subtipo Update) y se decodifica
+        // con familia fija. Las interfaces de teclado/raton ya se rechazaron.
+        const bool steamIf = (s.vid == 0x28DEu) &&
+            ((s.pid == 0x1102u && s.ifNum == 2u) ||
+             (s.pid == 0x1142u && s.ifNum >= 1u && s.ifNum <= 4u));
+        if (steamIf) {
+            memset(&s.info, 0, sizeof(s.info));
+            s.info.kind = HID_KIND_GAMEPAD;
+            s.info.hasReportIds = 0;
+            s.info.family = HID_FAMILY_STEAM;
+            s.info.brand = HID_BRAND_VALVE;
+            s.info.model = HID_MODEL_STEAM_CONTROLLER;
+            s.info.protocol = HID_PROTO_GENERIC;
+            s.info.vid = s.vid;
+            s.info.pid = s.pid;
+            s.info.inputMaxBits = 64u * 8u;
+            s.info.outputMaxBits = 64u * 8u;
+            s.info.featureMaxBits = 64u * 8u;
+            s.steamSeenState = 0u;
+            s.steamLizardDone = 0u;
+            s.steamCfgMs = 0u;
+            parsed = true;
+            LogInfo("[HID-USB] slot %d: Steam Controller %s (%04X:%04X if=%u).",
+                    SlotIndex(&s), (s.pid == 0x1102u) ? "USB" : "dongle wireless",
+                    static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid),
+                    static_cast<unsigned>(s.ifNum));
         }
         // Receptores que se identifican como mando 360 con cable pero enumeran
         // la entrada por HID: el descriptor no es un gamepad estandar, el
@@ -984,7 +1054,15 @@ static bool RunInitSequence(HidUsbSlot& s) {
     }
 
     // 6b) Inicializacion por familia DESPUES de abrir los endpoints.
-    if (s.info.family == HID_FAMILY_XBOX_GIP) {
+    if (s.info.family == HID_FAMILY_STEAM) {
+        s.steamCfgMs = AnyLink_NowMs();
+        // Cable: el mando ya esta activo; desactivar Lizard de inmediato.
+        // Dongle: cada interfaz 1..4 puede estar vacia; se envia al recibir
+        // el primer reporte real de su mando (ServiceSlot).
+        if (s.pid == 0x1102u) {
+            if (SteamDisableLizard(s)) s.steamLizardDone = 1u;
+        }
+    } else if (s.info.family == HID_FAMILY_XBOX_GIP) {
         if (s.epOut != 0u) {
             static const u8 kGipOn1[5] = { 0x05u, 0x20u, 0x00u, 0x01u, 0x00u };
             static const u8 kGipOn2[6] = { 0x06u, 0x20u, 0x01u, 0x02u, 0x01u, 0x00u };
@@ -1066,7 +1144,9 @@ static bool RunInitSequence(HidUsbSlot& s) {
         memset(&s.pad, 0, sizeof(s.pad));
         s.pad.hat = 0xFF;
         s.pad.battery = 0xFF;
-        s.pad.valid = 1;
+        // Los slots vacios del dongle Steam no deben aparecer como mandos
+        // conectados: se validan al llegar el primer reporte Update.
+        s.pad.valid = (s.info.family == HID_FAMILY_STEAM) ? 0u : 1u;
     }
 
     if (s.info.kind == HID_KIND_KEYBOARD || s.info.kind == HID_KIND_MOUSE || s.info.kind == HID_KIND_MULTI) {
@@ -1078,7 +1158,7 @@ static bool RunInitSequence(HidUsbSlot& s) {
     InterlockedExchange(&s.reports, 0);
     InterlockedExchange(&s.dropped, 0);
     InterlockedExchange(&s.errors, 0);
-    InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+    InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
     InterlockedExchange(&s.lastSubmitMs, 0);
     InterlockedExchange(&s.ready, 1);
     InterlockedIncrement(&g_generation);
@@ -1091,7 +1171,7 @@ static bool RunInitSequence(HidUsbSlot& s) {
 static void ReleaseSlotOnFailure(HidUsbSlot& s) {
     InterlockedExchange(&s.ready, 0);
     InterlockedExchange(&s.cancelSent, 0);
-    s.closeStartMs = GetTickCount();
+    s.closeStartMs = AnyLink_NowMs();
     InterlockedExchange(&s.closeStage, 0);
     InterlockedExchange(&s.closeDone, 0);
     InterlockedExchange(&s.removing, 1);
@@ -1107,7 +1187,7 @@ static void AdvanceClose(HidUsbSlot& s) {
     if (InterlockedCompareExchange(&s.removing, 0, 0) == 0) return;
     if (InterlockedCompareExchange(&s.removeCompleted, 0, 0) != 0) return;
 
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     const bool timedOut = (s.closeStartMs != 0u) && ((now - s.closeStartMs) > 1500u);
     const bool callbackBusy = InterlockedCompareExchange(&s.cbDepth, 0, 0) != 0;
     const bool ctrlOrOutBusy = (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0 ||
@@ -1261,19 +1341,46 @@ static void DecodePendingReports(HidUsbSlot& s) {
                 SendInterruptOut(s, ack, 13u, 150);
             }
             InterlockedIncrement(&s.reports);
-            InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+            InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
             ++tail;
             InterlockedExchange(&s.ringTail, tail);
             continue;
         }
 
         if (s.info.kind == HID_KIND_GAMEPAD || s.info.kind == HID_KIND_MULTI) {
+            if (s.info.family == HID_FAMILY_FLYDIGI && len >= 2u) {
+                if ((data[0] == 0x00u && data[1] == 0x14u) ||
+                    (len >= 3u && data[0] == 0x04u && data[1] == 0x00u && data[2] == 0x14u)) {
+                    s.flydigiV2 = 1u;
+                } else if (data[0] == 0x04u && data[1] == 0xFEu) {
+                    s.flydigiV2 = 0u;
+                }
+            }
+            if (s.vid == 0x04B4u && s.pid == 0x2412u &&
+                Config_GetDiagVerbose() &&
+                s.flydigiDiagLines < 10u &&
+                InterlockedCompareExchange(&g_flydigi2412TransitionSeen, 0, 0) == 0) {
+                const u32 curRep = static_cast<u32>(InterlockedCompareExchange(&s.reports, 0, 0));
+                if (curRep == 0u || (curRep % 250u) == 0u) {
+                    const int slotIdx = static_cast<int>(&s - g_slots);
+                    ++s.flydigiDiagLines;
+                    LogInfo("[FLYDIGI-DIAG] 04B4:2412 slot=%d rep=%u len=%u hdr=%02X %02X %02X %02X (v2=%u, %u/10)",
+                            slotIdx, static_cast<unsigned>(curRep + 1u), static_cast<unsigned>(len),
+                            len > 0u ? data[0] : 0u, len > 1u ? data[1] : 0u,
+                            len > 2u ? data[2] : 0u, len > 3u ? data[3] : 0u,
+                            static_cast<unsigned>(s.flydigiV2),
+                            static_cast<unsigned>(s.flydigiDiagLines));
+                }
+            }
             HidPadState st;
             memset(&st, 0, sizeof(st));
             if (Hid_DecodeGamepad(s.info, data, len, st)) {
                 if (s.info.family == HID_FAMILY_SWITCH_PRO && len >= 1u &&
                     data[0] == 0x30u) {
                     s.switchFull = 1u;
+                }
+                if (s.info.family == HID_FAMILY_STEAM) {
+                    s.steamSeenState = 1u;
                 }
                 const u8 knownBatt = Hid_ExtractKnownBattery(s.vid, s.pid, s.info, data, len);
                 if (knownBatt != 0xFFu) st.battery = knownBatt;
@@ -1336,7 +1443,7 @@ static void DecodePendingReports(HidUsbSlot& s) {
         }
 
         InterlockedIncrement(&s.reports);
-        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
         ++tail;
         InterlockedExchange(&s.ringTail, tail);
     }
@@ -1430,6 +1537,19 @@ static void ServiceSlotNotifications(HidUsbSlot& s) {
         msg[159] = L'\0';
         ShowConsoleNotification(msg);
         LogInfo("[HID-USB] slot %d desconectado: %s", idx, s.name);
+        if (s.vid == 0x04B4u && s.pid == 0x2412u) {
+            const u32 reps = static_cast<u32>(InterlockedCompareExchange(&s.reports, 0, 0));
+            InterlockedExchange(&g_flydigi2412LastDetachMs, static_cast<LONG>(AnyLink_NowMs()));
+            InterlockedExchange(&g_flydigi2412LastReports, static_cast<LONG>(reps));
+            InterlockedExchange(&g_flydigi2412Seen, 1);
+            if (Config_GetDiagVerbose() &&
+                s.flydigiDiagLines < 10u &&
+                InterlockedCompareExchange(&g_flydigi2412TransitionSeen, 0, 0) == 0) {
+                ++s.flydigiDiagLines;
+                LogInfo("[FLYDIGI-DIAG] 04B4:2412 desconectado en slot=%d tras %u reportes (vigilando ciclo -> 045E:028E, %u/10).",
+                        idx, static_cast<unsigned>(reps), static_cast<unsigned>(s.flydigiDiagLines));
+            }
+        }
     }
 
     if (InterlockedExchange(&g_slotLimitPending, 0) != 0) {
@@ -1444,6 +1564,9 @@ static void ServiceSlotNotifications(HidUsbSlot& s) {
 
 static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
     if (s.rumbleDisabled != 0u) return;
+    if (s.info.family == HID_FAMILY_STEAM) return; // haptics Valve aun no soportadas; no enviar output generico
+    if (s.info.family == HID_FAMILY_FLYDIGI &&
+        InterlockedCompareExchange(&s.reports, 0, 0) == 0) return; // aun sin saber V1/V2
     if (InterlockedCompareExchange(&s.ready, 0, 0) == 0) return;
     if (InterlockedCompareExchange(&s.removing, 0, 0) != 0) return;
     if (s.info.kind != HID_KIND_GAMEPAD && s.info.kind != HID_KIND_MULTI) return;
@@ -1578,6 +1701,41 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
             sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0200u, s.ifNum, 6u, rumb, 250);
             viaStr = "CTRL";
         }
+    } else if (s.info.family == HID_FAMILY_FLYDIGI) {
+        attempted = true;
+        if (s.flydigiV2 != 0u) {
+            // Direwolf 4 V2: [00][08][00][LT][RT][00][00][00]
+            u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
+            if (s.epOut != 0u) {
+                sent = SendInterruptOut(s, rumb, 8u, 150);
+                viaStr = "INT_OUT";
+            } else {
+                sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0200u, s.ifNum, 8u, rumb, 250);
+                viaStr = "CTRL";
+            }
+        } else {
+            // Vader/Apex V1: salida HID 0x05 0x0F LT RT 0 0.
+            u8 rumb[6] = { 0x05u, 0x0Fu, left8, right8, 0x00u, 0x00u };
+            if (s.epOut != 0u) {
+                sent = SendInterruptOut(s, rumb, 6u, 150);
+                viaStr = "INT_OUT";
+            } else {
+                sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0205u, s.ifNum, 6u, rumb, 250);
+                viaStr = "CTRL";
+            }
+        }
+    } else if (Hid_IsXbox360HidPad(s.vid, s.pid) && s.epOut != 0u) {
+        // Clones 045E:028E/02B8 que enumeran por HID (Fantech WGP12, iPega):
+        // mandar LED de jugador y rumble con el protocolo XInput, para evitar
+        // que todos los LEDs queden encendidos y la vibracion no funcione.
+        attempted = true;
+        if (pl != s.lastPlayer) {
+            u8 led[3] = { 0x01u, 0x03u, static_cast<u8>(0x06u + pl) };
+            SendInterruptOut(s, led, 3u, 150);
+        }
+        u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
+        sent = SendInterruptOut(s, rumb, 8u, 150);
+        viaStr = "INT_OUT";
     } else if (s.epOut != 0u) {
         // Generic / 8BitDo / DirectInput USB gamepad fallback when an Interrupt OUT
         // endpoint is exposed. Guarded on nonzero target so initial bind never sends
@@ -1642,7 +1800,7 @@ static void ServiceSlotDs4Audio(HidUsbSlot& s) {
     short stereo[74];
     size_t got = 0u;
     if (g_audioCapture) {
-        got = g_audioCapture->ReadPcmStereo16(stereo, 74u);
+        got = g_audioCapture->ReadPcmStereo16(AUDIO_READER_DS4_USB, stereo, 74u);
     }
     if (got >= 74u) {
         for (int i = 0; i < 37; ++i) {
@@ -1696,6 +1854,12 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
         DecodePendingReports(s);
         if (s.info.family == HID_FAMILY_SWITCH_PRO)
             RetrySwitchProMode(s, now);
+        if (s.info.family == HID_FAMILY_STEAM && s.pid == 0x1142u &&
+            s.steamSeenState != 0u && s.steamLizardDone == 0u &&
+            (s.steamCfgMs == 0u || (now - s.steamCfgMs) >= 1000u)) {
+            s.steamCfgMs = now ? now : 1u;
+            if (SteamDisableLizard(s)) s.steamLizardDone = 1u;
+        }
         ServiceWatchdog(s, now);
         ServiceSlotRumble(s, now);
         ServiceSlotDs4Audio(s);
@@ -1705,7 +1869,7 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
 static void PurgeExpiredMatches();
 
 static void ServiceAllSlots() {
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     PurgeExpiredMatches();
     for (int i = 0; i < HID_USB_MAX_SLOTS; ++i) {
         __try {
@@ -1727,7 +1891,7 @@ static HidMatchEntry* ClaimMatch() {
     for (int i = 0; i < kMatchSlots; ++i) {
         if (InterlockedCompareExchange(&g_matches[i].state, HID_MATCH_WRITING, HID_MATCH_FREE) == HID_MATCH_FREE) {
             g_matches[i].seq = static_cast<u32>(InterlockedIncrement(&g_matchSeq));
-            g_matches[i].ms = GetTickCount();
+            g_matches[i].ms = AnyLink_NowMs();
             return &g_matches[i];
         }
     }
@@ -1745,7 +1909,7 @@ static void ReleaseMatch(HidMatchEntry* m) {
 }
 
 static void PurgeExpiredMatches() {
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int i = 0; i < kMatchSlots; ++i) {
         HidMatchEntry& m = g_matches[i];
         const LONG st = InterlockedCompareExchange(&m.state, 0, 0);
@@ -1758,7 +1922,7 @@ static void PurgeExpiredMatches() {
 }
 
 static bool HasFreshMatch(u16 vid, u16 pid, u8 ifNum) {
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int i = 0; i < kMatchSlots; ++i) {
         HidMatchEntry& m = g_matches[i];
         if (InterlockedCompareExchange(&m.state, 0, 0) != HID_MATCH_READY) continue;
@@ -1772,7 +1936,7 @@ static bool HasFreshMatch(u16 vid, u16 pid, u8 ifNum) {
 static HidMatchEntry* TakeMatchFor(u16 vid, u16 pid) {
     HidMatchEntry* best = NULL;
     HidMatchEntry* any = NULL;
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int i = 0; i < kMatchSlots; ++i) {
         HidMatchEntry& m = g_matches[i];
         if (InterlockedCompareExchange(&m.state, 0, 0) != HID_MATCH_READY) continue;
@@ -1883,7 +2047,7 @@ static void HidWorkerLoop() {
             ServiceAllSlots();
 
             // Log de telemetria cada 15 s si hay algun dispositivo.
-            const DWORD now = GetTickCount();
+            const DWORD now = AnyLink_NowMs();
             if (now - lastLog > 15000u) {
                 lastLog = now;
                 for (int i = 0; i < HID_USB_MAX_SLOTS; ++i) {
@@ -2144,7 +2308,7 @@ bool HidUsb_HasPendingMatch(u16 vid, u16 pid) {
 bool HidUsb_HasPendingMatchEx(u16 vid, u16 pid, bool* outAllowComposite, bool* outIsHidOrXid) {
     if (outAllowComposite) *outAllowComposite = false;
     if (outIsHidOrXid) *outIsHidOrXid = false;
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int i = 0; i < kMatchSlots; ++i) {
         HidMatchEntry& m = g_matches[i];
         if (InterlockedCompareExchange(&m.state, 0, 0) != HID_MATCH_READY) continue;
@@ -2299,6 +2463,14 @@ void HidUsb_AddDevice(void* device) {
         slot->switchFull = 0u;
         slot->switchCounter = 0u;
         slot->switchRetryMs = 0u;
+        slot->steamSeenState = 0u;
+        slot->steamLizardDone = 0u;
+        slot->flydigiV2 = 0u;
+        slot->flydigiDiagLines = 0u;
+        if (slot->vid == 0x04B4u && slot->pid == 0x2412u) {
+            InterlockedExchange(&g_flydigi2412TransitionSeen, 0);
+        }
+        slot->steamCfgMs = 0u;
         slot->ps5FwVersion = 0u;
         slot->lastLeftMotor = 0u;
         slot->lastRightMotor = 0u;
@@ -2343,7 +2515,7 @@ void HidUsb_RemoveDevice(void* device) {
         if (slot) {
             InterlockedExchange(&slot->removeRequestedByUsbd, 1);
             if (InterlockedCompareExchange(&slot->removing, 0, 0) != 0) return;
-            slot->closeStartMs = GetTickCount();
+            slot->closeStartMs = AnyLink_NowMs();
             InterlockedExchange(&slot->needInit, 0);
             InterlockedExchange(&slot->ready, 0);
             InterlockedExchange(&slot->cancelSent, 0);
@@ -2379,6 +2551,33 @@ void HidUsb_RemoveDevice(void* device) {
 
 bool HidUsb_IsDevice(void* device) {
     return FindSlotByDevice(device) != NULL || HasParkedDevice(device);
+}
+
+bool HidUsb_HasActiveVidPid(u16 vid, u16 pid) {
+    for (int i = 0; i < HID_USB_MAX_SLOTS; ++i) {
+        HidUsbSlot& s = g_slots[i];
+        if (InterlockedCompareExchange(&s.used, 0, 0) == 0) continue;
+        if (InterlockedCompareExchange(&s.removing, 0, 0) != 0) continue;
+        if (s.vid == vid && s.pid == pid) return true;
+    }
+    return false;
+}
+
+bool HidUsb_CheckRecentFlydigi2412Cycle(u32* outElapsedMs, u32* outPrevReports) {
+    if (outElapsedMs) *outElapsedMs = 0u;
+    if (outPrevReports) *outPrevReports = 0u;
+    if (InterlockedCompareExchange(&g_flydigi2412Seen, 0, 0) == 0) return false;
+    if (InterlockedCompareExchange(&g_flydigi2412TransitionSeen, 0, 0) != 0) return false;
+    const DWORD now = AnyLink_NowMs();
+    const DWORD detachMs = static_cast<DWORD>(InterlockedCompareExchange(&g_flydigi2412LastDetachMs, 0, 0));
+    const u32 elapsed = static_cast<u32>(now - detachMs);
+    if (elapsed > 30000u) return false;
+    if (InterlockedCompareExchange(&g_flydigi2412TransitionSeen, 1, 0) != 0) return false;
+    if (outElapsedMs) *outElapsedMs = elapsed;
+    if (outPrevReports) {
+        *outPrevReports = static_cast<u32>(InterlockedCompareExchange(&g_flydigi2412LastReports, 0, 0));
+    }
+    return true;
 }
 
 void HidUsb_GetStatus(HidUsbStatus& out) {
@@ -2427,6 +2626,7 @@ bool HidUsb_IsSlotGamepadReady(u32 index) {
     if (index >= static_cast<u32>(HID_USB_MAX_SLOTS)) return false;
     const HidUsbSlot& s = g_slots[index];
     if (InterlockedCompareExchange(const_cast<volatile LONG*>(&s.ready), 0, 0) == 0) return false;
+    if (s.info.family == HID_FAMILY_STEAM && s.steamSeenState == 0u) return false;
     return (s.info.kind == HID_KIND_GAMEPAD || s.info.kind == HID_KIND_MULTI);
 }
 
@@ -2553,6 +2753,8 @@ void HidUsb_NoteAudioDevice(u16, u16) {}
 void HidUsb_AddDevice(void*) {}
 void HidUsb_RemoveDevice(void*) {}
 bool HidUsb_IsDevice(void*) { return false; }
+bool HidUsb_HasActiveVidPid(u16, u16) { return false; }
+bool HidUsb_CheckRecentFlydigi2412Cycle(u32*, u32*) { return false; }
 void HidUsb_GetStatus(HidUsbStatus& out) { memset(&out, 0, sizeof(out)); }
 bool HidUsb_GetSlotStatus(u32, HidUsbStatus& out) { memset(&out, 0, sizeof(out)); return false; }
 bool HidUsb_GetGamepadState(HidPadState& out) { memset(&out, 0, sizeof(out)); return false; }

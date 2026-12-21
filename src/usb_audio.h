@@ -77,6 +77,7 @@ u8   UsbAudio_GetChannelMode();
 
 void UsbAudio_SetEnabled(bool enabled);
 bool UsbAudio_IsEnabled();
+void UsbAudio_SetDualSenseAudioEnabled(bool enabled);
 
 void UsbAudio_SetVolume(u8 volumePercent);
 u8   UsbAudio_GetVolume();

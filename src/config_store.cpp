@@ -11,6 +11,14 @@
 
 #ifdef _XBOX
 #include <xtl.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#ifdef _XBOX
 
 typedef struct _ANSI_STRING_MIN {
     USHORT Length;
@@ -120,6 +128,7 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     // encendidos antes de arrancar la consola.
     cfg.btBootGuard = true;
     cfg.btBootGuardSec = 20;
+    cfg.btHciCmdTimeoutMs = 0;
     // Audio BT (A2DP) activado por defecto (prueba en XeUnshackle/ABadAvatar).
     cfg.btAudioEnabled = true;
     cfg.ds4AudioEnabled = false; // experimental: audio jack DS4/DualSense por USB
@@ -129,6 +138,7 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     // BLE/HOGP activo por defecto: los mandos Xbox Series/One S y muchos
     // mandos modernos solo se anuncian por LE. El driver ya comprueba que el
     // adaptador soporte LE y lo desactiva solo si no es utilizable.
+    cfg.usbEthEnabled = false; // USB Ethernet (17559) apagado por defecto
     cfg.btBleEnabled = true;
     // Los mandos HID conocidos se capturan por defecto para que funcionen sin
     // tener que activar nada en el Manager. Teclado/raton y HID desconocido
@@ -142,12 +152,13 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.xinputSafeHooks = true;  // compatible con Stealth Servers por defecto
     cfg.xinputKernelHooks = true; // ruta completa; desactivar en BadUpdate
     cfg.safeMode = false;        // activar solo en consolas con cuelgues de hooks
-    cfg.overlayEnabled = true;    // overlay con combinacion de botones
+    cfg.guideQuickPanel = true;   // mini-panel rapido en el menu Guia
     cfg.language = 0;             // 0 EN por defecto
     cfg.uiTheme = 0;              // verde por defecto
     cfg.managerAdvanced = false;  // interfaz simple por defecto
     cfg.vibrationScale = 100;     // vibracion al 100 %
     cfg.impulseTriggers = true;   // gatillos de impulso activados (Xbox One/Series)
+    cfg.diagVerbose = false;      // diagnostico verboso apagado por defecto (diag_verbose=0)
     cfg.lastDeviceAddress[0] = '\0';
     cfg.savedDeviceCount = 0;
     memset(cfg.savedDevices, 0, sizeof(cfg.savedDevices));
@@ -212,35 +223,48 @@ static void EnsureNtDirConfig(const char* ntDirPath) {
     }
 }
 
-static bool MapAppsDirToNt(const char* appsDir, char* out, int outSize) {
+static bool MapAppsDirToNt(const char* appsDir, char* out, int outSize, bool useMmcForIntMu = false) {
     if (!appsDir || appsDir[0] == '\0' || !out || outSize <= 0) return false;
     const char* dev = NULL;
     const char* rest = NULL;
-    if (strncmp(appsDir, "\\\\Device\\\\", 9) == 0 ||
-        strncmp(appsDir, "\\Device\\", 8) == 0) {
+    if (_strnicmp(appsDir, "\\\\Device\\\\", 9) == 0 ||
+        _strnicmp(appsDir, "\\Device\\", 8) == 0) {
         _snprintf(out, outSize, "%s", appsDir);
         out[outSize - 1] = '\0';
         return true;
     }
-    if (strncmp(appsDir, "Hdd1:", 5) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 5; }
-    else if (strncmp(appsDir, "Hdd:", 4) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 4; }
-    else if (strncmp(appsDir, "Usb0:", 5) == 0) { dev = "\\Device\\Mass0"; rest = appsDir + 5; }
-    else if (strncmp(appsDir, "Usb1:", 5) == 0) { dev = "\\Device\\Mass1"; rest = appsDir + 5; }
-    else if (strncmp(appsDir, "Usb2:", 5) == 0) { dev = "\\Device\\Mass2"; rest = appsDir + 5; }
-    else if (strncmp(appsDir, "Usb3:", 5) == 0) { dev = "\\Device\\Mass3"; rest = appsDir + 5; }
-    else if (strncmp(appsDir, "IntMu:", 6) == 0) { dev = "\\Device\\BuiltInMuSfc"; rest = appsDir + 6; }
+    if (_strnicmp(appsDir, "Hdd1:", 5) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 5; }
+    else if (_strnicmp(appsDir, "Hdd:", 4) == 0) { dev = "\\Device\\Harddisk0\\Partition1"; rest = appsDir + 4; }
+    else if (_strnicmp(appsDir, "Usb0:", 5) == 0) { dev = "\\Device\\Mass0"; rest = appsDir + 5; }
+    else if (_strnicmp(appsDir, "Usb1:", 5) == 0) { dev = "\\Device\\Mass1"; rest = appsDir + 5; }
+    else if (_strnicmp(appsDir, "Usb2:", 5) == 0) { dev = "\\Device\\Mass2"; rest = appsDir + 5; }
+    else if (_strnicmp(appsDir, "Usb3:", 5) == 0) { dev = "\\Device\\Mass3"; rest = appsDir + 5; }
+    else if (_strnicmp(appsDir, "Usb:", 4) == 0)  { dev = "\\Device\\Mass0"; rest = appsDir + 4; }
+    else if (_strnicmp(appsDir, "IntMu:", 6) == 0) {
+        dev = useMmcForIntMu ? "\\Device\\BuiltInMuMmcStorage" : "\\Device\\BuiltInMuSfc";
+        rest = appsDir + 6;
+    }
     else return false;
-    if (rest && rest[0] == '\\') ++rest;
+    while (rest && (*rest == '\\' || *rest == '/')) ++rest;
     if (rest && rest[0] == '\0') rest = "Apps\\AnyLink 360";
     _snprintf(out, outSize, "%s\\%s", dev, rest);
     out[outSize - 1] = '\0';
+    for (int i = 0; out[i] != '\0'; ++i) {
+        if (out[i] == '/') out[i] = '\\';
+    }
     return true;
 }
 
 static int BuildConfigNtCandidates(const char* appsDir, char dirs[][260], int maxDirs) {
     int n = 0;
     char mapped[260];
-    if (MapAppsDirToNt(appsDir, mapped, sizeof(mapped)) && n < maxDirs) {
+    if (MapAppsDirToNt(appsDir, mapped, sizeof(mapped), false) && n < maxDirs) {
+        _snprintf(dirs[n], 260, "%s", mapped);
+        dirs[n][259] = '\0';
+        ++n;
+    }
+    if (appsDir && _strnicmp(appsDir, "IntMu:", 6) == 0 &&
+        MapAppsDirToNt(appsDir, mapped, sizeof(mapped), true) && n < maxDirs) {
         _snprintf(dirs[n], 260, "%s", mapped);
         dirs[n][259] = '\0';
         ++n;
@@ -379,12 +403,18 @@ bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
     }
 
     char linkBuf[32];
+    char sysLinkBuf[40];
     char devBuf[64];
     _snprintf(linkBuf, sizeof(linkBuf), "\\??\\%s", driveName);
+    _snprintf(sysLinkBuf, sizeof(sysLinkBuf), "\\System??\\%s", driveName);
     _snprintf(devBuf, sizeof(devBuf), "%s", devicePath);
 
     ANSI_STRING_MIN linkStr = { (USHORT)strlen(linkBuf), (USHORT)(strlen(linkBuf) + 1), linkBuf };
+    ANSI_STRING_MIN sysLinkStr = { (USHORT)strlen(sysLinkBuf), (USHORT)(strlen(sysLinkBuf) + 1), sysLinkBuf };
     ANSI_STRING_MIN devStr  = { (USHORT)strlen(devBuf),  (USHORT)(strlen(devBuf) + 1),  devBuf };
+    // Los plugins/hilos de sistema resuelven letras via \System??\; los titulos
+    // usan \??\. Crear ambos maximiza compatibilidad (RGH/XeUnshackle).
+    ObCreateSymbolicLink(&sysLinkStr, &devStr);
     ObCreateSymbolicLink(&linkStr, &devStr);
 
     attrs = GetFileAttributesA(rootTest);
@@ -392,7 +422,9 @@ bool EnsureSymbolicLinkMounted(const char* driveName, const char* devicePath) {
         return true;
     }
     // Si existia un symlink obsoleto o roto en boot temprano, recrearlo una vez.
+    ObDeleteSymbolicLink(&sysLinkStr);
     ObDeleteSymbolicLink(&linkStr);
+    ObCreateSymbolicLink(&sysLinkStr, &devStr);
     ObCreateSymbolicLink(&linkStr, &devStr);
 
     attrs = GetFileAttributesA(rootTest);
@@ -687,6 +719,11 @@ static void ApplyConfigLine(char* line, AnyLinkConfig& outConfig, ConfigParseSta
         outConfig.btLastCtrl = (val >= 0 && val <= 3) ? static_cast<u8>(val) : 0xFF;
     } else if (sscanf(line, "bt_last_port=%d", &val) == 1) {
         outConfig.btLastPort = (val >= 0 && val <= 15) ? static_cast<u8>(val) : 0xFF;
+    } else if (sscanf(line, "usb_eth_enabled=%d", &val) == 1) {
+        outConfig.usbEthEnabled = (val != 0);
+    } else if (sscanf(line, "bt_hci_cmd_timeout_ms=%d", &val) == 1) {
+        if (val >= 100 && val <= 10000) outConfig.btHciCmdTimeoutMs = static_cast<u16>(val);
+        else outConfig.btHciCmdTimeoutMs = 0u;
     } else if (sscanf(line, "bt_audio_enabled=%d", &val) == 1) {
         outConfig.btAudioEnabled = (val != 0);
     } else if (sscanf(line, "ds4_audio_enabled=%d", &val) == 1) {
@@ -715,8 +752,10 @@ static void ApplyConfigLine(char* line, AnyLinkConfig& outConfig, ConfigParseSta
         st.seenUsbAudioDefaultV2 = (val != 0);
     } else if (sscanf(line, "ble_default_v2=%d", &val) == 1) {
         st.seenBleDefaultV2 = (val != 0);
+    } else if (sscanf(line, "guide_quick_panel=%d", &val) == 1) {
+        outConfig.guideQuickPanel = (val != 0);
     } else if (sscanf(line, "overlay_enabled=%d", &val) == 1) {
-        outConfig.overlayEnabled = (val != 0);
+        // compatibilidad con config.ini antiguo: overlay retirado en v5.0 Fase D
     } else if (sscanf(line, "language=%d", &val) == 1) {
         outConfig.language = (val >= 0 && val <= 6) ? static_cast<u8>(val) : 0u;
     } else if (sscanf(line, "theme=%d", &val) == 1) {
@@ -727,6 +766,8 @@ static void ApplyConfigLine(char* line, AnyLinkConfig& outConfig, ConfigParseSta
         outConfig.vibrationScale = static_cast<u8>(val < 0 ? 0 : (val > 100 ? 100 : val));
     } else if (sscanf(line, "impulse_triggers=%d", &val) == 1) {
         outConfig.impulseTriggers = (val != 0);
+    } else if (sscanf(line, "diag_verbose=%d", &val) == 1) {
+        outConfig.diagVerbose = (val != 0);
     } else if (sscanf(line, "last_device=%17s", strVal) == 1) {
         _snprintf(outConfig.lastDeviceAddress, sizeof(outConfig.lastDeviceAddress), "%s", strVal);
         outConfig.lastDeviceAddress[sizeof(outConfig.lastDeviceAddress) - 1] = '\0';
@@ -808,7 +849,9 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
             ApplyConfigLine(line, outConfig, st);
         }
         fclose(f);
-    } else {
+    }
+#ifdef _XBOX
+    else {
         char* p = g_cfgNtBuf;
         while (*p) {
             char line[256];
@@ -821,6 +864,7 @@ bool LoadAnyLinkConfig(const char* appsDir, AnyLinkConfig& outConfig) {
             ApplyConfigLine(line, outConfig, st);
         }
     }
+#endif
     (void)ntLen;
     const int parsedCount = st.parsedCount;
     const bool seenHidDefaultsV2 = st.seenHidDefaultsV2;
@@ -966,6 +1010,8 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     CFG_APPEND( "auto_reconnect=%d\n", config.autoReconnect ? 1 : 0);
     CFG_APPEND( "bt_boot_guard=%d\n", config.btBootGuard ? 1 : 0);
     CFG_APPEND( "bt_boot_guard_sec=%u\n", static_cast<unsigned>(config.btBootGuardSec));
+    CFG_APPEND( "usb_eth_enabled=%d\n", config.usbEthEnabled ? 1 : 0);
+    CFG_APPEND( "bt_hci_cmd_timeout_ms=%u\n", static_cast<unsigned>(config.btHciCmdTimeoutMs));
     CFG_APPEND( "bt_ohci_rescan=%d\n", config.btOhciRescan ? 1 : 0);
     CFG_APPEND( "bt_last_ctrl=%u\n", static_cast<unsigned>(config.btLastCtrl));
     CFG_APPEND( "bt_last_port=%u\n", static_cast<unsigned>(config.btLastPort));
@@ -980,13 +1026,14 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     CFG_APPEND( "xinput_kernel_hooks=%d\n", config.xinputKernelHooks ? 1 : 0);
     CFG_APPEND( "safe_mode=%d\n", config.safeMode ? 1 : 0);
     CFG_APPEND( "hid_defaults_v2=1\n");
-    CFG_APPEND( "overlay_enabled=%d\n", config.overlayEnabled ? 1 : 0);
+    CFG_APPEND( "guide_quick_panel=%d\n", config.guideQuickPanel ? 1 : 0);
     CFG_APPEND( "language=%u\n", static_cast<unsigned>(config.language));
     CFG_APPEND( "lang_defaults_v11=1\n");
     CFG_APPEND( "theme=%u\n", static_cast<unsigned>(config.uiTheme));
     CFG_APPEND( "manager_advanced=%d\n", config.managerAdvanced ? 1 : 0);
     CFG_APPEND( "vibration_scale=%u\n", static_cast<unsigned>(config.vibrationScale));
     CFG_APPEND( "impulse_triggers=%d\n", config.impulseTriggers ? 1 : 0);
+    CFG_APPEND( "diag_verbose=%d\n", config.diagVerbose ? 1 : 0);
     CFG_APPEND( "last_device=%s\n", config.lastDeviceAddress);
 
     int saveCount = (config.savedDeviceCount < 0) ? 0 :
@@ -1060,4 +1107,61 @@ void Config_SetImpulseTriggers(bool enabled) {
 
 bool Config_GetImpulseTriggers() {
     return InterlockedCompareExchange(&g_impulseLive, 0, 0) != 0;
+}
+
+
+// ---------------------------------------------------------------------------
+// Control en caliente del microfono (volumen/mute) compartido por BT HFP y USB.
+// ---------------------------------------------------------------------------
+static volatile LONG g_micCtlVolume  = 80;
+static volatile LONG g_micCtlEnabled = 1;
+static volatile LONG g_micCtlMuted   = 0;
+
+void Config_SetMicControl(u8 volumePercent, bool enabled, bool muted) {
+    LONG v = (volumePercent > 100u) ? 100 : static_cast<LONG>(volumePercent);
+#ifdef _XBOX
+    InterlockedExchange(&g_micCtlVolume, v);
+    InterlockedExchange(&g_micCtlEnabled, enabled ? 1 : 0);
+    InterlockedExchange(&g_micCtlMuted, muted ? 1 : 0);
+#else
+    g_micCtlVolume = v;
+    g_micCtlEnabled = enabled ? 1 : 0;
+    g_micCtlMuted = muted ? 1 : 0;
+#endif
+}
+
+u8 Config_GetMicGainPercent() {
+#ifdef _XBOX
+    if (InterlockedCompareExchange(&g_micCtlEnabled, 0, 0) == 0 ||
+        InterlockedCompareExchange(&g_micCtlMuted, 0, 0) != 0) {
+        return 0u;
+    }
+    const LONG v = InterlockedCompareExchange(&g_micCtlVolume, 0, 0);
+    return static_cast<u8>((v < 0) ? 0 : ((v > 100) ? 100 : v));
+#else
+    if (!g_micCtlEnabled || g_micCtlMuted != 0) return 0u;
+    return static_cast<u8>((g_micCtlVolume < 0) ? 0 : ((g_micCtlVolume > 100) ? 100 : g_micCtlVolume));
+#endif
+}
+
+static volatile LONG g_diagVerboseLive = 0;
+
+void Config_SetDiagVerbose(bool enabled) {
+#ifdef _XBOX
+    InterlockedExchange(&g_diagVerboseLive, enabled ? 1 : 0);
+#else
+    g_diagVerboseLive = enabled ? 1 : 0;
+#endif
+}
+
+bool Config_GetDiagVerbose() {
+#ifdef _XBOX
+    return InterlockedCompareExchange(&g_diagVerboseLive, 0, 0) != 0;
+#else
+    return g_diagVerboseLive != 0;
+#endif
+}
+
+extern "C" int AnyLink_IsDiagVerbose(void) {
+    return Config_GetDiagVerbose() ? 1 : 0;
 }

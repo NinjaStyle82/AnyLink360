@@ -255,6 +255,10 @@ static const char *const AJ_FILE_ROOTS[] = {
 	"\\Device\\Harddisk0\\Partition1\\Apps\\AnyLink 360\\",
 	XF_DIR,
 	"\\Device\\Mass0\\Apps\\AnyLink 360\\",
+	"\\Device\\Mass1\\Apps\\AnyLink 360\\",
+	"\\Device\\Mass2\\Apps\\AnyLink 360\\",
+	"\\Device\\Mass3\\Apps\\AnyLink 360\\",
+	"\\Device\\BuiltInMuSfc\\Apps\\AnyLink 360\\",
 	"\\Device\\Mass0\\Plugins\\",
 };
 

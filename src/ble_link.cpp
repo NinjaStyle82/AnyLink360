@@ -40,34 +40,10 @@ static bool HciCmdAccepted(const u8* evt, u16 len) {
 void BleLink_StartScan() {
     if (!g_sendHciCmd) return;
 
-    // RTL8761BU/UB500: el escaneo legacy caduca a los ~30 s de cargar el
-    // firmware. Si el controlador soporta Extended Scan (HCI 5.x) se usa esa
-    // ruta; si no, se cae al escaneo legacy de siempre.
-    if (g_sendWait) {
-        u8 extParams[8] = {
-            0x00u,       // own address: public
-            0x00u,       // scan filter policy: accept all
-            0x01u,       // scanning PHYs: LE 1M
-            0x01u,       // active scan
-            0x60u, 0x00u,// interval 60 ms
-            0x30u, 0x00u // window 30 ms
-        };
-        u8 evt[64];
-        u16 evtLen = 0;
-        if (g_sendWait(HCI_OP_LE_SET_EXT_SCAN_PARAMS, extParams, sizeof(extParams),
-                       evt, sizeof(evt), &evtLen, 700) && HciCmdAccepted(evt, evtLen)) {
-            u8 extEnable[6] = { 0x01u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u };
-            if (g_sendWait(HCI_OP_LE_SET_EXT_SCAN_ENABLE, extEnable, sizeof(extEnable),
-                           evt, sizeof(evt), &evtLen, 700) && HciCmdAccepted(evt, evtLen)) {
-                g_extended = true;
-                g_scanning = true;
-                BleLink_Reset();
-                LogInfo("[BLE] Escaneo LE extendido activado.");
-                return;
-            }
-        }
-    }
-
+    // Legacy scan only: la conexion se abre con LE_Create_Connection legacy.
+    // Mezclar Extended Scan con conexion legacy provoca Command Disallowed en
+    // el controlador (issue #46/#48). Ademas usamos filter_duplicates=0 para
+    // recibir tanto ADV_IND (UUID 0x1812) como SCAN_RSP (nombre "Xbox ...").
     g_extended = false;
     u8 params[7];
     params[0] = 0x01u; // active scan
@@ -77,10 +53,35 @@ void BleLink_StartScan() {
     params[4] = 0x00u;
     params[5] = 0x00u; // public address
     params[6] = 0x00u; // accept all
-    g_sendHciCmd(HCI_OP_LE_SET_SCAN_PARAMS, params, sizeof(params));
 
-    u8 enable[2] = { 0x01u, 0x01u }; // enable, filter duplicates
-    g_sendHciCmd(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable));
+    u8 disable[2] = { 0x00u, 0x00u };
+    u8 enable[2]  = { 0x01u, 0x00u }; // enable, NO filter duplicates (recibir SCAN_RSP)
+
+    if (g_sendWait) {
+        u8 evt[32];
+        u16 evtLen = 0;
+        // Asegurar scan apagado antes de reconfigurar parametros (evita 0x0C).
+        g_sendWait(HCI_OP_LE_SET_SCAN_ENABLE, disable, sizeof(disable), evt, sizeof(evt), &evtLen, 800u);
+        evtLen = 0;
+        if (!g_sendWait(HCI_OP_LE_SET_SCAN_PARAMS, params, sizeof(params), evt, sizeof(evt), &evtLen, 1200u) ||
+            !HciCmdAccepted(evt, evtLen)) {
+            LogError("[BLE] LE_Set_Scan_Parameters rechazo (st=0x%02X).",
+                     static_cast<unsigned>(evtLen >= 6u ? evt[5] : 0xFFu));
+            g_scanning = false;
+            return;
+        }
+        evtLen = 0;
+        if (!g_sendWait(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable), evt, sizeof(evt), &evtLen, 1200u) ||
+            !HciCmdAccepted(evt, evtLen)) {
+            LogError("[BLE] LE_Set_Scan_Enable(1) rechazo (st=0x%02X).",
+                     static_cast<unsigned>(evtLen >= 6u ? evt[5] : 0xFFu));
+            g_scanning = false;
+            return;
+        }
+    } else {
+        g_sendHciCmd(HCI_OP_LE_SET_SCAN_PARAMS, params, sizeof(params));
+        g_sendHciCmd(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable));
+    }
     g_scanning = true;
     BleLink_Reset();
     LogInfo("[BLE] Escaneo LE legacy activado.");
@@ -88,13 +89,17 @@ void BleLink_StartScan() {
 
 void BleLink_StopScan() {
     if (!g_sendHciCmd || !g_scanning) return;
+    u8 evt[32];
+    u16 evtLen = 0;
     if (g_extended) {
         u8 enable[6] = { 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u };
-        g_sendHciCmd(HCI_OP_LE_SET_EXT_SCAN_ENABLE, enable, sizeof(enable));
+        if (g_sendWait) g_sendWait(HCI_OP_LE_SET_EXT_SCAN_ENABLE, enable, sizeof(enable), evt, sizeof(evt), &evtLen, 800u);
+        else g_sendHciCmd(HCI_OP_LE_SET_EXT_SCAN_ENABLE, enable, sizeof(enable));
         g_extended = false;
     } else {
         u8 enable[2] = { 0x00u, 0x00u };
-        g_sendHciCmd(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable));
+        if (g_sendWait) g_sendWait(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable), evt, sizeof(evt), &evtLen, 800u);
+        else g_sendHciCmd(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable));
     }
     g_scanning = false;
     LogInfo("[BLE] Escaneo LE detenido.");
@@ -124,8 +129,18 @@ static void LogAdv(const BleAdvInfo& a) {
     }
 }
 
+static bool IsInterestingBleController(const BleAdvInfo& a) {
+    if (a.hasHidService) return true;
+    if (!a.hasName || a.name[0] == '\0') return false;
+    return strstr(a.name, "Xbox") != 0 || strstr(a.name, "xbox") != 0 ||
+           strstr(a.name, "Controller") != 0 || strstr(a.name, "Gamepad") != 0 ||
+           strstr(a.name, "Flydigi") != 0 || strstr(a.name, "Vader") != 0 ||
+           strstr(a.name, "Apex") != 0 || strstr(a.name, "Steam") != 0;
+}
+
 static void UpsertFound(const BleAdvInfo& a) {
-    if (g_foundCount >= 8) return;
+    // Buscar siempre primero si ya existe para deduplicar paquetes repetidos
+    // (filter_duplicates=0) y fusionar ADV_IND + SCAN_RSP incluso con la tabla llena.
     int existing = -1;
     for (int i = 0; i < g_foundCount; ++i) {
         if (g_found[i].addrType == a.addrType &&
@@ -150,8 +165,21 @@ static void UpsertFound(const BleAdvInfo& a) {
         if (a.hasHidService) cur.hasHidService = true;
         cur.addrType = a.addrType;
         cur.rssi = a.rssi;
-    } else {
+        return;
+    }
+    if (g_foundCount < 8) {
         g_found[g_foundCount++] = a;
+        return;
+    }
+    // Si la tabla esta llena de beacons genericos y llega un mando HID/Xbox,
+    // reemplazar la primera entrada no interesante para no perder el mando.
+    if (IsInterestingBleController(a)) {
+        for (int i = 0; i < g_foundCount; ++i) {
+            if (!IsInterestingBleController(g_found[i])) {
+                g_found[i] = a;
+                return;
+            }
+        }
     }
 }
 

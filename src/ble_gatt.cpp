@@ -163,6 +163,23 @@ void BleGattClient::Start() {
     Send(pdu, static_cast<u16>(n));
 }
 
+void BleGattClient::RequestChars(u16 start) {
+    m_state = ST_FIND_CHARS;
+    m_charSearchStart = start;
+    u8 req[8];
+    const size_t n = Ble_AttBuildReadByType(req, start, m_hidEnd, 0x2803u);
+    Send(req, static_cast<u16>(n));
+}
+
+void BleGattClient::EnableNotifications() {
+    u8 req[8];
+    const u8 value[2] = { 0x01u, 0x00u }; // notifications
+    const size_t n = Ble_AttBuildWriteReq(req, m_cccdHandle, value, 2);
+    m_state = ST_FIND_CCCD;
+    m_cccdRetry = false;
+    Send(req, static_cast<u16>(n));
+}
+
 void BleGattClient::HandleReadByGroup(const u8* pdu, u16 len) {
     // opcode, entryLen, [start, end, uuid16]...
     if (len < 4) return;
@@ -205,31 +222,15 @@ void BleGattClient::HandleReadByType(const u8* pdu, u16 len) {
         off = static_cast<u16>(off + entryLen);
     }
 
-    if (m_reportValue == 0) {
-        // La respuesta puede venir truncada por el MTU: pedir el siguiente
-        // bloque de caracteristicas hasta agotar el servicio HID.
-        if (lastHandle != 0u && lastHandle < m_hidEnd) {
-            m_charSearchStart = static_cast<u16>(lastHandle + 1u);
-            u8 req[8];
-            const size_t n = Ble_AttBuildReadByType(req, m_charSearchStart, m_hidEnd, 0x2803u);
-            Send(req, static_cast<u16>(n));
-            return;
-        }
+    // Con MTU 23 solo caben ~3 caracteristicas por respuesta: seguir pidiendo
+    // hasta recorrer todo el rango HID antes de escribir el CCCD.
+    if (lastHandle != 0u && lastHandle < m_hidEnd) {
+        RequestChars(static_cast<u16>(lastHandle + 1u));
+    } else if (m_reportValue != 0u) {
+        EnableNotifications();
+    } else {
         m_state = ST_IDLE;
-        return;
     }
-
-    if (m_cccdHandle != 0) {
-        u8 req[8];
-        const u8 value[2] = { 0x01u, 0x00u }; // notifications
-        const size_t n = Ble_AttBuildWriteReq(req, m_cccdHandle, value, 2);
-        m_state = ST_FIND_CCCD;
-        m_cccdRetry = false;
-        Send(req, static_cast<u16>(n));
-        return;
-    }
-    m_state = ST_READY;
-    m_ready = true;
 }
 
 void BleGattClient::HandleReadRsp(const u8* pdu, u16 len) {
@@ -253,12 +254,12 @@ void BleGattClient::OnPdu(const u8* pdu, u16 len) {
     switch (pdu[0]) {
         case BLE_ATT_MTU_RSP:
             m_mtu = (len >= 3) ? BleReadLe16(pdu + 1) : 23;
-            m_state = ST_FIND_HID;
-            {
-                u8 req[8];
-                const size_t n = Ble_AttBuildReadByGroupType(req, 0x0001u, 0xFFFFu, 0x1812u);
-                Send(req, static_cast<u16>(n));
-            }
+            // Read By Group Type solo acepta grouping type 0x2800, no UUID
+            // 0x1812. Listar caracteristicas directamente: Report/Report Map
+            // solo existen en el servicio HID.
+            m_hidStart = 0x0001u;
+            m_hidEnd = 0xFFFFu;
+            RequestChars(m_hidStart);
             break;
         case BLE_ATT_READ_BY_GROUP_RSP:
             HandleReadByGroup(pdu, len);
@@ -280,6 +281,11 @@ void BleGattClient::OnPdu(const u8* pdu, u16 len) {
             }
             break;
         case BLE_ATT_ERROR_RSP:
+            // "Attribute Not Found" es el final normal del barrido de chars.
+            if (m_state == ST_FIND_CHARS && m_reportValue != 0u) {
+                EnableNotifications();
+                break;
+            }
             // Si falla el CCCD asumido (valueHandle+1), probar valueHandle+2
             // (algunos HOGP ponen antes el Report Reference 0x2908).
             if (m_state == ST_FIND_CCCD && !m_cccdRetry && m_reportValue != 0u) {

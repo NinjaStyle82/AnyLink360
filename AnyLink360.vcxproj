@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Release|Xbox 360">
@@ -70,7 +70,7 @@
     <ClInclude Include="src\hid_parse.h" />
     <ClInclude Include="src\lang.h" />
     <ClInclude Include="src\logger.h" />
-    <ClInclude Include="src\overlay.h" />
+    <ClInclude Include="src\guide_panel.h" />
     <ClInclude Include="src\remap.h" />
     <ClInclude Include="src\sbc_encoder.h" />
     <ClInclude Include="src\usb_bt_detector.h" />
@@ -100,16 +100,36 @@
     <ClCompile Include="src\lang.cpp" />
     <ClCompile Include="src\logger.cpp" />
     <ClCompile Include="src\main.cpp" />
-    <ClCompile Include="src\overlay.cpp" />
+    <ClCompile Include="src\guide_panel.cpp" />
     <ClCompile Include="src\remap.cpp" />
     <ClCompile Include="src\sbc_encoder.cpp" />
     <ClCompile Include="src\usb_bt_detector.cpp" />
     <ClCompile Include="src\usb_bt_driver.cpp" />
+    <ClCompile Include="src\usb_hci_core.cpp" />
+    <ClCompile Include="src\firmware_store.cpp" />
+    <ClCompile Include="src\dongle_ini.cpp" />
+    <ClCompile Include="src\bt_chipset.cpp" />
+    <ClCompile Include="src\bt_chipset_realtek.cpp" />
+    <ClCompile Include="src\bt_chipset_broadcom.cpp" />
+    <ClCompile Include="src\bt_chipset_generic_quirks.cpp" />
+    <ClCompile Include="src\bt_chipset_intel.cpp" />
+    <ClCompile Include="src\bt_chipset_mediatek.cpp" />
     <ClCompile Include="src\usb_audio.cpp" />
     <ClCompile Include="src\usb_hid.cpp" />
     <ClCompile Include="src\xinput_virtual.cpp" />
     <ClCompile Include="src\xbox_hooks.cpp" />
     <ClCompile Include="src\title_gate.cpp" />
+    <ClCompile Include="src\usb_enet\usb_enet_compat.cpp" />
+    <ClCompile Include="src\usb_enet\CNicBase.cpp" />
+    <ClCompile Include="src\usb_enet\CUsbEnet.cpp" />
+    <ClCompile Include="src\usb_enet\UsbEnet.cpp" />
+    <ClCompile Include="src\usb_enet\UsbEnetChipset.cpp" />
+    <ClCompile Include="src\usb_enet\Ax88178.cpp" />
+    <ClCompile Include="src\usb_enet\Ax88179x_178A_772D.cpp" />
+    <ClCompile Include="src\usb_enet\Rtl8153.cpp" />
+    <ClCompile Include="src\usb_enet\Utils\Utilities.cpp" />
+    <ClCompile Include="src\usb_enet_hooks.cpp" />
+    <ClCompile Include="src\usb_enet_bridge.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="AnyLink360.def" />

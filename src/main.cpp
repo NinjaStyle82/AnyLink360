@@ -1,4 +1,6 @@
-#ifdef _XBOX
+#include "anylink_time.h"
+
+#if defined(_XBOX)
 #include <xtl.h>
 #else
 #include <stdint.h>
@@ -7,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "anylink_ipc.h"
+#include "build_id.h"
 #include "logger.h"
 #include "lang.h"
 #include "remap.h"
@@ -16,15 +19,18 @@
 #include "audio_capture.h"
 #include "audio_pipeline.h"
 #include "bt_hid.h"
+#include "ble_hogp.h"
 #include "bt_stack.h"
 #include "usb_audio.h"
 #include "usb_hid.h"
 #include "xinput_virtual.h"
 #include "kbm_map.h"
-#include "overlay.h"
+#include "guide_panel.h"
 #include "xbox_hooks.h"
 #include "title_gate.h"
 #include "ampjack_bridge.h"
+#include "voice_sync.h"
+#include "usb_enet.h"
 
 #ifdef _XBOX
 typedef LONG NTSTATUS;
@@ -91,9 +97,12 @@ extern "C" {
 
 // PRUEBA DE VIDA INMEDIATA (Línea 1 de MainThread):
 // Usa directamente NtCreateFile + NtWriteFile + NtClose de xboxkrnl.exe SIN CRT ni ObCreateSymbolicLink.
-static void WriteAliveProofRaw() {
+static bool WriteAliveProofOnDevice(const char* deviceRoot) {
+    if (!deviceRoot || !deviceRoot[0]) return false;
+    char pathBuf[160];
+    _snprintf(pathBuf, sizeof(pathBuf) - 1, "%s\\AnyLink360_alive.txt", deviceRoot);
+    pathBuf[sizeof(pathBuf) - 1] = '\0';
     __try {
-        char pathBuf[] = "\\Device\\Harddisk0\\Partition1\\AnyLink360_alive.txt";
         ANSI_STRING_NT objName;
         objName.Length = static_cast<USHORT>(strlen(pathBuf));
         objName.MaximumLength = static_cast<USHORT>(objName.Length + 1);
@@ -135,9 +144,39 @@ static void WriteAliveProofRaw() {
                 &offset
             );
             NtClose(hFile);
+            return true;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // Nunca propagar una excepción desde la prueba de vida
+    }
+    return false;
+}
+
+static void WriteAliveProofRaw(void* pluginModuleHandle) {
+    const char* activeRoot = NULL;
+    char loadPath[260];
+    if (ExtractPluginLoadPath(pluginModuleHandle, loadPath, sizeof(loadPath))) {
+        if (strstr(loadPath, "Mass3")) activeRoot = "\\Device\\Mass3";
+        else if (strstr(loadPath, "Mass2")) activeRoot = "\\Device\\Mass2";
+        else if (strstr(loadPath, "Mass1")) activeRoot = "\\Device\\Mass1";
+        else if (strstr(loadPath, "Mass0")) activeRoot = "\\Device\\Mass0";
+        else if (strstr(loadPath, "Harddisk0")) activeRoot = "\\Device\\Harddisk0\\Partition1";
+        else if (strstr(loadPath, "BuiltInMuMmc")) activeRoot = "\\Device\\BuiltInMuMmcStorage";
+        else if (strstr(loadPath, "BuiltInMuSfc")) activeRoot = "\\Device\\BuiltInMuSfc";
+    }
+    static const char* const kRoots[] = {
+        "\\Device\\Harddisk0\\Partition1",
+        "\\Device\\Mass0",
+        "\\Device\\Mass1",
+        "\\Device\\Mass2",
+        "\\Device\\Mass3",
+        "\\Device\\BuiltInMuSfc",
+        "\\Device\\BuiltInMuMmcStorage"
+    };
+    if (activeRoot && WriteAliveProofOnDevice(activeRoot)) return;
+    for (unsigned int i = 0; i < sizeof(kRoots) / sizeof(kRoots[0]); ++i) {
+        if (activeRoot && strcmp(activeRoot, kRoots[i]) == 0) continue;
+        if (WriteAliveProofOnDevice(kRoots[i])) return;
     }
 }
 #endif
@@ -170,6 +209,7 @@ static const char kBuildVariantMarker[] = "ANYLINK_BUILD_VARIANT=XEUNSHACKLE";
 static const char kBuildVariantName[] = "XeUnshackle/ABadAvatar";
 #endif
 static const char kReleaseMarker[] = "ANYLINK_RELEASE_VERSION=" ANYLINK_RELEASE_VERSION_TEXT;
+static const char kBuildIdMarker[] = "ANYLINK_BUILD_ID=" ANYLINK_BUILD_ID;
 
 UsbBtDriver*            g_btDriverPtr     = NULL;
 AudioCapture*           g_audioCapturePtr = NULL;
@@ -201,9 +241,10 @@ void SafeShutdown(const char* moduleName, u32 exceptionCode, void* exceptionAddr
         g_audioCapturePtr->Shutdown();
         g_audioCapturePtr = NULL;
     }
-    Overlay_Shutdown();
+    GuidePanel_Shutdown();
     Xv_Shutdown();
     UsbAudio_Shutdown();
+    UsbEnet_Shutdown();
     if (g_btDriverPtr) {
         g_btDriverPtr->Shutdown();
         g_btDriverPtr = NULL;
@@ -329,7 +370,7 @@ static bool IsSafeModeButtonComboHeld() {
 static void UpdateTitleGate() {
     static DWORD s_nextMs = 0;
     static unsigned int s_lastId = 0;
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     if (s_nextMs != 0 && (now - s_nextMs) < 1000u) return;
     s_nextMs = now;
 
@@ -342,8 +383,10 @@ static void UpdateTitleGate() {
         }
     }
     if (titleId == 0u || titleId == s_lastId) return;
+    const unsigned int prevTitleId = s_lastId;
     s_lastId = titleId;
     InterlockedExchange(&g_currentTitleId, static_cast<LONG>(titleId));
+    AmpJack_LogTitleTransition(prevTitleId, titleId);
 
     bool excluded = false;
     bool isNew = false;
@@ -364,6 +407,8 @@ static void UpdateTitleGate() {
     }
     Xv_SetTitleEmulationAllowed(!excluded);
     Xv_SetXbox1ModeEnabled(titleId == 0xFFFE07D2u);
+    Kbm_OnTitleChanged(titleId);
+    Xv_OnTitleChanged();
     LogInfo("[TITLE] 0x%08X (nuevo=%d). Emulacion de mando: %s.",
             titleId, isNew ? 1 : 0, excluded ? "OFF (excepcion)" : "ON");
 }
@@ -392,11 +437,13 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         char logPath[260];
         _snprintf(logPath, sizeof(logPath), "%s\\AnyLink360.log", g_appsDir);
         LogInit(logPath);
-        LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI) v%s [%s] [%s] [%s]. Carpeta: %s",
+        LogInfo("AnyLink360 daemon iniciado (modo headless IPC, sin hooks XUI) v%s [%s] build=%s [%s] [%s] [%s]. Carpeta: %s",
                 ANYLINK_RELEASE_VERSION_STR,
                 kBuildVariantName,
+                ANYLINK_BUILD_ID,
                 kBuildVariantMarker,
                 kReleaseMarker,
+                kBuildIdMarker,
                 g_appsDir);
     } else {
         g_appsDir[0] = '\0';
@@ -413,6 +460,8 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     LeaveCriticalSection(&g_cfgLock);
     Config_SetVibrationScale(initCfg.vibrationScale);
     Config_SetImpulseTriggers(initCfg.impulseTriggers);
+    Config_SetMicControl(initCfg.micVolume, initCfg.micEnabled, initCfg.micMuted);
+    Config_SetDiagVerbose(initCfg.diagVerbose);
     Lang_Set(initCfg.language);
     g_uiTheme = initCfg.uiTheme;
     Kbm_Init(g_appsDir);
@@ -432,6 +481,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         ResolveModuleExport("xam.xex", 0x1CFu)); // XamGetCurrentTitleId
 
     // Deteccion de conflictos (UsbdSecPatch / BT360 / drivers HID ajenos).
+    Compat_SetActiveDir(g_appsDir);
     Compat_Scan();
     Compat_NotifyOnce();
     if (Compat_IsModuleLoaded("hidmouse.xex")) {
@@ -440,10 +490,19 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
 
     // 2. Protección anti-bootloop (boot.lock o combo LB + RB)
-    if ((hasStorage && BootLockExists(g_appsDir)) || IsSafeModeButtonComboHeld()) {
-        if (hasStorage) RemoveBootLock(g_appsDir);
-        LogError("Modo seguro activado (boot.lock previo o LB+RB). Driver USB y captura omitidos.");
-        ShowConsoleNotification(LT(LT_SAFE_MODE));
+    const bool bootLockPresent = hasStorage && BootLockExists(g_appsDir);
+    const bool safeComboHeld = IsSafeModeButtonComboHeld();
+    if (bootLockPresent || safeComboHeld) {
+        if (bootLockPresent) RemoveBootLock(g_appsDir);
+        const bool lockOnly = bootLockPresent && !safeComboHeld;
+        if (lockOnly) {
+            LogError("Modo seguro activado solo por boot.lock residual; boot.lock eliminado al instante. "
+                     "Reinicia para volver a la normalidad (driver USB/FTP omitidos en este arranque).");
+            ShowConsoleNotification(LT(LT_SAFE_MODE_AUTO));
+        } else {
+            LogError("Modo seguro activado (boot.lock previo o LB+RB). Driver USB y captura omitidos.");
+            ShowConsoleNotification(LT(LT_SAFE_MODE));
+        }
         InterlockedExchange(&g_ipcReady, 1);
         while (g_running && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
             if (g_appsDir[0] == '\0' &&
@@ -532,6 +591,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     btDriver.SetColdPort(initCfg.btLastCtrl, initCfg.btLastPort);
     // Seguridad de arranque: no tocar HCI/USB hasta que pase el logo de Xbox.
     btDriver.SetBootGuard(initCfg.btBootGuard, initCfg.btBootGuardSec);
+    btDriver.SetHciCommandTimeoutMs(initCfg.btHciCmdTimeoutMs);
 
     // La captura HID se configura ANTES de registrar el driver USBD: asi un
     // dispositivo presente en el arranque nunca se reclama si esta desactivada.
@@ -544,6 +604,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
     HidUsb_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
     BtHid_SetDs4AudioEnabled(initCfg.ds4AudioEnabled);
+    UsbAudio_SetDualSenseAudioEnabled(initCfg.ds4AudioEnabled);
+
+    // Armar el Match Ethernet antes de registrar USBD. El worker instala
+    // los hooks NIC y arranca el motor despues de la ventana de arranque.
+    UsbEnet_Initialize(initCfg.usbEthEnabled);
 
     // 2b. Inicializar modulo AmpJack solo fuera de Modo Seguro (en Modo Seguro no
     // arrancan los hilos AmpJack y no debe reclamar dispositivos USB GIP/MT76).
@@ -554,6 +619,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // 3. Registrar driver USBD Bluetooth en kernel
     if (!btDriver.Initialize()) {
         LogError("No se pudo iniciar el driver USB Bluetooth en kernel (continuando sin bloqueo).");
+    } else {
+        // El despachador USBD de AnyLink ya esta registrado: habilitar el
+        // rescaneo pasivo para un adaptador Ethernet presente desde el arranque.
+        UsbEnet_NotifyUsbdRegistered();
     }
     btDriver.SetAudioProfileMode(initCfg.audioProfileMode);
 
@@ -592,7 +661,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         LogInfo("[SAFE] Modo seguro activo: sin trampolines XInput/Guide/Overlay "
                 "ni captura MEC. USB/BT/HID y microfono siguen activos.");
         Xv_SetEnabled(false);
-        Overlay_SetEnabled(false);
+        GuidePanel_SetEnabled(false);
     } else {
         Xv_SetSafeHooks(initCfg.xinputSafeHooks);
         // Ruta kernel + XamUserBindDeviceCallback SIEMPRE activa (como BT360):
@@ -601,14 +670,15 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         Xv_SetKernelHooks(initCfg.xinputKernelHooks);
         Xv_SetEnabled(initCfg.hidInject);
         Xv_Initialize();
-        Overlay_SetEnabled(initCfg.overlayEnabled);
-        Overlay_Initialize();
+        GuidePanel_Initialize();
+        GuidePanel_SetEnabled(initCfg.guideQuickPanel);
     }
 
     if (!g_running) {
-        Overlay_Shutdown();
+        GuidePanel_Shutdown();
         Xv_Shutdown();
         UsbAudio_Shutdown();
+        UsbEnet_Shutdown();
         btDriver.Shutdown();
         AmpJack_Shutdown();
         XInputCaps_RestorePatch();
@@ -628,6 +698,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
     if (!initCfg.safeMode) {
         AmpJack_StartHooksAndThreads();
+    } else {
+        // Modo seguro omite hooks de voz: cerrar la ventana de voz para que
+        // BT-COLD/ENET-COLD no queden retenidos esperando voiceDone.
+        AmpJack_NotifyVoiceHooksEnd();
     }
 
     InterlockedExchange(&g_ipcReady, 1);
@@ -635,14 +709,14 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // Mantener boot.lock activo durante 15 s tras el arranque para que si un
     // hook o el bootanim se congela en el logo de Xbox, el proximo reinicio
     // entre automaticamente en Modo Seguro.
-    const DWORD bootDoneTick = GetTickCount();
+    const DWORD bootDoneTick = AnyLink_NowMs();
     DWORD nextStorageRetryTick = bootDoneTick + 2000u;
-    LogInfo("Inicializacion headless completada sin errores. IPC v3.1.4 lista (AnyLink 360 v4.1).");
+    LogInfo("Inicializacion headless completada sin errores. IPC v5.0 lista (AnyLink 360 v5.0).");
     ShowConsoleNotification(LT(LT_LOADED));
 
     // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetría
     while (g_running && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
-        const DWORD loopNowTick = GetTickCount();
+        const DWORD loopNowTick = AnyLink_NowMs();
         if (bootLockActive && (loopNowTick - bootDoneTick) >= 15000u) {
             RemoveBootLock(g_appsDir);
             bootLockActive = false;
@@ -665,12 +739,34 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                     LeaveCriticalSection(&g_titleLock);
                 }
                 if (g_cfgLockInit) {
+                    AnyLinkConfig lateSnap;
                     EnterCriticalSection(&g_cfgLock);
                     LoadAnyLinkConfig(g_appsDir, g_cfg);
+                    lateSnap = g_cfg;
                     LeaveCriticalSection(&g_cfgLock);
-                    Config_SetVibrationScale(g_cfg.vibrationScale);
-                    Config_SetImpulseTriggers(g_cfg.impulseTriggers);
-                    Lang_Set(g_cfg.language);
+                    Config_SetVibrationScale(lateSnap.vibrationScale);
+                    Config_SetImpulseTriggers(lateSnap.impulseTriggers);
+                    Config_SetMicControl(lateSnap.micVolume, lateSnap.micEnabled, lateSnap.micMuted);
+                    GuidePanel_SetEnabled(lateSnap.guideQuickPanel && !lateSnap.safeMode);
+                    Lang_Set(lateSnap.language);
+                    HidUsb_SetDs4AudioEnabled(lateSnap.ds4AudioEnabled);
+                    BtHid_SetDs4AudioEnabled(lateSnap.ds4AudioEnabled);
+                    UsbAudio_SetDualSenseAudioEnabled(lateSnap.ds4AudioEnabled);
+                    btDriver.SetBleEnabled(lateSnap.btBleEnabled);
+                    btDriver.SetAudioQuality(lateSnap.audioQuality);
+                    for (int si = 0; si < lateSnap.savedDeviceCount; ++si) {
+                        u8 addr[6];
+                        if (ParseBtMacString(lateSnap.savedDevices[si].macStr, addr)) {
+                            const u8 k = (lateSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
+                                ? lateSnap.savedDevices[si].kind
+                                : ClassifyBtDeviceKind(lateSnap.savedDevices[si].classOfDevice);
+                            btDriver.SetSavedDeviceMeta(addr, lateSnap.savedDevices[si].name,
+                                                        lateSnap.savedDevices[si].classOfDevice, k);
+                            if (lateSnap.savedDevices[si].hasLinkKey) {
+                                btDriver.SetStoredLinkKey(addr, lateSnap.savedDevices[si].linkKey);
+                            }
+                        }
+                    }
                 }
                 Remap_Load(g_appsDir);
             }
@@ -744,7 +840,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 // para siempre aunque el dongle ya volviera a estar sano.
                 s_autoFailCount = 0;
                 s_autoAttempts = 0;
-                s_nextAutoConnectMs = GetTickCount() + 5000u;
+                s_nextAutoConnectMs = AnyLink_NowMs() + 5000u;
             }
         }
 
@@ -753,7 +849,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         {
             if (!s_autoInit) {
                 s_autoInit = true;
-                s_nextAutoConnectMs = GetTickCount() + 10000u;
+                s_nextAutoConnectMs = AnyLink_NowMs() + 10000u;
             }
             UsbAudioRuntimeStatus ust;
             memset(&ust, 0, sizeof(ust));
@@ -771,20 +867,25 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 }
                 s_autoFailCount = 0;
                 InterlockedExchange(&g_manualAudioDisconnect, 0);
-                s_nextAutoConnectMs = GetTickCount() + 2000u;
+                s_nextAutoConnectMs = AnyLink_NowMs() + 2000u;
             }
             s_prevUsbAudioAttached = ust.attached;
 
             if (InterlockedExchange(&g_autoConnectReset, 0) != 0) {
                 s_autoFailCount = 0;
                 s_autoAttempts = 0;
-                s_nextAutoConnectMs = GetTickCount() + 15000u;
+                s_nextAutoConnectMs = AnyLink_NowMs() + 15000u;
             }
             const int connState = btDriver.GetConnectionState();
             if (connState == BT_CONN_A2DP_STREAMING) {
                 s_autoFailCount = 0;
                 InterlockedExchange(&g_manualAudioDisconnect, 0);
-            } else if (connState != BT_CONN_IDLE && connState != BT_CONN_FAILED) {
+            } else if (connState == BT_CONN_L2CAP_READY ||
+                       connState == BT_CONN_AVDTP_SIGNALING ||
+                       connState == BT_CONN_HFP_ACTIVE) {
+                // Enlace real establecido: reiniciar solo el contador de fallos.
+                // No reiniciar en ACL_PENDING (cada intento fallido de page
+                // pasaba por ahi y hacia que el backoff nunca creciera).
                 s_autoFailCount = 0;
             }
             // Con un mando BT activo se espacia el paging saliente para no bloquear
@@ -795,12 +896,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 btDriver.IsBootGuardReady() &&
                 btDriver.IsAdapterReady() && !btDriver.IsScanning() &&
                 (connState == BT_CONN_IDLE || connState == BT_CONN_FAILED)) {
-                const DWORD nowMs = GetTickCount();
+                const DWORD nowMs = AnyLink_NowMs();
                 if (static_cast<LONG>(nowMs - s_nextAutoConnectMs) >= 0) {
                     if (connState == BT_CONN_FAILED && s_autoAttempts > 0) {
                         ++s_autoFailCount;
                         if (s_autoFailCount <= 3) {
-                            LogInfo("[BT-AUTO] Reconexion sin respuesta (fallo %d); esperando antes del proximo intento.",
+                             LogInfo("[BT-AUTO] Reconexion no completada (intento %d); aplicando backoff.",
                                     static_cast<int>(s_autoFailCount));
                         }
                     }
@@ -814,8 +915,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                         if (s_autoFailCount == 1)      backoffMs = 60000u;
                         else if (s_autoFailCount == 2) backoffMs = 180000u;
                         else if (s_autoFailCount >= 3) backoffMs = 600000u;
-                        if (BtHid_GetDeviceCount() != 0u && backoffMs < 120000u) {
-                            backoffMs = 120000u;
+                        if (BtHid_GetDeviceCount() != 0u) {
+                            // Con mandos HID activos no saturar la radio con
+                            // pages de audio fallidos: enfriamiento creciente.
+                            if (s_autoFailCount >= 2) backoffMs = 600000u;
+                            else if (backoffMs < 180000u) backoffMs = 180000u;
                         }
                         s_nextAutoConnectMs = nowMs + backoffMs;
                         AnyLinkConfig cfgSnap;
@@ -859,7 +963,11 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                             if (pick < 0) {
                                 // Segundo paso: reconectar tambien mandos/teclados/raton HID
                                 // guardados que NO esten ya conectados por Bluetooth.
-                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
+                                // Round-robin para no quedar atascado en el 1er mando apagado (#36).
+                                static int s_autoHidCursor = 0;
+                                const int totalSaved = cfgSnap.savedDeviceCount;
+                                for (int step = 0; step < totalSaved; ++step) {
+                                    const int si = (s_autoHidCursor + step) % totalSaved;
                                     const SavedBtDevice& cand = cfgSnap.savedDevices[si];
                                     const u8 k = (cand.kind != BT_KIND_UNKNOWN)
                                         ? cand.kind
@@ -869,6 +977,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                                     if (BtHid_IsMacConnected(cand.macStr)) continue;
                                     pick = si;
                                     pickHid = true;
+                                    s_autoHidCursor = (si + 1) % totalSaved;
                                     break;
                                 }
                             }
@@ -927,7 +1036,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         audioCapture.PollTelemetry();
         {
             const DWORD resumeAt = static_cast<DWORD>(InterlockedCompareExchange(&g_mecResumeAtTick, 0, 0));
-            if (resumeAt != 0u && static_cast<LONG>(GetTickCount() - resumeAt) >= 0) {
+            if (resumeAt != 0u && static_cast<LONG>(AnyLink_NowMs() - resumeAt) >= 0) {
                 InterlockedExchange(&g_mecResumeAtTick, 0);
                 if (InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0 &&
                     !audioCapture.IsHookInstalled()) {
@@ -958,21 +1067,21 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             }
         }
         UsbAudio_TickPassive();
+        UsbEnet_TickPassive();
         HidUsb_TickPassive();
         AmpJack_TickPassive();
         UpdateTitleGate();
         if (!initCfg.safeMode) {
             Xv_Tick();
-            Overlay_Tick();
+            GuidePanel_Tick();
         }
 
         // Latido cada 60 s: si la consola se congela, la ultima linea del log
         // dice hasta donde llego el bucle principal y en que estado estaba el BT.
         {
-            static DWORD s_lastBeatMs = 0u;
-            const DWORD beatNow = GetTickCount();
-            if (s_lastBeatMs == 0u || (beatNow - s_lastBeatMs) >= 60000u) {
-                s_lastBeatMs = beatNow;
+            static AnyLinkHeartbeatGate s_heartbeatGate = { 0u, false };
+            const unsigned long beatNow = AnyLink_NowMs();
+            if (AnyLinkHeartbeatDue(s_heartbeatGate, beatNow, 60000u)) {
                 LogInfo("[BT] latido t=%u conn=%d ready=%d scan=%d stream=%d hid=%u ipc=%ld",
                         static_cast<unsigned>(beatNow),
                         static_cast<int>(btDriver.GetConnectionState()),
@@ -988,12 +1097,13 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
 
     InterlockedExchange(&g_ipcReady, 0);
-    // Orden seguro: detener captura MEC, Overlay, mandos virtuales y USBD
+    // Orden seguro: detener captura MEC, panel guia, mandos virtuales y USBD
     // ANTES de que AmpJack libere g_ports y sus detours XVoiced*.
     audioCapture.Shutdown();
-    Overlay_Shutdown();
+    GuidePanel_Shutdown();
     Xv_Shutdown();
     UsbAudio_Shutdown();
+    UsbEnet_Shutdown();
     btDriver.Shutdown();
     AmpJack_Shutdown();
     XInputCaps_RestorePatch();
@@ -1014,7 +1124,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 
 DWORD WINAPI AnyLinkMonitorThread(LPVOID lpParam) {
     // LÍNEA 1: Prueba de vida inmediata vía NtCreateFile/NtWriteFile ANTES de boot.lock o USBD.
-    WriteAliveProofRaw();
+    WriteAliveProofRaw(lpParam);
     LogInitEarly();
 
     DWORD excCode = 0;
@@ -1166,6 +1276,10 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetHidStatus(struct AnyLink
         for (int mi = 0; mi < KBM_MOUSE_ACTION_COUNT; ++mi) {
             outStatus->kbmMouseMap[mi] = kbmCfg.mouseMap[mi];
         }
+        outStatus->kbmSensitivityY  = kbmCfg.mouseSensitivityY;
+        outStatus->kbmSmoothing     = kbmCfg.smoothing;
+        outStatus->kbmPreset        = kbmCfg.basePreset;
+        outStatus->kbmActiveTitleId = Kbm_GetActiveTitleId();
         Remap_GetAll(outStatus->remap);
         outStatus->leftTrigger   = st.pad.leftTrigger;
         outStatus->rightTrigger  = st.pad.rightTrigger;
@@ -1191,7 +1305,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetHidStatus(struct AnyLink
             (HidUsb_GetGenericMode() ? 2u : 0u) |
             (HidUsb_GetKeyboardMouse() ? 4u : 0u) |
             (Xv_IsEnabled() ? 8u : 0u) |
-            (Overlay_IsEnabled() ? 16u : 0u));
+            (GuidePanel_IsEnabled() ? 16u : 0u));
         _snprintf(outStatus->name, sizeof(outStatus->name) - 1, "%s", st.name);
         _snprintf(outStatus->lastErrorText, sizeof(outStatus->lastErrorText) - 1, "%s", st.lastError);
         _snprintf(outStatus->conflictText, sizeof(outStatus->conflictText) - 1, "%s", Compat_GetText());
@@ -1218,6 +1332,23 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetHidStatus(struct AnyLink
                 AppendMergedHidSlot(slot, pIdx, outStatus, mergedCount, mergedPads, mergedMask);
             }
         }
+        if ((BleHogp_IsConnected() || BleHogp_IsPadReady()) && mergedCount < 4u) {
+            HidUsbStatus bleSlot;
+            memset(&bleSlot, 0, sizeof(bleSlot));
+            bleSlot.attached    = 1u;
+            bleSlot.ready       = BleHogp_IsPadReady() ? 1u : 0u;
+            bleSlot.kind        = HID_KIND_GAMEPAD;
+            bleSlot.brand       = HID_BRAND_MICROSOFT;
+            bleSlot.model       = HID_MODEL_XBOX_SERIES;
+            bleSlot.hidProtocol = HID_PROTO_XINPUT;
+            bleSlot.transport   = 2u; // Bluetooth / BLE
+            bleSlot.battery     = 0xFFu;
+            bleSlot.reports     = BleHogp_GetReportCount();
+            BleHogp_GetPadState(bleSlot.pad);
+            BleHogp_GetDisplayName(bleSlot.name);
+            const u8 pIdx = Xv_GetPlayerForSource(XV_SRC_BLE, 0u);
+            AppendMergedHidSlot(bleSlot, pIdx, outStatus, mergedCount, mergedPads, mergedMask);
+        }
         outStatus->deviceCount  = mergedCount;
         outStatus->gamepadCount = mergedPads;
         outStatus->slotsUsed    = mergedMask;
@@ -1232,7 +1363,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetHidStatus(struct AnyLink
 #endif
 }
 
-// bits: 0 captura HID, 1 generico, 2 teclado/raton, 3 inyeccion, 4 overlay
+// bits: 0 captura HID, 1 generico, 2 teclado/raton, 3 inyeccion, 4 panel guia
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetHidOptions(unsigned long mask) {
 #ifdef _XBOX
     __try {
@@ -1247,11 +1378,11 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetHidOptions(unsigned long
             g_cfg.hidGeneric       = (mask & 2u) != 0u;
             g_cfg.hidKeyboardMouse = (mask & 4u) != 0u;
             g_cfg.hidInject        = (mask & 8u) != 0u;
-            g_cfg.overlayEnabled   = (mask & 16u) != 0u;
+            g_cfg.guideQuickPanel  = (mask & 16u) != 0u;
             LeaveCriticalSection(&g_cfgLock);
             InterlockedExchange(&g_saveConfigRequested, 1);
         }
-        Overlay_SetEnabled((mask & 16u) != 0u);
+        GuidePanel_SetEnabled((mask & 16u) != 0u);
         return 1u;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -1423,6 +1554,12 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetLsToDpad() {
     return Remap_GetLsToDpad() ? 1u : 0u;
 }
 
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetGuitarMode(unsigned long enabled) {
+    Remap_SetGuitarMode(enabled != 0u);
+    InterlockedExchange(&g_saveRemapRequested, 1);
+    return 1u;
+}
+
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetVibrationScale(unsigned long percent) {
     if (percent > 100u) percent = 100u;
     Config_SetVibrationScale(static_cast<u8>(percent));
@@ -1459,12 +1596,13 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkR
     if (!outExt) return 0u;
     memset(outExt, 0, sizeof(*outExt));
     outExt->magic   = 0x524D4150u; // 'RMAP'
-    outExt->version = 1u;
+    outExt->version = 2u;
     outExt->swapAB  = Remap_GetSwapAB() ? 1u : 0u;
     for (int i = 0; i < REMAP_AXIS_COUNT; ++i) {
         outExt->axisSource[i] = Remap_GetAxisSource(static_cast<u8>(i));
         outExt->axisInvert[i] = Remap_GetAxisInvert(static_cast<u8>(i)) ? 1u : 0u;
     }
+    outExt->guitarMode = Remap_GetGuitarMode() ? 1u : 0u;
     return 1u;
 }
 
@@ -1506,6 +1644,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetDs4Audio(unsigned long e
     const bool on = (enabled != 0u);
     HidUsb_SetDs4AudioEnabled(on);
     BtHid_SetDs4AudioEnabled(on);
+    UsbAudio_SetDualSenseAudioEnabled(on);
     if (g_cfgLockInit) {
         EnterCriticalSection(&g_cfgLock);
         g_cfg.ds4AudioEnabled = on;
@@ -1570,6 +1709,53 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmMouse(unsigned long a
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_ResetKbm() {
     Kbm_Reset();
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetKbmProfiles(char* outText, unsigned long outSize) {
+#ifdef _XBOX
+    __try {
+        if (!outText || outSize < 2u || !IsMemoryAddressValid(outText)) return 0u;
+        return Kbm_BuildProfilesText(outText, static_cast<size_t>(outSize)) ? 1u : 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    if (!outText || outSize < 2u) return 0u;
+    return Kbm_BuildProfilesText(outText, static_cast<size_t>(outSize)) ? 1u : 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SaveKbmProfile(unsigned long titleId, const char* name) {
+    return Kbm_SaveTitleProfile(static_cast<unsigned int>(titleId), name) ? 1u : 0u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_LoadKbmProfile(unsigned long titleId) {
+    return Kbm_LoadTitleProfile(static_cast<unsigned int>(titleId)) ? 1u : 0u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_DeleteKbmProfile(unsigned long titleId) {
+    return Kbm_DeleteTitleProfile(static_cast<unsigned int>(titleId)) ? 1u : 0u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_DuplicateKbmProfile(unsigned long srcTitleId, unsigned long dstTitleId, const char* name) {
+    return Kbm_DuplicateTitleProfile(static_cast<unsigned int>(srcTitleId),
+                                     static_cast<unsigned int>(dstTitleId), name) ? 1u : 0u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmPreset(unsigned long preset) {
+    if (preset >= KBM_PRESET_COUNT) return 0u;
+    Kbm_SetPreset(static_cast<u8>(preset));
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmSensitivityY(unsigned long value) {
+    Kbm_SetSensitivityY(static_cast<u8>((value < 1u) ? 1u : ((value > 100u) ? 100u : value)));
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmSmoothing(unsigned long value) {
+    Kbm_SetSmoothing(static_cast<u8>((value > 100u) ? 100u : value));
     return 1u;
 }
 
@@ -1638,19 +1824,22 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_FactoryReset() {
         UsbAudio_SetVolume(snap.usbVolume);
         UsbAudio_SetMute(snap.usbMuted);
         UsbAudio_SetChannelMode(snap.usbChannelMode);
+        Config_SetMicControl(snap.micVolume, snap.micEnabled, snap.micMuted);
 
         HidUsb_SetEnabled(snap.hidEnabled);
         HidUsb_SetGenericMode(snap.hidGeneric);
         HidUsb_SetKeyboardMouse(snap.hidKeyboardMouse);
         HidUsb_SetDs4AudioEnabled(snap.ds4AudioEnabled);
         BtHid_SetDs4AudioEnabled(snap.ds4AudioEnabled);
+        UsbAudio_SetDualSenseAudioEnabled(snap.ds4AudioEnabled);
         Xv_SetSafeHooks(snap.xinputSafeHooks);
         Xv_SetEnabled(snap.hidInject);
-        Overlay_SetEnabled(snap.overlayEnabled);
+        GuidePanel_SetEnabled(snap.guideQuickPanel);
         Lang_Set(snap.language);
         if (g_btDriverPtr) {
             g_btDriverPtr->SetOhciRescanEnabled(snap.btOhciRescan);
             g_btDriverPtr->SetBleEnabled(snap.btBleEnabled);
+            g_btDriverPtr->SetHciCommandTimeoutMs(snap.btHciCmdTimeoutMs);
         }
         g_uiTheme = snap.uiTheme;
 
@@ -1712,6 +1901,54 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetStatus(struct AnyLinkIpc
         _snprintf(outStatus->hciVersionStr, sizeof(outStatus->hciVersionStr) - 1, "%s", info.hciVersionStr);
         _snprintf(outStatus->adapterMac, sizeof(outStatus->adapterMac) - 1, "%s", info.macStr);
 
+        // Diagnostico de adaptador/firmware (IPC 4.2, Fase 0).
+        outStatus->btDiagValid         = 1u;
+        outStatus->btDiagDevClass      = info.devClass;
+        outStatus->btDiagDevSubClass   = info.devSubClass;
+        outStatus->btDiagDevProtocol   = info.devProtocol;
+        outStatus->btDiagIfNum         = info.matchedInterface;
+        outStatus->btDiagAltSetting    = info.matchedAltSetting;
+        outStatus->btDiagMatchedBy     = info.matchedBy;
+        outStatus->btDiagFirmwareState = info.firmwareState;
+        outStatus->btDiagIntrAddr      = info.intrInAddr;
+        outStatus->btDiagIntrInterval  = info.intrInInterval;
+        outStatus->btDiagIntrMaxPkt    = info.intrInMaxPkt;
+        outStatus->btDiagHasBulkIn     = info.hasBulkIn ? 1u : 0u;
+        outStatus->btDiagBulkInAddr    = info.bulkInAddr;
+        outStatus->btDiagBulkInMaxPkt  = info.bulkInMaxPkt;
+        outStatus->btDiagHasBulkOut    = info.hasBulkOut ? 1u : 0u;
+        outStatus->btDiagBulkOutAddr   = info.bulkOutAddr;
+        outStatus->btDiagBulkOutMaxPkt = info.bulkOutMaxPkt;
+        outStatus->btDiagPreHciVersion = info.preHciVersion;
+        outStatus->btDiagPreLmpVersion = info.preLmpVersion;
+        outStatus->btDiagPostHciVersion = info.postHciVersion;
+        outStatus->btDiagPostLmpVersion = info.postLmpVersion;
+        outStatus->btDiagHciRevision   = info.hciRevision;
+        outStatus->btDiagManufacturerId = info.manufacturerId;
+        outStatus->btDiagLmpSubversion = info.lmpSubversion;
+        outStatus->btDiagPreHciRevision = info.preHciRevision;
+        outStatus->btDiagPreManufacturerId = info.preManufacturerId;
+        outStatus->btDiagPreLmpSubversion = info.preLmpSubversion;
+        outStatus->btDiagPostHciRevision = info.postHciRevision;
+        outStatus->btDiagPostManufacturerId = info.postManufacturerId;
+        outStatus->btDiagPostLmpSubversion = info.postLmpSubversion;
+        outStatus->btDiagQuirks        = info.quirks;
+        outStatus->btDiagDropEvents    = info.dropEvents;
+        outStatus->btDiagDropAcl       = info.dropAcl;
+        outStatus->btDiagUsbErrors     = info.usbErrors;
+        _snprintf(outStatus->btDiagFamily, sizeof(outStatus->btDiagFamily) - 1, "%s", info.chipsetFamily);
+        _snprintf(outStatus->btDiagFirmwareFile, sizeof(outStatus->btDiagFirmwareFile) - 1, "%s", info.firmwareFile);
+        _snprintf(outStatus->btDiagFirmwareConfigFile, sizeof(outStatus->btDiagFirmwareConfigFile) - 1, "%s", info.firmwareConfigFile);
+        if (info.statusText[0] != '\0') {
+            _snprintf(outStatus->btDiagStatusText, sizeof(outStatus->btDiagStatusText) - 1, "%s", info.statusText);
+        } else if (!info.usbAttached) {
+            _snprintf(outStatus->btDiagStatusText, sizeof(outStatus->btDiagStatusText) - 1, "NO ADAPTER");
+        } else {
+            _snprintf(outStatus->btDiagStatusText, sizeof(outStatus->btDiagStatusText) - 1,
+                      info.hciReady ? "READY" : "INIT");
+        }
+        _snprintf(outStatus->btDiagReasonText, sizeof(outStatus->btDiagReasonText) - 1, "%s", info.reasonText);
+
         drv->GetConnectedTargetName(outStatus->connectedName, sizeof(outStatus->connectedName));
         drv->GetConnectedTargetMac(outStatus->connectedMac, sizeof(outStatus->connectedMac));
 
@@ -1763,6 +2000,9 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetStatus(struct AnyLinkIpc
         int discCount = drv->GetDiscoveredDevices(disc, kMaxBtScanDevices);
         unsigned int outIdx = 0u;
 
+        char bleConnMac[18] = {0};
+        BleHogp_GetConnectedMac(bleConnMac);
+
         for (int i = 0; i < discCount && outIdx < ANYLINK_IPC_MAX_DEVICES; ++i) {
             AnyLinkIpcDevice& dst = outStatus->devices[outIdx++];
             _snprintf(dst.name, sizeof(dst.name) - 1, "%s", disc[i].name);
@@ -1776,7 +2016,8 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetStatus(struct AnyLinkIpc
                                   outStatus->connState != BT_CONN_IDLE &&
                                   outStatus->connState != BT_CONN_FAILED &&
                                   _stricmp(outStatus->connectedMac, disc[i].macStr) == 0) ||
-                                 BtHid_IsMacConnected(disc[i].macStr)) ? 1u : 0u;
+                                 BtHid_IsMacConnected(disc[i].macStr) ||
+                                 (bleConnMac[0] != '\0' && _stricmp(bleConnMac, disc[i].macStr) == 0)) ? 1u : 0u;
             for (int sv = 0; sv < cfgSnap.savedDeviceCount; ++sv) {
                 if (_stricmp(cfgSnap.savedDevices[sv].macStr, disc[i].macStr) == 0) {
                     dst.isSaved = 1u;
@@ -1811,7 +2052,8 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetStatus(struct AnyLinkIpc
                                   outStatus->connState != BT_CONN_IDLE &&
                                   outStatus->connState != BT_CONN_FAILED &&
                                   _stricmp(outStatus->connectedMac, cfgSnap.savedDevices[sv].macStr) == 0) ||
-                                 BtHid_IsMacConnected(cfgSnap.savedDevices[sv].macStr)) ? 1u : 0u;
+                                 BtHid_IsMacConnected(cfgSnap.savedDevices[sv].macStr) ||
+                                 (bleConnMac[0] != '\0' && _stricmp(bleConnMac, cfgSnap.savedDevices[sv].macStr) == 0)) ? 1u : 0u;
         }
 
         outStatus->deviceCount = outIdx;
@@ -2183,6 +2425,170 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetAudioProfileMode(unsigne
 #endif
 }
 
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetWirelessStatus(struct AnyLinkWirelessStatus* outStatus) {
+#ifdef _XBOX
+    __try {
+        if (!outStatus || !IsMemoryAddressValid(outStatus)) {
+            return 0u;
+        }
+        memset(outStatus, 0, sizeof(AnyLinkWirelessStatus));
+        outStatus->magic      = ANYLINK_IPC_MAGIC;
+        outStatus->version    = ANYLINK_IPC_VERSION;
+        outStatus->structSize = static_cast<unsigned int>(sizeof(AnyLinkWirelessStatus));
+
+        AmpJackWirelessStatus ws;
+        memset(&ws, 0, sizeof(ws));
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) {
+            return 0u;
+        }
+        AmpJack_GetWirelessStatus(ws);
+
+        outStatus->attached = (ws.attached != 0) ? 1u : 0u;
+        outStatus->ready = (ws.state == XA_LINK_READY) ? 1u : 0u;
+        outStatus->state = static_cast<unsigned char>(ws.state);
+        outStatus->vendorId = ws.vendorId;
+        outStatus->productId = ws.productId;
+        outStatus->xaState = ws.xaState;
+        outStatus->lastError = ws.lastError;
+        outStatus->firmwareSize = ws.firmwareSize;
+        outStatus->clients = ws.clients;
+        outStatus->controllerCount = (ws.clients > 4u) ? 4u : static_cast<unsigned char>(ws.clients);
+        if (ws.vendorId == 0u && (ws.attached || ws.state != ANYLINK_WLS_NOT_CONNECTED)) {
+            outStatus->vendorId = 0x045Eu;
+        }
+        memcpy(outStatus->mac, ws.mac, 6);
+        if (ws.firmwareFile[0]) {
+            _snprintf(outStatus->firmwareFile, sizeof(outStatus->firmwareFile) - 1u, "%s", ws.firmwareFile);
+            outStatus->firmwareFile[sizeof(outStatus->firmwareFile) - 1u] = '\0';
+        }
+        const char* stateText = "No conectado";
+        switch (outStatus->state) {
+            case ANYLINK_WLS_DETECTED:   stateText = "Detectado"; break;
+            case ANYLINK_WLS_FW_MISSING: stateText = "Firmware faltante"; break;
+            case ANYLINK_WLS_FW_ERROR:   stateText = "Error FW"; break;
+            case ANYLINK_WLS_READY:      stateText = "Listo"; break;
+            default:                     stateText = "No conectado"; break;
+        }
+        _snprintf(outStatus->stateText, sizeof(outStatus->stateText) - 1u, "%s", stateText);
+        outStatus->stateText[sizeof(outStatus->stateText) - 1u] = '\0';
+        return 1u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)outStatus;
+    return 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetUsbEnetStatus(struct AnyLinkUsbEnetStatus* outStatus) {
+#ifdef _XBOX
+    __try {
+        if (!outStatus || !IsMemoryAddressValid(outStatus)) return 0u;
+        memset(outStatus, 0, sizeof(AnyLinkUsbEnetStatus));
+        outStatus->magic      = ANYLINK_IPC_MAGIC;
+        outStatus->version    = ANYLINK_IPC_VERSION;
+        outStatus->structSize = static_cast<unsigned int>(sizeof(AnyLinkUsbEnetStatus));
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) return 0u;
+
+        bool configured = false;
+        if (g_cfgLockInit) {
+            EnterCriticalSection(&g_cfgLock);
+            configured = g_cfg.usbEthEnabled;
+            LeaveCriticalSection(&g_cfgLock);
+        }
+        UsbEnet_SetConfigured(configured);
+
+        UsbEnetRuntimeStatus st;
+        memset(&st, 0, sizeof(st));
+        UsbEnet_GetRuntimeStatus(st);
+        outStatus->enabled = st.enabled;
+        outStatus->configured = st.configured;
+        outStatus->restartRequired = st.restartRequired;
+        outStatus->attached = st.attached;
+        outStatus->linkUp = st.linkUp;
+        outStatus->fullDuplex = st.fullDuplex;
+        outStatus->state = static_cast<unsigned char>(st.state);
+        outStatus->speedMbps = st.speedMbps;
+        outStatus->vendorId = st.vendorId;
+        outStatus->productId = st.productId;
+        outStatus->linkState = st.linkState;
+        outStatus->rxBytes = st.rxBytes;
+        outStatus->txBytes = st.txBytes;
+        outStatus->rxPackets = st.rxPackets;
+        outStatus->txPackets = st.txPackets;
+        outStatus->errors = st.errors;
+        outStatus->lastError = st.lastError;
+        memcpy(outStatus->mac, st.mac, 6);
+        _snprintf(outStatus->chipset, sizeof(outStatus->chipset) - 1u, "%s", st.chipset);
+        _snprintf(outStatus->conflictFunction, sizeof(outStatus->conflictFunction) - 1u, "%s", st.conflictFunction);
+        if (st.state == ANYLINK_ENET_HOOK_CONFLICT && st.conflictFunction[0]) {
+            _snprintf(outStatus->stateText, sizeof(outStatus->stateText) - 1u,
+                      "Conflicto de hook (%s)", st.conflictFunction);
+        } else {
+            _snprintf(outStatus->stateText, sizeof(outStatus->stateText) - 1u, "%s", st.stateText);
+        }
+        outStatus->stateText[sizeof(outStatus->stateText) - 1u] = '\0';
+        outStatus->chipset[sizeof(outStatus->chipset) - 1u] = '\0';
+        outStatus->conflictFunction[sizeof(outStatus->conflictFunction) - 1u] = '\0';
+        return 1u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)outStatus;
+    return 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetUsbEthEnabled(unsigned long enabled) {
+#ifdef _XBOX
+    __try {
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) return 0u;
+        const bool on = (enabled != 0u);
+        if (g_cfgLockInit) {
+            EnterCriticalSection(&g_cfgLock);
+            g_cfg.usbEthEnabled = on;
+            LeaveCriticalSection(&g_cfgLock);
+            InterlockedExchange(&g_saveConfigRequested, 1);
+        }
+        UsbEnet_SetConfigured(on); // se aplica en el proximo reinicio
+        return 1u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)enabled;
+    return 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_ReloadFirmware(
+    const char* hintAppsDir, char* outFoundPath, unsigned long outSize) {
+#ifdef _XBOX
+    __try {
+        if (InterlockedCompareExchange(&g_ipcReady, 0, 0) == 0) return 0u;
+        if (outFoundPath && outSize > 0u) {
+            if (!IsMemoryAddressValid(outFoundPath)) return 0u;
+            outFoundPath[0] = '\0';
+        }
+        const char* safeHint = NULL;
+        if (hintAppsDir && IsMemoryAddressValid(hintAppsDir) && hintAppsDir[0] != '\0') {
+            safeHint = hintAppsDir;
+        }
+        if (!g_btDriverPtr) return 0u;
+        return g_btDriverPtr->ReloadFirmware(safeHint, outFoundPath, static_cast<size_t>(outSize)) ? 1u : 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)hintAppsDir;
+    (void)outFoundPath;
+    (void)outSize;
+    return 0u;
+#endif
+}
+
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetUsbAudioStatus(struct AnyLinkUsbAudioStatus* outStatus) {
 #ifdef _XBOX
     __try {
@@ -2315,7 +2721,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
         // On RGH MEC remains registered cleanly without concurrent teardown races.
         if (g_audioCapturePtr && InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0) {
             g_audioCapturePtr->Shutdown();
-            const DWORD resumeTick = GetTickCount() + 6200u;
+            const DWORD resumeTick = AnyLink_NowMs() + 6200u;
             InterlockedExchange(&g_mecResumeAtTick, static_cast<LONG>(resumeTick ? resumeTick : 1u));
         }
         Sleep(250);
@@ -2327,6 +2733,48 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
         return 0u;
     }
 #else
+    return 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetMicControl(unsigned long volumePercent, unsigned long muted) {
+#ifdef _XBOX
+    __try {
+        u8 vol = (volumePercent > 100u) ? 100u : static_cast<u8>(volumePercent);
+        const bool isMuted = (muted != 0u);
+        bool micEnabled = true;
+        if (g_cfgLockInit) {
+            EnterCriticalSection(&g_cfgLock);
+            g_cfg.micVolume = vol;
+            g_cfg.micMuted = isMuted;
+            micEnabled = g_cfg.micEnabled;
+            LeaveCriticalSection(&g_cfgLock);
+            InterlockedExchange(&g_saveConfigRequested, 1);
+        }
+        Config_SetMicControl(vol, micEnabled, isMuted);
+        return 1u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)volumePercent; (void)muted;
+    return 0u;
+#endif
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_DisconnectControllerMac(const char* macStr) {
+#ifdef _XBOX
+    __try {
+        if (!macStr || !IsMemoryAddressValid(macStr) || macStr[0] == '\0' || !g_btDriverPtr) {
+            return 0u;
+        }
+        g_btDriverPtr->DisconnectControllerByMac(macStr);
+        return 1u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#else
+    (void)macStr;
     return 0u;
 #endif
 }

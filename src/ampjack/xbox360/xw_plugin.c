@@ -44,6 +44,7 @@
 #include "settings_360.h"
 #include "rumble_360.h"
 #include "xw_priv.h"
+#include "../../bt_xw_filter.h"
 
 /* development-only switches: never in a release build */
 #if !defined(XW_DEV) && (defined(XW_STAGED) || defined(XW_NO_AUTH) || XW_SLOT)
@@ -191,6 +192,12 @@ static int ports_free(void)
 	return n;
 }
 
+#ifdef __cplusplus
+extern "C" int AnyLink_IsDiagVerbose(void);
+#else
+int AnyLink_IsDiagVerbose(void);
+#endif
+
 u32 xw_bridge_match(const u8 *ifdesc, const u8 *devdesc)
 {
 	if (!g_xw_ready || !g_ports)
@@ -210,7 +217,22 @@ u32 xw_bridge_match(const u8 *ifdesc, const u8 *devdesc)
 	}
 	g_offered_vid = (u16)(devdesc[8] | devdesc[9] << 8);
 	g_offered_pid = (u16)(devdesc[10] | devdesc[11] << 8);
-	xa_log("usb: GIP controller %04x:%04x offered\n", g_offered_vid, g_offered_pid);
+	if (AnyLink_IsDiagVerbose()) {
+		if (ifdesc && ifdesc[1] == 4) {
+			xa_log("usb: GIP controller %04x:%04x offered (devCls=%02x/%02x/%02x if=%u ifCls=%02x/%02x/%02x)%s\n",
+			       g_offered_vid, g_offered_pid,
+			       devdesc[4], devdesc[5], devdesc[6],
+			       ifdesc[2], ifdesc[5], ifdesc[6], ifdesc[7],
+			       g_offered_vid == 0x1532 ? " [RAZER-DIAG]" : "");
+		} else {
+			xa_log("usb: GIP controller %04x:%04x offered (devCls=%02x/%02x/%02x if=none)%s\n",
+			       g_offered_vid, g_offered_pid,
+			       devdesc[4], devdesc[5], devdesc[6],
+			       g_offered_vid == 0x1532 ? " [RAZER-DIAG]" : "");
+		}
+	} else {
+		xa_log("usb: GIP controller %04x:%04x offered\n", g_offered_vid, g_offered_pid);
+	}
 	if (!ports_free()) {
 		g_xw.declined++;
 		g_notify_full = 1;
@@ -446,8 +468,16 @@ void xw_bridge_add_device(void *node)
 	}
 	find_audio_endpoints(p, node, ed_in);
 	p->open_status[2] = usbd.open_default_endpoint(node, &p->ctrl.c);
-	xa_log("usb: port %d: device %08x, default endpoint %08x\n", idx, (u32)node,
-	       (u32)p->open_status[2]);
+	if (AnyLink_IsDiagVerbose()) {
+		xa_log("usb: port %d: device %08x (%04x:%04x if=0 epIn=%02x/%u epOut=%02x/%u), default endpoint %08x%s\n",
+		       idx, (u32)node, p->vid, p->pid,
+		       p->ep_in, p->max_in, p->ep_out, p->max_out,
+		       (u32)p->open_status[2],
+		       p->vid == 0x1532 ? " [RAZER-DIAG]" : "");
+	} else {
+		xa_log("usb: port %d: device %08x, default endpoint %08x\n", idx, (u32)node,
+		       (u32)p->open_status[2]);
+	}
 	if (p->open_status[2] < 0)
 		return;
 	p->setup_step = SETUP_CONFIG;
@@ -1966,45 +1996,42 @@ static int any_port_used(void)
 	return ports_free() != PORTS;
 }
 
-static void rescan_on_usbd_dpc(void *context)
+	static void rescan_on_usbd_dpc(void *context)
 {
 	pResetAllUnrecognized(context);
+}
+
+static bool xw_usbd_rescan_blocked(void)
+{
+	return Aj_UsbdRescanBlocked() != 0;
 }
 
 static void *find_unrecognized_device(void)
 {
 	if (!pUsbdGetDeviceDescriptor)
 		return NULL;
+	if (xw_usbd_rescan_blocked())
+		return NULL;
 	for (int i = 0; i < K_UNRECOGNIZED_COUNT; i++) {
 		void *node = *(void *volatile *)(K_UNRECOGNIZED + i * 8);
 		const u8 *dd;
 		u8 devClass;
-		u16 vid, pid;
-		bool isMt76, isKnownMsGip, isKnownGipVid;
+		u16 vid;
 
 		if (!node || !MmIsAddressValid(node))
 			continue;
 		dd = pUsbdGetDeviceDescriptor(node);
 		if (!dd || !MmIsAddressValid((PVOID)dd) || dd[0] < 18 || dd[1] != 1)
 			continue;
-		devClass = dd[4];
-		if (devClass == 0x08u || devClass == 0x09u || devClass == 0xE0u ||
-		    devClass == 0x01u || devClass == 0x03u)
-			continue;
 		vid = (u16)(dd[8] | ((u16)dd[9] << 8));
-		pid = (u16)(dd[10] | ((u16)dd[11] << 8));
-		isMt76 = (vid == 0x045Eu && (pid == 0x02FEu || pid == 0x02E6u));
-		isKnownMsGip = (vid == 0x045Eu &&
-				(pid == 0x02DDu || pid == 0x02E3u || pid == 0x02EAu ||
-				 pid == 0x0B00u || pid == 0x0B12u || pid == 0x0B13u ||
-				 pid == 0x0B20u || pid == 0x0B22u));
-		isKnownGipVid = (vid == 0x1532u || vid == 0x20D6u || vid == 0x24C6u ||
-				 vid == 0x0E6Fu || vid == 0x0F0Du || vid == 0x2E95u ||
-				 vid == 0x3537u || vid == 0x10F5u);
-		/* Never trigger global USBD rescan on generic vendor class 0xFF (matches
-		 * Phat Xbox 360 external Wi-Fi adapters and non-controller USB devices). */
-		if (isKnownMsGip || isMt76 || isKnownGipVid)
-			return node;
+		if (!BtXwRescanPolicy::IsMicrosoftVid(vid))
+			continue;
+		devClass = dd[4];
+		/* Exclusivo hardware Microsoft (VID 0x045E) y nunca storage/hub/BT/
+		 * audio/HID: jamas re-ofrecer nodos de terceros por lista global. */
+		if (!BtXwRescanPolicy::ShouldConsiderUnrecognized(vid, devClass))
+			continue;
+		return node;
 	}
 	return NULL;
 }
@@ -2048,10 +2075,16 @@ static void wait_for_title_switch(void)
 static void grab_present_controllers(void)
 {
 	u32 matches = g_xw.match_calls;
-	void *node = find_unrecognized_device();
+	void *node;
 	u8 *rescan_ctx;
 	volatile s32 *done;
 	unsigned int ms;
+
+	if (xw_usbd_rescan_blocked()) {
+		xa_log("xw: rescan USBD omitido: BT/ENET en frio, recovery o gestionado\n");
+		return;
+	}
+	node = find_unrecognized_device();
 
 	if (!node) {
 		xa_log("xw: no device waiting in the unrecognized list\n");
@@ -2065,10 +2098,15 @@ static void grab_present_controllers(void)
 	rescan_ctx = (u8 *)aj_calloc(1, RESCAN_CTX_SIZE);
 	if (!rescan_ctx)
 		return;
+	if (xw_usbd_rescan_blocked()) {
+		xa_log("xw: rescan USBD omitido antes de ejecutar (BT/ENET activo)\n");
+		aj_free(rescan_ctx);
+		return;
+	}
 	done = (volatile s32 *)(rescan_ctx + RESCAN_EVENT + 4);
 	KeInitializeEvent((KEVENT *)(rescan_ctx + RESCAN_EVENT), 0, 0);
 	BARRIER();
-	xa_log("xw: unrecognized device present (node %08x): asking Usbd to offer it again\n",
+	xa_log("xw: dispositivo Microsoft 0x045E no reconocido presente (node %08x): asking Usbd to offer it again\n",
 	       (u32)node);
 	xa_usbd_run(rescan_on_usbd_dpc, rescan_ctx);
 	for (ms = 0; ms < RESCAN_WAIT_MS && !*done; ms += 10)

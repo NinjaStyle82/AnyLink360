@@ -1,0 +1,871 @@
+// Host regression tests for AnyLink 360 v5.0 fixes (#18, #33, #36, #45, #46, #47, #48, #50, #52).
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <direct.h>
+
+#include "src/hid_parse.h"
+#include "src/usb_filter.h"
+#include "src/bt_chipset.h"
+#include "src/firmware_store.h"
+#include "src/ble_link.h"
+#include "src/ble_hogp.h"
+#include "src/bt_stack.h"
+#include "src/bt_hid.h"
+#include "src/lang.h"
+#include "src/logger.h"
+#include "src/config_store.h"
+#include "src/ampjack/core/gip_rsa.h"
+#include "rsa_v1_vector.h"
+#include <ctype.h>
+
+// Minimal host stubs for runtime/logger symbols used by plugin modules.
+void LogInfo(const char*, ...) {}
+void LogError(const char*, ...) {}
+void ShowConsoleNotification(const wchar_t*) {}
+void Kbm_UpdateKeyboard(const HidKeyboardState&) {}
+void Kbm_UpdateMouse(const HidMouseState&) {}
+void Remap_Apply(HidPadState&) {}
+bool Hid_DecodeKeyboardBoot(const u8*, u16, HidKeyboardState&) { return false; }
+bool Hid_DecodeMouseBoot(const u8*, u16, HidMouseState&) { return false; }
+
+static int g_checks = 0;
+static int g_fails = 0;
+static void ck(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_fails;
+        printf("FAIL: %s\n", msg);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Test #45: ShanWan 2563:0575 short report (reportIds=0, byte0=0x01) must
+//    NOT mis-trigger DecodePs3(), while genuine 49-byte Sony DS3 still works.
+// ---------------------------------------------------------------------------
+static void TestShanWan0575VsDs3() {
+    HidDeviceInfo info;
+    memset(&info, 0, sizeof(info));
+    info.vid = 0x2563u;
+    info.pid = 0x0575u;
+    info.kind = HID_KIND_GAMEPAD;
+    info.family = HID_FAMILY_PS3;
+    info.hasReportIds = 0u;
+    info.fieldCount = 2u;
+    info.buttonCount = 12u;
+    // Field 0: button 1 at bit 0 (expanded by Hid_ParseReportDescriptor with usage=1)
+    info.fields[0].reportType = 0;
+    info.fields[0].reportId = 0;
+    info.fields[0].usagePage = 0x09u;
+    info.fields[0].usage = 1u;
+    info.fields[0].usageMin = 1u;
+    info.fields[0].usageMax = 1u;
+    info.fields[0].logicalMin = 0;
+    info.fields[0].logicalMax = 1;
+    info.fields[0].bitOffset = 0u;
+    info.fields[0].bitSize = 1u;
+    info.fields[0].count = 1u;
+    info.fields[0].flags = HID_FIELD_VARIABLE;
+    // Field 1: X axis at byte 3 (bit 24)
+    info.fields[1].reportType = 0;
+    info.fields[1].reportId = 0;
+    info.fields[1].usagePage = 0x01u;
+    info.fields[1].usage = 0x30u;
+    info.fields[1].usageMin = 0x30u;
+    info.fields[1].usageMax = 0x30u;
+    info.fields[1].logicalMin = 0;
+    info.fields[1].logicalMax = 255;
+    info.fields[1].bitOffset = 24u;
+    info.fields[1].bitSize = 8u;
+    info.fields[1].count = 1u;
+    info.fields[1].flags = HID_FIELD_VARIABLE;
+
+    // 19-byte ShanWan report: button 1 pressed (byte0=0x01), hat=0x0F, sticks centered 0x80.
+    // Previously byte0==0x01 triggered DecodePs3 -> read 0x80 as Square/PS/Dpad!
+    u8 shanwan[19];
+    memset(shanwan, 0, sizeof(shanwan));
+    shanwan[0] = 0x01u; // single button 1
+    shanwan[1] = 0x00u;
+    shanwan[2] = 0x0Fu; // neutral hat
+    shanwan[3] = 0x80u;
+    shanwan[4] = 0x80u;
+    shanwan[5] = 0x80u;
+    shanwan[6] = 0x80u;
+
+    HidPadState pad;
+    memset(&pad, 0, sizeof(pad));
+    const bool ok = Hid_DecodeGamepad(info, shanwan, sizeof(shanwan), pad);
+    ck(ok, "#45 ShanWan 2563:0575 decodes cleanly");
+    ck(pad.rawButtons == 0x01u, "#45 ShanWan single button 1 does NOT trigger phantom PS3 buttons");
+    ck((pad.buttons & HID_PAD_GUIDE_BIT) == 0u, "#45 ShanWan no phantom Guide/PS button");
+
+    // Genuine 49-byte Sony DualShock 3 report (0x01 + 48 bytes) still decodes via DecodePs3.
+    HidDeviceInfo ds3;
+    memset(&ds3, 0, sizeof(ds3));
+    ds3.vid = 0x054Cu;
+    ds3.pid = 0x0268u;
+    ds3.kind = HID_KIND_GAMEPAD;
+    ds3.family = HID_FAMILY_PS3;
+    ds3.hasReportIds = 1u;
+    u8 ds3Rep[49];
+    memset(ds3Rep, 0, sizeof(ds3Rep));
+    ds3Rep[0] = 0x01u;
+    ds3Rep[3] = 0x40u; // Cross -> A (0x1000)
+    ds3Rep[6] = 0x80u; ds3Rep[7] = 0x80u; ds3Rep[8] = 0x80u; ds3Rep[9] = 0x80u;
+    HidPadState ds3Pad;
+    memset(&ds3Pad, 0, sizeof(ds3Pad));
+    ck(Hid_DecodeGamepad(ds3, ds3Rep, sizeof(ds3Rep), ds3Pad), "DS3 49B still decodes");
+    ck((ds3Pad.buttons & 0x1000u) != 0u, "DS3 Cross maps to A");
+
+    // Short 19B PS3 report WITH hasReportIds=1 (short PS3 clone) still decodes via DecodePs3.
+    HidDeviceInfo shortPs3;
+    memset(&shortPs3, 0, sizeof(shortPs3));
+    shortPs3.vid = 0x054Cu;
+    shortPs3.pid = 0x0268u;
+    shortPs3.kind = HID_KIND_GAMEPAD;
+    shortPs3.family = HID_FAMILY_PS3;
+    shortPs3.hasReportIds = 1u;
+    shortPs3.fieldCount = 4u;
+    u8 shortPs3Rep[19];
+    memset(shortPs3Rep, 0, sizeof(shortPs3Rep));
+    shortPs3Rep[0] = 0x01u;
+    shortPs3Rep[2] = 0x08u; // Start -> 0x0010
+    shortPs3Rep[3] = 0x40u; // Cross -> A (0x1000)
+    shortPs3Rep[6] = 0x80u; shortPs3Rep[7] = 0x80u; shortPs3Rep[8] = 0x80u; shortPs3Rep[9] = 0x80u;
+    HidPadState shortPad;
+    memset(&shortPad, 0, sizeof(shortPad));
+    ck(Hid_DecodeGamepad(shortPs3, shortPs3Rep, sizeof(shortPs3Rep), shortPad),
+       "DecodePs3 guard: short 19B PS3 with hasReportIds=1 still decodes");
+    ck((shortPad.buttons & 0x1000u) != 0u && (shortPad.buttons & 0x0010u) != 0u,
+       "DecodePs3 guard: short 19B PS3 Cross+Start decoded");
+
+    // Short 19B PS3 report with fieldCount==0 (no descriptor) also still uses DecodePs3.
+    shortPs3.hasReportIds = 0u;
+    shortPs3.fieldCount = 0u;
+    memset(&shortPad, 0, sizeof(shortPad));
+    ck(Hid_DecodeGamepad(shortPs3, shortPs3Rep, sizeof(shortPs3Rep), shortPad),
+       "DecodePs3 guard: short 19B PS3 with fieldCount==0 still decodes");
+    ck((shortPad.buttons & 0x1000u) != 0u, "DecodePs3 guard: fieldCount==0 Cross decoded");
+}
+
+// ---------------------------------------------------------------------------
+// 1b. Test #35: DS4 USB (0x01) and BT (0x11) Start/Back/Guide mapping for OG Xbox.
+// ---------------------------------------------------------------------------
+static void TestDs4OgXboxStartAndGuide() {
+    HidDeviceInfo ds4;
+    memset(&ds4, 0, sizeof(ds4));
+    ds4.vid = 0x054Cu;
+    ds4.pid = 0x09CCu;
+    ds4.kind = HID_KIND_GAMEPAD;
+    ds4.family = HID_FAMILY_PS4;
+    ds4.hasReportIds = 1u;
+
+    // DS4 USB report 0x01: byte 5 = hat(0x08 neutral), byte 6 = Share(0x10) | Options(0x20), byte 7 = PS(0x01)
+    u8 usbRep[64];
+    memset(usbRep, 0, sizeof(usbRep));
+    usbRep[0] = 0x01u;
+    usbRep[1] = 0x80u; usbRep[2] = 0x80u; usbRep[3] = 0x80u; usbRep[4] = 0x80u;
+    usbRep[5] = 0x08u; // neutral hat
+    usbRep[6] = 0x20u; // Options -> Start (0x0010)
+    usbRep[7] = 0x01u; // PS -> Guide (0x0400)
+    HidPadState pad;
+    memset(&pad, 0, sizeof(pad));
+    ck(Hid_DecodeGamepad(ds4, usbRep, sizeof(usbRep), pad), "#35 DS4 USB 0x01 decodes");
+    ck((pad.buttons & 0x0010u) != 0u, "#35 DS4 USB Options maps to XINPUT_GAMEPAD_START (0x0010)");
+    ck((pad.buttons & HID_PAD_GUIDE_BIT) != 0u, "#35 DS4 USB PS maps to HID_PAD_GUIDE_BIT (0x0400)");
+
+    // DS4 BT full report 0x11: payload offset +2 (hat at [7], Share/Options at [8], PS at [9])
+    u8 btRep[78];
+    memset(btRep, 0, sizeof(btRep));
+    btRep[0] = 0x11u;
+    btRep[1] = 0xC0u;
+    btRep[3] = 0x80u; btRep[4] = 0x80u; btRep[5] = 0x80u; btRep[6] = 0x80u;
+    btRep[7] = 0x08u; // neutral hat
+    btRep[8] = 0x30u; // Share (0x10) + Options (0x20)
+    btRep[9] = 0x01u; // PS held
+    memset(&pad, 0, sizeof(pad));
+    ck(Hid_DecodeGamepad(ds4, btRep, sizeof(btRep), pad), "#35 DS4 BT 0x11 decodes");
+    ck((pad.buttons & 0x0010u) != 0u, "#35 DS4 BT Options maps to Start (0x0010)");
+    ck((pad.buttons & 0x0020u) != 0u, "#35 DS4 BT Share maps to Back (0x0020)");
+    ck((pad.buttons & HID_PAD_GUIDE_BIT) != 0u, "#35 DS4 BT PS held keeps Guide bit (0x0400) asserted");
+}
+
+static void TestXiaomiBtGamepad() {
+    u8 rep[21];
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x04u;
+    rep[4] = 0x0Fu; // neutral
+    rep[5] = 0x80u; rep[6] = 0x80u; rep[7] = 0x80u; rep[8] = 0x80u;
+    HidPadState pad;
+    memset(&pad, 0, sizeof(pad));
+    ck(Hid_DecodeXiaomiBt(rep, sizeof(rep), pad), "Xiaomi BT 0x04 decodes");
+    ck(pad.buttons == 0u, "Xiaomi neutral buttons empty");
+    ck(pad.leftX == 0 && pad.leftY == 0 && pad.rightX == 0 && pad.rightY == 0,
+       "Xiaomi neutral sticks centered");
+    ck(pad.hat == 0xFFu, "Xiaomi neutral hat");
+
+    struct XiaomiButton {
+        u8 byteIndex;
+        u8 bit;
+        u16 xinput;
+        u32 raw;
+        const char* name;
+    };
+    static const XiaomiButton buttons[] = {
+        { 1u, 0x01u, 0x1000u, 1u << 0, "A" },
+        { 1u, 0x02u, 0x2000u, 1u << 1, "B" },
+        { 1u, 0x08u, 0x4000u, 1u << 2, "X" },
+        { 1u, 0x10u, 0x8000u, 1u << 3, "Y" },
+        { 1u, 0x40u, 0x0100u, 1u << 4, "LB" },
+        { 1u, 0x80u, 0x0200u, 1u << 5, "RB" },
+        { 2u, 0x04u, 0x0020u, 1u << 6, "Back" },
+        { 2u, 0x08u, 0x0010u, 1u << 7, "Start" },
+        { 2u, 0x20u, 0x0040u, 1u << 8, "L3" },
+        { 2u, 0x40u, 0x0080u, 1u << 9, "R3" },
+        { 20u, 0x01u, HID_PAD_GUIDE_BIT, 1u << 10, "Guide" },
+    };
+    for (unsigned int i = 0u; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        u8 r[21];
+        memcpy(r, rep, sizeof(r));
+        r[buttons[i].byteIndex] = buttons[i].bit;
+        HidPadState p;
+        memset(&p, 0, sizeof(p));
+        Hid_DecodeXiaomiBt(r, sizeof(r), p);
+        char name[96];
+        _snprintf(name, sizeof(name) - 1, "Xiaomi %s maps to XInput", buttons[i].name);
+        ck((p.buttons & buttons[i].xinput) != 0u, name);
+        _snprintf(name, sizeof(name) - 1, "Xiaomi %s exposes raw button", buttons[i].name);
+        ck((p.rawButtons & buttons[i].raw) != 0u, name);
+    }
+
+    for (u8 d = 0u; d < 8u; d += 2u) {
+        u8 r[21];
+        memcpy(r, rep, sizeof(r));
+        r[4] = d;
+        HidPadState p;
+        memset(&p, 0, sizeof(p));
+        Hid_DecodeXiaomiBt(r, sizeof(r), p);
+        ck(p.hat == d, "Xiaomi D-Pad hat maps");
+        const u16 expected = (d == 0u) ? 0x0001u : (d == 2u) ? 0x0008u : (d == 4u) ? 0x0002u : 0x0004u;
+        ck((p.buttons & expected) != 0u, "Xiaomi D-Pad direction maps");
+    }
+
+    u8 full[21];
+    memcpy(full, rep, sizeof(full));
+    full[5] = 0xFFu; full[6] = 0xFFu; full[7] = 0x00u; full[8] = 0x00u;
+    full[11] = 200u; full[12] = 150u; full[19] = 87u;
+    memset(&pad, 0, sizeof(pad));
+    Hid_DecodeXiaomiBt(full, sizeof(full), pad);
+    ck(pad.leftX == 32512 && pad.leftY == -32512, "Xiaomi left stick axes");
+    ck(pad.rightX == -32768 && pad.rightY == 32767, "Xiaomi right stick axes");
+    ck(pad.leftTrigger == 200u && pad.rightTrigger == 150u, "Xiaomi triggers");
+    ck(pad.battery == 87u, "Xiaomi battery");
+    ck(!Hid_DecodeXiaomiBt(full, 20u, pad), "Xiaomi short report rejected");
+    full[0] = 0x03u;
+    ck(!Hid_DecodeXiaomiBt(full, sizeof(full), pad), "Xiaomi wrong report id rejected");
+}
+
+static void TestSteamController() {
+    u8 rep[64];
+    memset(rep, 0, sizeof(rep));
+    rep[0] = 0x01u; rep[2] = 0x01u; rep[3] = 60u;
+    HidPadState pad;
+    memset(&pad, 0, sizeof(pad));
+    ck(DecodeSteamControllerReport(rep, sizeof(rep), pad), "Steam wired report decodes");
+    ck(pad.buttons == 0u, "Steam neutral buttons empty");
+
+    struct SteamButton {
+        u32 bit;
+        u16 mask;
+        u32 raw;
+        const char* name;
+    };
+    static const SteamButton buttons[] = {
+        { 0x000080u, 0x1000u, 1u << 0, "A" },
+        { 0x000020u, 0x2000u, 1u << 1, "B" },
+        { 0x000040u, 0x4000u, 1u << 2, "X" },
+        { 0x000010u, 0x8000u, 1u << 3, "Y" },
+        { 0x000008u, 0x0100u, 1u << 4, "LB" },
+        { 0x000004u, 0x0200u, 1u << 5, "RB" },
+        { 0x001000u, 0x0020u, 1u << 6, "Back" },
+        { 0x002000u, 0x0400u, 1u << 10, "Guide" },
+        { 0x004000u, 0x0010u, 1u << 7, "Start" },
+        { 0x00008000u, 0x0040u, 0u, "L4" },
+        { 0x00010000u, 0x0080u, 0u, "R4" },
+        { 0x00020000u, 0x0040u, 0u, "left pad click" },
+        { 0x00040000u, 0x0080u, 0u, "right pad click" },
+        { 0x00400000u, 0x0040u, 0u, "joystick click" },
+    };
+    for (unsigned int i = 0u; i < sizeof(buttons) / sizeof(buttons[0]); ++i) {
+        u8 r[64];
+        memcpy(r, rep, sizeof(r));
+        r[8] = static_cast<u8>(buttons[i].bit & 0xFFu);
+        r[9] = static_cast<u8>((buttons[i].bit >> 8) & 0xFFu);
+        r[10] = static_cast<u8>((buttons[i].bit >> 16) & 0xFFu);
+        HidPadState p;
+        memset(&p, 0, sizeof(p));
+        DecodeSteamControllerReport(r, sizeof(r), p);
+        char name[96];
+        _snprintf(name, sizeof(name) - 1, "Steam %s maps to XInput", buttons[i].name);
+        ck((p.buttons & buttons[i].mask) != 0u, name);
+        if (buttons[i].raw != 0u) {
+            _snprintf(name, sizeof(name) - 1, "Steam %s exposes raw button", buttons[i].name);
+            ck((p.rawButtons & buttons[i].raw) != 0u, name);
+        }
+    }
+
+    struct SteamDpad {
+        u32 bit;
+        u16 mask;
+    };
+    static const SteamDpad dpad[] = {
+        { 0x000100u, 0x0001u }, { 0x000200u, 0x0008u },
+        { 0x000400u, 0x0004u }, { 0x000800u, 0x0002u },
+    };
+    for (unsigned int i = 0u; i < sizeof(dpad) / sizeof(dpad[0]); ++i) {
+        u8 r[64];
+        memcpy(r, rep, sizeof(r));
+        r[9] = static_cast<u8>(dpad[i].bit >> 8);
+        r[10] = static_cast<u8>(dpad[i].bit >> 16);
+        HidPadState p;
+        memset(&p, 0, sizeof(p));
+        DecodeSteamControllerReport(r, sizeof(r), p);
+        ck((p.buttons & dpad[i].mask) != 0u, "Steam D-Pad direction maps");
+    }
+
+    u8 axes[64];
+    memcpy(axes, rep, sizeof(axes));
+    axes[16] = 0x00u; axes[17] = 0x80u;
+    memset(&pad, 0, sizeof(pad));
+    DecodeSteamControllerReport(axes, sizeof(axes), pad);
+    ck(pad.leftX == -32768, "Steam left stick X reads report[16]");
+    axes[10] |= 0x08u; // STEAM_LEFTPAD_FINGERDOWN_MASK (0x80000)
+    memset(&pad, 0, sizeof(pad));
+    DecodeSteamControllerReport(axes, sizeof(axes), pad);
+    ck(pad.leftX == 0, "Steam fingerdown uses left pad instead of stick");
+
+    u8 trig[64];
+    memcpy(trig, rep, sizeof(trig));
+    trig[24] = 0x00u; trig[25] = 0x40u;
+    trig[26] = 0x00u; trig[27] = 0x20u;
+    memset(&pad, 0, sizeof(pad));
+    DecodeSteamControllerReport(trig, sizeof(trig), pad);
+    ck(pad.leftTrigger == 128u && pad.rightTrigger == 64u, "Steam full triggers decode");
+    trig[24] = 0u; trig[25] = 0u;
+    trig[11] = 77u;
+    memset(&pad, 0, sizeof(pad));
+    DecodeSteamControllerReport(trig, sizeof(trig), pad);
+    ck(pad.leftTrigger == 77u, "Steam byte trigger fallback");
+
+    u8 oldA[64];
+    memcpy(oldA, rep, sizeof(oldA));
+    oldA[10] = 0x80u; // old wrong 0x800000 mask is fingerdown, not A
+    memset(&pad, 0, sizeof(pad));
+    DecodeSteamControllerReport(oldA, sizeof(oldA), pad);
+    ck((pad.buttons & 0x1000u) == 0u, "Steam fingerdown bit does not become A");
+    ck(!DecodeSteamControllerReport(rep, 27u, pad), "Steam short report rejected");
+    rep[2] = 0x02u;
+    ck(!DecodeSteamControllerReport(rep, sizeof(rep), pad), "Steam non-state report rejected");
+}
+
+static void TestGipAuthV1Rsa() {
+    u8 out[256];
+    const bool ok = gip_rsa_pkcs1_encrypt(kGipRsaV1Der, kGipRsaV1Pms, kGipRsaV1Ps, out);
+    ck(ok, "GIP v1 RSA public encrypt succeeds");
+    ck(ok && memcmp(out, kGipRsaV1Expected, sizeof(out)) == 0,
+       "GIP v1 RSA PKCS#1 vector matches Python cryptography");
+    u8 badPs[205];
+    memcpy(badPs, kGipRsaV1Ps, sizeof(badPs));
+    badPs[10] = 0u;
+    ck(!gip_rsa_pkcs1_encrypt(kGipRsaV1Der, kGipRsaV1Pms, badPs, out),
+       "GIP v1 RSA rejects zero padding byte");
+
+    // Certificate scan skips a decoy 30 82 01 0A sequence and locates the real DER RSAPublicKey.
+    u8 certBlob[64 + GIP_RSA_KEY_DER_LEN + 16];
+    memset(certBlob, 0xAA, sizeof(certBlob));
+    certBlob[8] = 0x30u; certBlob[9] = 0x82u; certBlob[10] = 0x01u; certBlob[11] = 0x0Au; // decoy
+    memcpy(certBlob + 64, kGipRsaV1Der, GIP_RSA_KEY_DER_LEN);
+    const u8* found = gip_rsa_find_pubkey_in_cert(certBlob, sizeof(certBlob));
+    ck(found == certBlob + 64, "GIP v1 RSA cert scan skips decoy sequence and finds real key");
+    ck(gip_rsa_find_pubkey_in_cert(certBlob, 64 + GIP_RSA_KEY_DER_LEN - 1) == NULL,
+       "GIP v1 RSA cert scan rejects truncated key");
+    ck(gip_rsa_find_pubkey_in_cert(NULL, 0) == NULL,
+       "GIP v1 RSA cert scan rejects null cert");
+}
+
+// ---------------------------------------------------------------------------
+// 1c. Test cold-boot 2.4 GHz allowlist & AICSemi storage detection (#24, #38).
+// ---------------------------------------------------------------------------
+static void TestColdBootAllowlistAndAicSemi() {
+    ck(UsbFilter_IsColdBoot24GHzAllowlisted(0x2563u, 0x0404u), "Allowlist accepts iPega PG-9218 2563:0404");
+    ck(UsbFilter_IsColdBoot24GHzAllowlisted(0x3537u, 0x100Bu), "Allowlist accepts GameSir Cyclone 2 3537:100B");
+    ck(UsbFilter_IsColdBoot24GHzAllowlisted(0x04B4u, 0x2412u), "Allowlist accepts Flydigi 04B4:2412");
+    ck(UsbFilter_IsColdBoot24GHzAllowlisted(0x2DC8u, 0x3106u), "Allowlist accepts 8BitDo 2DC8:3106");
+    ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x045Eu, 0x028Eu), "Allowlist rejects Microsoft 045E:028E");
+    ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x045Eu, 0x02FEu), "Allowlist rejects Microsoft 045E:02FE");
+    ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x2357u, 0x0604u), "Allowlist rejects BT dongle 2357:0604");
+    ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x054Cu, 0x09CCu), "Allowlist rejects Sony DS4 054C:09CC");
+    ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x1234u, 0x5678u), "Allowlist rejects unknown VID:PID");
+
+    ck(UsbFilter_IsAicSemiStorage(0x368Bu, 0x8D81u, 0x08u), "#38 AICSemi 368B:8D81 storage detected");
+    ck(UsbFilter_IsAicSemiStorage(0xA69Cu, 0x5721u, 0x08u), "#38 AICSemi A69C:5721 storage detected");
+    ck(!UsbFilter_IsAicSemiStorage(0x2357u, 0x0604u, 0xE0u), "#38 Realtek 2357:0604 is NOT AICSemi storage");
+}
+
+// ---------------------------------------------------------------------------
+// 2. Test #18, #33, #47, #48, #50: Realtek 0x2550 match, missing FW refusal,
+//    corrupt/HTML/0-byte FW refusal (Realtek + Broadcom).
+// ---------------------------------------------------------------------------
+static void TestFirmwareValidation() {
+    BtChipsetContext ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.vendorId = 0x2550u;
+    ctx.productId = 0x8761u;
+    ctx.manufacturerId = 0u;
+    ck(kBtChipsetRealtek.match(&ctx), "#18 Realtek matches VID 0x2550 (hex, not decimal 2550)");
+
+    // Missing firmware for UB500 (2357:0604) in nonexistent dir must return false + BTC_FW_MISSING.
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.vendorId = 0x2357u;
+    ctx.productId = 0x0604u;
+    ctx.manufacturerId = 0x005Du;
+    ctx.lmpSubversion = 0x8761u;
+    ctx.hciRevision = 0x000Bu;
+    ctx.appsDir = "Z:\\nonexistent_anylink_dir_12345";
+    const bool missOk = kBtChipsetRealtek.load_firmware(&ctx);
+    ck(!missOk, "#44/#48/#50 Missing RTL8761BU firmware returns false (never READY)");
+    ck(ctx.firmwareState == BTC_FW_MISSING, "#48 Missing RTL8761BU sets BTC_FW_MISSING");
+    ck(strstr(ctx.reason, "IntMu:") != NULL && strstr(ctx.reason, "Usb:") != NULL,
+       "#47/#50 Missing firmware error includes all real roots (IntMu:, Usb:)");
+
+    // Validate candidate helper rules (empty, too small, valid 6B config, HTML text).
+    const char* rejReason = NULL;
+    const u8 validCfg[6] = { 0x55, 0xAB, 0x23, 0x87, 0x00, 0x00 };
+    const u8 validFw[32] = { 0x52, 0x65, 0x61, 0x6C, 0x74, 0x65, 0x63, 0x68, 0x01, 0x02 };
+    const u8 htmlHdr[16] = { '<', '!', 'D', 'O', 'C', 'T', 'Y', 'P', 'E', ' ', 'h', 't', 'm', 'l', '>', 0 };
+    ck(!FwStore_ValidateCandidate("rtl8761bu_fw.bin", validFw, 0, 0, &rejReason), "ValidateCandidate rejects 0B");
+    ck(!FwStore_ValidateCandidate("rtl8761bu_fw.bin", validFw, 8, 8, &rejReason), "ValidateCandidate rejects <16B bin");
+    ck(FwStore_ValidateCandidate("rtl8761bu_config.bin", validCfg, 6, 6, &rejReason), "ValidateCandidate accepts 6B _config.bin");
+    ck(!FwStore_ValidateCandidate("rtl8761bu_fw.bin", htmlHdr, 16, 64, &rejReason), "ValidateCandidate rejects HTML");
+    ck(FwStore_ValidateCandidate("rtl8761bu_fw.bin", validFw, 16, 44484, &rejReason), "ValidateCandidate accepts valid bin");
+
+    // Corrupt HTML file named rtl8761bu_fw.bin must be rejected (BTC_FW_FAILED).
+    const char* tmpRoot = "_tmp_fw_test";
+    const char* tmpFwDir = "_tmp_fw_test\\firmware";
+    _mkdir(tmpRoot);
+    _mkdir(tmpFwDir);
+    FILE* f = fopen("_tmp_fw_test\\firmware\\rtl8761bu_fw.bin", "wb");
+    if (f) {
+        const char* html = "<!DOCTYPE html><html>404 Not Found - padding to >32 bytes</html>";
+        fwrite(html, 1, strlen(html), f);
+        fclose(f);
+    }
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.vendorId = 0x2357u;
+    ctx.productId = 0x0604u;
+    ctx.manufacturerId = 0x005Du;
+    ctx.lmpSubversion = 0x8761u;
+    ctx.hciRevision = 0x000Bu;
+    ctx.appsDir = tmpRoot;
+    const bool htmlOk = kBtChipsetRealtek.load_firmware(&ctx);
+    ck(!htmlOk, "#48/#50 HTML corrupt Realtek firmware rejected");
+    ck(ctx.firmwareState == BTC_FW_MISSING || ctx.firmwareState == BTC_FW_FAILED,
+       "#48/#50 HTML corrupt Realtek rejected at store or chipset level");
+
+    // Firmware alias test: canonical rtl8761bu_fw.bin missing -> bt_2357_0604_fw.bin accepted as fallback;
+    // when canonical exists, canonical takes priority over bt_2357_0604_fw.bin.
+    remove("_tmp_fw_test\\firmware\\rtl8761bu_fw.bin");
+    f = fopen("_tmp_fw_test\\firmware\\bt_2357_0604_fw.bin", "wb");
+    if (f) {
+        u8 bin[64];
+        memset(bin, 0x5Au, sizeof(bin));
+        fwrite(bin, 1, sizeof(bin), f);
+        fclose(f);
+    }
+    const char* candList[2] = { "rtl8761bu_fw.bin", "bt_2357_0604_fw.bin" };
+    const char* pickedName = NULL;
+    char pickedPath[260];
+    ck(FwStore_FindAnyFirmware(tmpRoot, candList, 2, &pickedName, pickedPath, sizeof(pickedPath), NULL, 0) &&
+       pickedName != NULL && strcmp(pickedName, "bt_2357_0604_fw.bin") == 0,
+       "#47/#50 Legacy alias bt_2357_0604_fw.bin accepted when canonical is absent");
+
+    f = fopen("_tmp_fw_test\\firmware\\rtl8761bu_fw.bin", "wb");
+    if (f) {
+        u8 bin[64];
+        memset(bin, 0xA5u, sizeof(bin));
+        fwrite(bin, 1, sizeof(bin), f);
+        fclose(f);
+    }
+    pickedName = NULL;
+    ck(FwStore_FindAnyFirmware(tmpRoot, candList, 2, &pickedName, pickedPath, sizeof(pickedPath), NULL, 0) &&
+       pickedName != NULL && strcmp(pickedName, "rtl8761bu_fw.bin") == 0,
+       "#47/#50 Canonical rtl8761bu_fw.bin preferred over bt_2357_0604_fw.bin");
+    remove("_tmp_fw_test\\firmware\\bt_2357_0604_fw.bin");
+
+    // Zero-byte firmware file must be ignored by FwStore_FindFirmware.
+    f = fopen("_tmp_fw_test\\firmware\\rtl8761bu_fw.bin", "wb");
+    if (f) fclose(f);
+    char foundPath[260];
+    ck(!FwStore_FindFirmware(tmpRoot, "rtl8761bu_fw.bin", foundPath, sizeof(foundPath), NULL, 0),
+       "#50 FwStore_FindFirmware rejects 0-byte stub");
+
+    // Broadcom corrupt HTML .hcd rejected.
+    f = fopen("_tmp_fw_test\\firmware\\BCM20702A1-0a5c-21e8.hcd", "wb");
+    if (f) {
+        const char* html = "<html><body>404 Not Found error page</body></html>";
+        fwrite(html, 1, strlen(html), f);
+        fclose(f);
+    }
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.vendorId = 0x0A5Cu;
+    ctx.productId = 0x21E8u;
+    ctx.manufacturerId = 0x000Fu;
+    ctx.appsDir = tmpRoot;
+    const bool bcmOk = kBtChipsetBroadcom.load_firmware(&ctx);
+    ck(!bcmOk, "Broadcom HTML corrupt .hcd rejected");
+    ck(ctx.firmwareState == BTC_FW_MISSING || ctx.firmwareState == BTC_FW_FAILED,
+       "Broadcom HTML corrupt .hcd rejected cleanly");
+
+    remove("_tmp_fw_test\\firmware\\rtl8761bu_fw.bin");
+    remove("_tmp_fw_test\\firmware\\BCM20702A1-0a5c-21e8.hcd");
+    _rmdir(tmpFwDir);
+    _rmdir(tmpRoot);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Test #46, #52, #36: BLE scan sync + filter_duplicates=0, BLE stop before
+//    BR/EDR Create_Connection, Command Status fast-fail, BLE BeginConnection,
+//    BLE connect timeout, and HID stale link key clear + Page Scan keepalive.
+// ---------------------------------------------------------------------------
+struct MockCmd {
+    u16 opcode;
+    u8  len;
+    u8  params[32];
+};
+static MockCmd g_cmds[64];
+static int g_cmdCount = 0;
+
+static void ResetMockCmds() { g_cmdCount = 0; }
+static bool MockSendCmd(u16 opcode, const u8* params, u8 plen) {
+    if (g_cmdCount < 64) {
+        g_cmds[g_cmdCount].opcode = opcode;
+        g_cmds[g_cmdCount].len = plen;
+        if (params && plen > 0) memcpy(g_cmds[g_cmdCount].params, params, plen < 32 ? plen : 32);
+        ++g_cmdCount;
+    }
+    return true;
+}
+static bool MockSendAcl(const u8*, u16) { return true; }
+static bool MockSendWait(u16 opcode, const u8* params, u8 plen,
+                         u8* outEvt, u16 outCap, u16* outLen, unsigned int) {
+    MockSendCmd(opcode, params, plen);
+    if (outEvt && outCap >= 6u) {
+        outEvt[0] = 0x0Eu; // Command Complete
+        outEvt[1] = 4u;
+        outEvt[2] = 1u;
+        outEvt[3] = static_cast<u8>(opcode & 0xFFu);
+        outEvt[4] = static_cast<u8>((opcode >> 8) & 0xFFu);
+        outEvt[5] = 0x00u;
+        if (outLen) *outLen = 6u;
+    }
+    return true;
+}
+
+static void TestBtAndBleFixes() {
+    BtStack stack;
+    BtStackTransport tr;
+    tr.sendHciCmd = MockSendCmd;
+    tr.sendAclData = MockSendAcl;
+    tr.sendHciCmdWait = MockSendWait;
+
+    ResetMockCmds();
+    stack.BindTransport(tr);
+    stack.SetBleEnabled(true);
+
+    // Verify BleLink_StartScan sent disable(0) -> params -> enable(1, filter_dup=0)
+    int idxParams = -1, idxEnable1 = -1;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == 0x200Bu) idxParams = i;
+        if (g_cmds[i].opcode == 0x200Cu && g_cmds[i].len >= 2 && g_cmds[i].params[0] == 1u) idxEnable1 = i;
+    }
+    ck(idxParams >= 0 && idxEnable1 > idxParams, "#46 BLE scan params sent before enable");
+    ck(idxEnable1 >= 0 && g_cmds[idxEnable1].params[1] == 0x00u, "#46 BLE scan uses filter_duplicates=0 for SCAN_RSP");
+    ck(BleLink_IsScanning(), "#46 BLE scan is active");
+
+    // #52 JBL Go 5: BeginConnection for BR/EDR audio must STOP BLE scan BEFORE 0x0405.
+    ResetMockCmds();
+    BtDiscoveredDevice jbl;
+    memset(&jbl, 0, sizeof(jbl));
+    const u8 jblAddr[6] = { 0x76, 0x86, 0x8D, 0x59, 0x68, 0x74 };
+    memcpy(jbl.bdAddr, jblAddr, 6);
+    strcpy(jbl.macStr, "74:68:59:8D:86:76");
+    strcpy(jbl.name, "JBL Go 5");
+    jbl.classOfDevice = 0x240414u;
+    jbl.isAudioDevice = true;
+    ck(stack.BeginConnection(jbl, true), "#52 JBL BeginConnection succeeds");
+    int idxBleStop = -1, idxCreateConn = -1;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == 0x200Cu && g_cmds[i].params[0] == 0u) idxBleStop = i;
+        if (g_cmds[i].opcode == HCI_OP_CREATE_CONNECTION) idxCreateConn = i;
+    }
+    ck(idxBleStop >= 0 && idxCreateConn > idxBleStop, "#52 BLE scan stopped BEFORE BR/EDR HCI_Create_Connection");
+    ck(stack.GetState() == BT_CONN_ACL_PENDING, "#52 state is ACL_PENDING");
+
+    // #52 Command Status error for a DIFFERENT opcode (0x0419 Remote_Name_Request) must NOT abort Create_Connection!
+    u8 otherCmdStatusErr[6] = { HCI_EVT_CMD_STATUS, 4u, 0x0Cu, 1u, 0x19u, 0x04u };
+    stack.OnHciEvent(otherCmdStatusErr, sizeof(otherCmdStatusErr));
+    ck(stack.GetState() == BT_CONN_ACL_PENDING,
+       "HCI_EVT_CMD_STATUS error for non-Create_Connection opcode ignored");
+
+    // #52 Command Status error 0x0C for HCI_Create_Connection must fail fast (not hang 20 s).
+    u8 cmdStatusErr[6] = { HCI_EVT_CMD_STATUS, 4u, 0x0Cu, 1u, 0x05u, 0x04u };
+    stack.OnHciEvent(cmdStatusErr, sizeof(cmdStatusErr));
+    ck(stack.GetState() == BT_CONN_FAILED, "#52 Command Status 0x0C transitions immediately to BT_CONN_FAILED");
+
+    // BLE software deduplication with filter_duplicates=0 even when 8-entry table is full:
+    // fill 8 unnamed beacons, then send Xbox ADV_IND (HID 0x1812) + duplicate ADV_IND + SCAN_RSP ("Xbox Wireless Controller").
+    BleLink_Reset();
+    for (u8 b = 0; b < 8u; ++b) {
+        u8 adv[20];
+        memset(adv, 0, sizeof(adv));
+        adv[0] = 0x3Eu; adv[1] = 16u; adv[2] = 0x02u; adv[3] = 1u;
+        adv[4] = 0x00u; adv[5] = 0x01u;
+        adv[6] = b; adv[7] = 0x10u; adv[8] = 0x20u; adv[9] = 0x30u; adv[10] = 0x40u; adv[11] = 0x50u;
+        adv[12] = 4u; // dataLen
+        adv[13] = 3u; adv[14] = 0x09u; adv[15] = 'T'; adv[16] = 'V';
+        adv[17] = static_cast<u8>(-70);
+        BleLink_OnHciEvent(adv, 18u);
+    }
+    ck(BleLink_GetFoundCount() == 8, "BLE table fills to 8 entries");
+    // Now send Xbox ADV_IND with 16-bit Service UUID 0x1812 (HID) twice + SCAN_RSP with name.
+    u8 xboxAdv[22];
+    memset(xboxAdv, 0, sizeof(xboxAdv));
+    xboxAdv[0] = 0x3Eu; xboxAdv[1] = 18u; xboxAdv[2] = 0x02u; xboxAdv[3] = 1u;
+    xboxAdv[4] = 0x00u; xboxAdv[5] = 0x01u;
+    xboxAdv[6] = 0xAAu; xboxAdv[7] = 0xBBu; xboxAdv[8] = 0xCCu; xboxAdv[9] = 0xDDu; xboxAdv[10] = 0xEEu; xboxAdv[11] = 0xFFu;
+    xboxAdv[12] = 4u; // dataLen
+    xboxAdv[13] = 3u; xboxAdv[14] = 0x03u; xboxAdv[15] = 0x12u; xboxAdv[16] = 0x18u; // HID UUID 0x1812
+    xboxAdv[17] = static_cast<u8>(-55);
+    BleLink_OnHciEvent(xboxAdv, 18u);
+    BleLink_OnHciEvent(xboxAdv, 18u); // duplicate ADV_IND
+
+    u8 xboxRsp[42];
+    memset(xboxRsp, 0, sizeof(xboxRsp));
+    const char* xbName = "Xbox Wireless Controller";
+    const u8 nlen = static_cast<u8>(strlen(xbName));
+    xboxRsp[0] = 0x3Eu; xboxRsp[1] = static_cast<u8>(12u + 2u + nlen); xboxRsp[2] = 0x02u; xboxRsp[3] = 1u;
+    xboxRsp[4] = 0x04u; xboxRsp[5] = 0x01u; // SCAN_RSP, same addrType=1
+    xboxRsp[6] = 0xAAu; xboxRsp[7] = 0xBBu; xboxRsp[8] = 0xCCu; xboxRsp[9] = 0xDDu; xboxRsp[10] = 0xEEu; xboxRsp[11] = 0xFFu;
+    xboxRsp[12] = static_cast<u8>(2u + nlen);
+    xboxRsp[13] = static_cast<u8>(1u + nlen); xboxRsp[14] = 0x09u;
+    memcpy(xboxRsp + 15, xbName, nlen);
+    xboxRsp[15 + nlen] = static_cast<u8>(-50);
+    BleLink_OnHciEvent(xboxRsp, static_cast<u16>(16u + nlen));
+
+    int xboxMatches = 0;
+    bool xboxMergedOk = false;
+    for (int bi = 0; bi < BleLink_GetFoundCount(); ++bi) {
+        const BleAdvInfo* it = BleLink_GetFound(bi);
+        if (it && it->addr[0] == 0xAAu && it->addr[5] == 0xFFu) {
+            ++xboxMatches;
+            if (it->hasHidService && it->hasName && strcmp(it->name, xbName) == 0) {
+                xboxMergedOk = true;
+            }
+        }
+    }
+    ck(xboxMatches == 1 && xboxMergedOk,
+       "BLE software dedup merges ADV_IND+SCAN_RSP without duplicates even when 8 slots are full");
+
+    // #46 Explicit BLE connect from Manager routes to LE_Create_Connection (0x200D), NOT 0x0405.
+    ResetMockCmds();
+    BtDiscoveredDevice xbox;
+    memset(&xbox, 0, sizeof(xbox));
+    const u8 xbAddr[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    memcpy(xbox.bdAddr, xbAddr, 6);
+    strcpy(xbox.macStr, "66:55:44:33:22:11");
+    strcpy(xbox.name, "Xbox Wireless Controller");
+    xbox.classOfDevice = 0x002508u;
+    xbox.isAudioDevice = false;
+    xbox.isBle = true;
+    xbox.bleAddrType = 1u;
+    ck(stack.BeginConnection(xbox, true), "#46 BLE Xbox BeginConnection succeeds");
+    bool sawLeCreate = false, sawBrCreate = false;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == 0x200Du) sawLeCreate = true;
+        if (g_cmds[i].opcode == HCI_OP_CREATE_CONNECTION) sawBrCreate = true;
+    }
+    ck(sawLeCreate && !sawBrCreate, "#46 BLE device uses LE_Create_Connection (0x200D), not BR/EDR 0x0405");
+    ck(BleHogp_IsConnecting(), "#46 BleHogp is in BLE_CONNECTING state");
+
+    // #46 BLE connect timeout (15 s) sends LE_Create_Connection_Cancel (0x200E) and recovers.
+    ResetMockCmds();
+    BleHogp_Tick(15000u);
+    bool sawLeCancel = false;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == 0x200Eu) sawLeCancel = true;
+    }
+    ck(sawLeCancel && !BleHogp_IsConnecting(), "#46 BLE connect timeout cancels cleanly and resets");
+
+    // #36 Incoming HID connect re-asserts Write_Scan_Enable(0x02) and stale HID link key clears on Auth 0x05.
+    BtHid_Reset();
+    const u8 ds4Addr[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    const u8 fakeKey[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+    stack.SetStoredLinkKey(ds4Addr, fakeKey);
+    stack.SetSavedDeviceMeta(ds4Addr, "Wireless Controller", 0x002508u, 2u);
+    ResetMockCmds();
+    u8 connComp[13] = { HCI_EVT_CONN_COMPLETE, 11u, 0x00u, 0x42u, 0x00u,
+                        0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01, 0x01u, 0x00u };
+    stack.OnHciEvent(connComp, sizeof(connComp));
+    bool sawScanEn = false;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == HCI_OP_WRITE_SCAN_ENABLE && g_cmds[i].len >= 1 && g_cmds[i].params[0] == 0x02u) {
+            sawScanEn = true;
+        }
+    }
+    ck(BtHid_IsHandle(0x0042u), "#36 HID ACL connected on handle 0x0042");
+    ck(sawScanEn, "#36 Write_Scan_Enable(0x02) re-asserted after HID connect for 2nd controller");
+
+    // Simulate Auth Complete failure 0x05 -> stale link key must be cleared so next Link_Key_Request replies NEG.
+    u8 authFail[5] = { HCI_EVT_AUTH_COMPLETE, 3u, 0x05u, 0x42u, 0x00u };
+    stack.OnHciEvent(authFail, sizeof(authFail));
+    ResetMockCmds();
+    u8 lkReq[8] = { HCI_EVT_LINK_KEY_REQ, 6u, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01 };
+    stack.OnHciEvent(lkReq, sizeof(lkReq));
+    bool sawNegReply = false;
+    for (int i = 0; i < g_cmdCount; ++i) {
+        if (g_cmds[i].opcode == HCI_OP_LINK_KEY_REQ_NEG_REPLY) sawNegReply = true;
+    }
+    ck(sawNegReply, "#36 Stale HID link key cleared on Auth Complete 0x05 -> Link_Key_Req_Neg_Reply");
+}
+
+static void NormalizeSymbol(const char* in, char* out, size_t cap) {
+    size_t j = 0u;
+    for (size_t i = 0u; in && in[i] != '\0' && j + 1u < cap; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(in[i]);
+        if (ch == '_') continue;
+        out[j++] = static_cast<char>(tolower(ch));
+    }
+    if (cap > 0u) out[j] = '\0';
+}
+
+// ---------------------------------------------------------------------------
+// 4. Static ordinal consistency test: AnyLink360.def vs src/anylink_ipc.h
+//    + diag_verbose default=0 check.
+// ---------------------------------------------------------------------------
+static void TestDefAndIpcOrdinalsMatch() {
+    static const int kMaxOrd = 128;
+    char defNorm[kMaxOrd][64];
+    char ipcNorm[kMaxOrd][64];
+    int defPresent[kMaxOrd];
+    int ipcPresent[kMaxOrd];
+    memset(defNorm, 0, sizeof(defNorm));
+    memset(ipcNorm, 0, sizeof(ipcNorm));
+    memset(defPresent, 0, sizeof(defPresent));
+    memset(ipcPresent, 0, sizeof(ipcPresent));
+
+    FILE* fdef = fopen("..\\..\\AnyLink360.def", "r");
+    ck(fdef != NULL, "Static ordinal test: open AnyLink360.def");
+    int defCount = 0;
+    int maxDefOrd = 0;
+    bool defDup = false;
+    if (fdef) {
+        char line[256];
+        while (fgets(line, sizeof(line), fdef)) {
+            char sym[128];
+            int ord = 0;
+            if (sscanf(line, " AnyLink360_%127s @%d", sym, &ord) == 2) {
+                if (ord > 0 && ord < kMaxOrd) {
+                    if (defPresent[ord]) defDup = true;
+                    defPresent[ord] = 1;
+                    NormalizeSymbol(sym, defNorm[ord], sizeof(defNorm[ord]));
+                    ++defCount;
+                    if (ord > maxDefOrd) maxDefOrd = ord;
+                }
+            }
+        }
+        fclose(fdef);
+    }
+
+    FILE* fipc = fopen("..\\..\\src\\anylink_ipc.h", "r");
+    ck(fipc != NULL, "Static ordinal test: open src/anylink_ipc.h");
+    int ipcCount = 0;
+    int maxIpcOrd = 0;
+    bool ipcDup = false;
+    if (fipc) {
+        char line[256];
+        while (fgets(line, sizeof(line), fipc)) {
+            const char* p = strstr(line, "ANYLINK_ORD_");
+            if (!p) continue;
+            char sym[128];
+            unsigned int ord = 0u;
+            if (sscanf(p, "ANYLINK_ORD_%127[^= ] = %uu;", sym, &ord) == 2 ||
+                sscanf(p, "ANYLINK_ORD_%127[^= ] = %u;", sym, &ord) == 2) {
+                if (ord > 0u && ord < static_cast<unsigned int>(kMaxOrd)) {
+                    if (ipcPresent[ord]) ipcDup = true;
+                    ipcPresent[ord] = 1;
+                    NormalizeSymbol(sym, ipcNorm[ord], sizeof(ipcNorm[ord]));
+                    ++ipcCount;
+                    if (static_cast<int>(ord) > maxIpcOrd) maxIpcOrd = static_cast<int>(ord);
+                }
+            }
+        }
+        fclose(fipc);
+    }
+
+    ck(!defDup && !ipcDup, "Static ordinal test: no duplicate ordinals in .def or anylink_ipc.h");
+    ck(defCount >= 72 && defCount == ipcCount && maxDefOrd == maxIpcOrd,
+       "Static ordinal test: .def and anylink_ipc.h have identical ordinal count and max");
+
+    int mismatches = 0;
+    const int top = (maxDefOrd > maxIpcOrd) ? maxDefOrd : maxIpcOrd;
+    for (int o = 1; o <= top; ++o) {
+        if (defPresent[o] != ipcPresent[o]) {
+            printf("  ORD MISMATCH @%d: def=%d ipc=%d\n", o, defPresent[o], ipcPresent[o]);
+            ++mismatches;
+        } else if (defPresent[o] && strcmp(defNorm[o], ipcNorm[o]) != 0) {
+            printf("  NAME MISMATCH @%d: def='%s' ipc='%s'\n", o, defNorm[o], ipcNorm[o]);
+            ++mismatches;
+        }
+    }
+    ck(mismatches == 0, "Static ordinal test: every ordinal 1..N matches 1-to-1 between AnyLink360.def and anylink_ipc.h");
+
+    // Verify diag_verbose defaults to false (0) in config_store.
+    AnyLinkConfig cfg;
+    ResetDefaultConfig(cfg);
+    ck(!cfg.diagVerbose, "Config default: diag_verbose is 0 (false) by default");
+    ck(!cfg.ds4AudioEnabled, "Config default: DS4/DualSense USB audio is off (#44 stability)");
+    ck(!Config_GetDiagVerbose(), "Config_GetDiagVerbose() is false by default");
+    Config_SetDiagVerbose(true);
+    ck(Config_GetDiagVerbose() && AnyLink_IsDiagVerbose() == 1, "Config_SetDiagVerbose(true) enables verbose flag");
+    Config_SetDiagVerbose(false);
+    ck(!Config_GetDiagVerbose() && AnyLink_IsDiagVerbose() == 0, "Config_SetDiagVerbose(false) disables verbose flag");
+}
+
+static void TestReconnectNotificationTexts() {
+    for (u8 lang = 0u; lang < LANG_COUNT; ++lang) {
+        Lang_Set(lang);
+        const wchar_t* txt = LT(LT_BT_RECONNECT_ADAPTER);
+        ck(txt != NULL && txt[0] != L'\0', "reconnect text present in all languages");
+        ck(txt != NULL && wcsstr(txt, L"AnyLink 360") != NULL,
+           "reconnect text keeps product name");
+        ck(txt != NULL && wcsstr(txt, L"Bluetooth") != NULL,
+           "reconnect text mentions Bluetooth");
+    }
+    Lang_Set(LANG_EN);
+}
+
+int main() {
+    TestShanWan0575VsDs3();
+    TestDs4OgXboxStartAndGuide();
+    TestXiaomiBtGamepad();
+    TestSteamController();
+    TestGipAuthV1Rsa();
+    TestColdBootAllowlistAndAicSemi();
+    TestFirmwareValidation();
+    TestBtAndBleFixes();
+    TestDefAndIpcOrdinalsMatch();
+    TestReconnectNotificationTexts();
+    printf("test_v5_fixes: checks=%d fails=%d\n", g_checks, g_fails);
+    return g_fails ? 1 : 0;
+}

@@ -11,6 +11,7 @@
 
 #include "../core/mt76_defs.h"
 #include "../core/platform.h"
+#include "ampjack_time_policy.h"
 #include "platform_360.h"
 
 #define XA_USB_TIMEOUT_MS 1000
@@ -600,10 +601,10 @@ void xa_sleep_ms(unsigned int ms)
 
 u64 xa_now_ms(void)
 {
-	int64_t t;
-
-	KeQuerySystemTime(&t);
-	return (u64)t / 10000;
+	/* Reloj monotono real: Time Base de 64 bits extendido de forma segura
+	 * (50 MHz); nunca KeQuerySystemTime, que puede saltar al sincronizar la
+	 * hora y disparar antes de tiempo o provocar underflow en restas. */
+	return aj_mftb64() / 50000ULL;
 }
 
 /* ---- log ring ------------------------------------------------------------------------ */
@@ -654,14 +655,17 @@ void xa_log(const char *fmt, ...)
 {
 	static u64 start;
 	char line[256];
-	u64 t = xa_now_ms();
+	u64 now = xa_now_ms();
+	u64 t;
 	va_list ap;
 	int n;
 
 	if (!start)
-		start = t;
-	t -= start;
-	n = aj_snprintf(line, sizeof(line), "[%4u.%03u] ", (u32)(t / 1000), (u32)(t % 1000));
+		start = now;
+	t = AmpJackTimePolicy::SafeElapsedMs(now, start);
+	n = aj_snprintf(line, sizeof(line), "[%4u.%03u] ",
+			AmpJackTimePolicy::LogSeconds(t),
+			AmpJackTimePolicy::LogMillis(t));
 	va_start(ap, fmt);
 	n += xa_vsnprintf(line + n, sizeof(line) - n, fmt, ap);
 	va_end(ap);

@@ -10,7 +10,12 @@ u8 Hid_HatBase(const HidDeviceInfo& info) {
     for (int i = 0; i < info.fieldCount; ++i) {
         const HidField& f = info.fields[i];
         if (f.reportType == 0 && f.usagePage == 0x01u && f.usage == 0x39u) {
+            // 1..8 con null 0: claramente codificacion "clon".
             if (f.logicalMin >= 1 && f.logicalMax >= 8) return 1;
+            // Sony oficial y DS4: 0..7 con 8 = neutral. Un descriptor 0..8
+            // en un mando Sony sigue siendo 0..7 + neutral 8, no 1..8.
+            if (f.logicalMin == 0 && f.logicalMax == 7) return 0;
+            if (info.brand == HID_BRAND_SONY) return 0;
             if (f.logicalMin == 0 && f.logicalMax >= 8) return 1;
             return 0;
         }
@@ -163,6 +168,9 @@ static const HidProfileEntry kHidProfiles[] = {
     { 0x054Cu, 0x0DF2u, HID_BRAND_SONY, HID_MODEL_PS5_DUALSENSE, HID_PROTO_PS5,         HID_FAMILY_PS5 },
     { 0x054Cu, 0x0CDAu, HID_BRAND_SONY, HID_MODEL_PS_CLASSIC,    HID_PROTO_GENERIC,     HID_FAMILY_GENERIC },
     { 0x054Cu, 0x0000u, HID_BRAND_SONY, HID_MODEL_GENERIC,       HID_PROTO_GENERIC,     HID_FAMILY_GENERIC },
+    // Valve Steam Controller (USB cable / wireless receiver)
+    { 0x28DEu, 0x1102u, HID_BRAND_VALVE, HID_MODEL_STEAM_CONTROLLER, HID_PROTO_GENERIC, HID_FAMILY_STEAM },
+    { 0x28DEu, 0x1142u, HID_BRAND_VALVE, HID_MODEL_STEAM_CONTROLLER, HID_PROTO_GENERIC, HID_FAMILY_STEAM },
     // Nintendo
     { 0x057Eu, 0x2009u, HID_BRAND_NINTENDO, HID_MODEL_SWITCH_PRO,  HID_PROTO_SWITCH,      HID_FAMILY_SWITCH_PRO },
     { 0x057Eu, 0x2006u, HID_BRAND_NINTENDO, HID_MODEL_JOYCON,      HID_PROTO_SWITCH,      HID_FAMILY_SWITCH_PRO },
@@ -303,6 +311,7 @@ const char* Hid_FamilyName(u8 family) {
         case HID_FAMILY_XBOX_XID:   return "Xbox Classic XID";
         case HID_FAMILY_WII_REMOTE: return "Wii Remote";
         case HID_FAMILY_FLYDIGI:    return "Flydigi";
+        case HID_FAMILY_STEAM:      return "Steam Controller";
         default:                    return "HID";
     }
 }
@@ -321,6 +330,7 @@ const char* Hid_BrandName(u8 brand) {
         case HID_BRAND_MADCATZ:   return "Mad Catz";
         case HID_BRAND_BROOK:     return "ShanWan/Brook";
         case HID_BRAND_LOGITECH:  return "Logitech";
+        case HID_BRAND_VALVE:     return "Valve";
         case HID_BRAND_GENERIC:   return "Generico";
         default:                  return "Desconocido";
     }
@@ -346,6 +356,7 @@ const char* Hid_ModelName(u8 model) {
         case HID_MODEL_PS2_ADAPTER:      return "PS2 adaptador";
         case HID_MODEL_DIRECTINPUT:      return "DirectInput";
         case HID_MODEL_ANDROID:          return "Android HID";
+        case HID_MODEL_STEAM_CONTROLLER: return "Steam Controller";
         case HID_MODEL_GENERIC:          return "HID generico";
         default:                         return "Desconocido";
     }
@@ -568,23 +579,26 @@ bool Hid_ParseReportDescriptor(const u8* desc, u16 len, HidDeviceInfo& out) {
         }
     }
 
-    // Completar el tipo si el descriptor no lo dejo claro.
-    if (kind == HID_KIND_NONE || kind == HID_KIND_OTHER) {
-        bool hasPadAxis = false;
-        bool hasMouse = false;
-        bool hasKey = false;
-        bool hasButton = false;
-        for (int i = 0; i < out.fieldCount; ++i) {
-            const HidField& f = out.fields[i];
-            if (f.reportType != 0 || (f.flags & HID_FIELD_CONSTANT)) continue;
-            if (f.usagePage == 0x01u && (f.usage == 0x30u || f.usage == 0x31u)) hasPadAxis = true;
-            if (f.usagePage == 0x01u && f.usage == 0x39u) hasPadAxis = true;
-            if (f.usagePage == 0x09u) hasButton = true;
-            if (f.usagePage == 0x07u) hasKey = true;
-            if (f.usagePage == 0x01u && (f.usage == 0x38u || f.hasRange)) hasMouse = true;
-        }
-        if (hasPadAxis && hasButton) kind = HID_KIND_GAMEPAD;
-        else if (hasKey) kind = HID_KIND_KEYBOARD;
+    // Analizar senales de mando aunque el descriptor ya haya fijado un tipo
+    // por colecciones: iPega/GameSir/hibridos exponen una coleccion de teclado
+    // o consumer junto a ejes X/Y + botones, y deben seguir siendo gamepad.
+    bool hasPadAxis = false;
+    bool hasMouse = false;
+    bool hasKey = false;
+    bool hasButton = false;
+    for (int i = 0; i < out.fieldCount; ++i) {
+        const HidField& f = out.fields[i];
+        if (f.reportType != 0 || (f.flags & HID_FIELD_CONSTANT)) continue;
+        if (f.usagePage == 0x01u && (f.usage == 0x30u || f.usage == 0x31u)) hasPadAxis = true;
+        if (f.usagePage == 0x01u && f.usage == 0x39u) hasPadAxis = true;
+        if (f.usagePage == 0x09u) hasButton = true;
+        if (f.usagePage == 0x07u) hasKey = true;
+        if (f.usagePage == 0x01u && (f.usage == 0x38u || f.hasRange)) hasMouse = true;
+    }
+    if (hasPadAxis && hasButton) {
+        kind = HID_KIND_GAMEPAD;
+    } else if (kind == HID_KIND_NONE || kind == HID_KIND_OTHER) {
+        if (hasKey) kind = HID_KIND_KEYBOARD;
         else if (hasMouse) kind = HID_KIND_MOUSE;
         else kind = HID_KIND_OTHER;
     }
@@ -1175,6 +1189,118 @@ bool DecodePs5(const u8* data, u16 dataLen, u8 rid, HidPadState& pad, u8 hatBase
     return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// Valve Steam Controller (28DE:1102 cable / 28DE:1142 dongle inalambrico).
+// Reporte vendor de 64 bytes: 01 00 01 3C | seq(4) | btn(3) | LT8 RT8 ...
+// Offsets: botones 8..10, LT 11, RT 12, stick izq 16/18, trackpad der 20/22,
+// gatillos completos 24/26 (solo cable). El reporte 0x01 tambien se usa para
+// hotplug (subtipo 0x03) y secuencia (0x04): esos no actualizan el pad.
+// ---------------------------------------------------------------------------
+static u16 SteamReadLe16(const u8* p) {
+    return static_cast<u16>(static_cast<u16>(p[0]) | (static_cast<u16>(p[1]) << 8));
+}
+static short SteamReadS16(const u8* p) {
+    return static_cast<short>(SteamReadLe16(p));
+}
+static u8 SteamTrigger16(u16 full, u8 byteVal) {
+    if (full != 0u) {
+        int v = static_cast<int>(full) >> 7; // 0..32767 -> 0..255
+        if (v > 255) v = 255;
+        return static_cast<u8>(v);
+    }
+    return byteVal;
+}
+static short SteamSmoothAxis(int v, int dz) {
+    if (dz < 0) dz = 0;
+    if (v > dz) {
+        const int range = 32767 - dz;
+        if (range <= 0) return 0;
+        return static_cast<short>(((v - dz) * 32767) / range);
+    }
+    if (v < -dz) {
+        const int range = 32768 - dz;
+        if (range <= 0) return 0;
+        int out = ((v + dz) * 32768) / range;
+        if (out < -32768) out = -32768;
+        return static_cast<short>(out);
+    }
+    return 0;
+}
+
+bool DecodeSteamController(const u8* report, u16 len, HidPadState& pad) {
+    // Reporte vendor completo. Se exige cabecera de estado + subtipo Update.
+    if (!report || len < 28u) return false;
+    if (report[0] != 0x01u || report[2] != 0x01u) return false;
+
+    const u32 b = static_cast<u32>(report[8]) |
+                  (static_cast<u32>(report[9]) << 8) |
+                  (static_cast<u32>(report[10]) << 16);
+
+    u16 buttons = 0;
+    u32 raw = 0;
+    // Botones frontales (A/B/X/Y). Bits bajos del bloque Valve ulButtons.
+    if (b & 0x000080u) { buttons |= kPadA; raw |= 1u << 0; }
+    if (b & 0x000020u) { buttons |= kPadB; raw |= 1u << 1; }
+    if (b & 0x000040u) { buttons |= kPadX; raw |= 1u << 2; }
+    if (b & 0x000010u) { buttons |= kPadY; raw |= 1u << 3; }
+    // Hombros.
+    if (b & 0x000008u) { buttons |= kPadLB; raw |= 1u << 4; }
+    if (b & 0x000004u) { buttons |= kPadRB; raw |= 1u << 5; }
+    // Botones de sistema.
+    if (b & 0x001000u) { buttons |= kPadBack;  raw |= 1u << 6; } // Select / Back
+    if (b & 0x002000u) { buttons |= kPadGuide; raw |= 1u << 10; } // Steam -> Guia
+    if (b & 0x004000u) { buttons |= kPadStart; raw |= 1u << 7; }
+    // Paddles traseros L4/R4 (grips) + clicks de stick/trackpad.
+    if (b & 0x00008000u) { buttons |= kPadLThumb; raw |= 1u << 8; } // L4
+    if (b & 0x00010000u) { buttons |= kPadRThumb; raw |= 1u << 9; } // R4
+    if (b & 0x00020000u) buttons |= kPadLThumb; // click trackpad izquierdo
+    if (b & 0x00040000u) buttons |= kPadRThumb; // click trackpad derecho
+    if (b & 0x00400000u) buttons |= kPadLThumb; // click del joystick
+
+    // D-Pad en los bits 8..11 del bloque de botones (trackpad izquierdo).
+    const bool dUp    = (b & 0x000100u) != 0u;
+    const bool dRight = (b & 0x000200u) != 0u;
+    const bool dLeft  = (b & 0x000400u) != 0u;
+    const bool dDown  = (b & 0x000800u) != 0u;
+    u8 hat = 0xFF;
+    ApplyDpadBits(dUp, dDown, dLeft, dRight, buttons, hat);
+
+    // Stick izquierdo: si bit7 y bit3 estan activos, l_an_* contiene la
+    // posicion del trackpad izquierdo (paquete intercalado), no del stick.
+    short lx = 0, ly = 0;
+    const bool leftAxesArePad = (b & 0x00080000u) != 0u; // STEAM_LEFTPAD_FINGERDOWN_MASK
+    if (!leftAxesArePad) {
+        lx = SteamReadS16(report + 16);
+        ly = static_cast<short>(-SteamReadS16(report + 18));
+    }
+
+    // Trackpad derecho -> stick derecho suavizado con deadzone limpia.
+    short rx = SteamReadS16(report + 20);
+    short ry = static_cast<short>(-SteamReadS16(report + 22));
+    rx = SteamSmoothAxis(static_cast<int>(rx), 1400);
+    ry = SteamSmoothAxis(static_cast<int>(ry), 1400);
+
+    const u16 ltFull = SteamReadLe16(report + 24);
+    const u16 rtFull = SteamReadLe16(report + 26);
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons      = buttons;
+    pad.leftTrigger  = SteamTrigger16(ltFull, report[11]);
+    pad.rightTrigger = SteamTrigger16(rtFull, report[12]);
+    pad.leftX        = lx;
+    pad.leftY        = ly;
+    pad.rightX       = rx;
+    pad.rightY       = ry;
+    pad.hat          = hat;
+    pad.battery      = 0xFF;
+    pad.valid        = 1;
+    // rawButtons: incluir la cruceta para que el remapeador pueda capturarla.
+    pad.rawButtons   = raw;
+    pad.rawButtons   = Hid_RawWithDpad(pad);
+    return true;
+}
+
 // Switch Pro Controller (057E:2009), reporte 0x30. El descriptor oficial
 // engana: el reporte real usa sticks de 12 bits empaquetados (6 bytes) y la
 // cruceta como bits individuales, no como hat numerico.
@@ -1340,6 +1466,63 @@ bool DecodeXInput(const u8* report, u16 len, HidPadState& pad) {
     return true;
 }
 
+// Flydigi Direwolf 4 / firmware 7.2.x (formato V2 medido): transferencia USB
+// de 32 bytes con cabecera 00 14 (o Report ID 0x04 + 00 14). Layout:
+//   [2..3] botones u16 LE con bits XInput (A=0x1000...), [4] LT, [5] RT,
+//   [6..13] sticks i16 LE (LX,LY,RX,RY), [19] bits 3/2 = paddles L4/R4.
+// Las respuestas a comandos (bytes 14..15 == A5 10 / A5 22) no son estado.
+static bool DecodeFlydigiV2Internal(const u8* report, u16 len, HidPadState& pad) {
+    if (!report || len < 14u) return false;
+    const u8* r = report;
+    u16 n = len;
+    // Report ID 0x04/0x01 delante del payload 00 14 ...
+    if (n >= 15u && (r[0] == 0x04u || r[0] == 0x01u) && r[1] == 0x00u && r[2] == 0x14u) {
+        ++r; --n;
+    }
+    if (n < 14u || r[0] != 0x00u || r[1] != 0x14u) return false;
+    if (n >= 16u && r[14] == 0xA5u && (r[15] == 0x10u || r[15] == 0x22u)) {
+        return false; // reply de info/estado, no paquete de input
+    }
+
+    const u16 wButtons = static_cast<u16>(
+        static_cast<u16>(r[2]) | (static_cast<u16>(r[3]) << 8));
+    u16 buttons = wButtons;
+
+    const bool up    = (wButtons & kPadDpadUp) != 0u;
+    const bool down  = (wButtons & kPadDpadDown) != 0u;
+    const bool left  = (wButtons & kPadDpadLeft) != 0u;
+    const bool right = (wButtons & kPadDpadRight) != 0u;
+    u16 dummy = 0;
+    u8 hat = 0xFF;
+    ApplyDpadBits(up, down, left, right, dummy, hat);
+
+    const short lx = static_cast<short>(static_cast<u16>(r[6])  | (static_cast<u16>(r[7])  << 8));
+    const short ly = static_cast<short>(static_cast<u16>(r[8])  | (static_cast<u16>(r[9])  << 8));
+    const short rx = static_cast<short>(static_cast<u16>(r[10]) | (static_cast<u16>(r[11]) << 8));
+    const short ry = static_cast<short>(static_cast<u16>(r[12]) | (static_cast<u16>(r[13]) << 8));
+
+    u32 raw = static_cast<u32>(wButtons);
+    if (wButtons & kPadGuide) raw |= RAW_HOME;
+    if (n > 19u) {
+        if (r[19] & 0x08u) raw |= (1u << 20); // paddle izquierdo L4
+        if (r[19] & 0x04u) raw |= (1u << 21); // paddle derecho R4
+    }
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons = buttons;
+    pad.rawButtons = raw;
+    pad.leftTrigger = r[4];
+    pad.rightTrigger = r[5];
+    pad.leftX = lx;
+    pad.leftY = ly;
+    pad.rightX = rx;
+    pad.rightY = ry;
+    pad.hat = hat;
+    pad.battery = 0xFF;
+    pad.valid = 1;
+    return true;
+}
+
 // Flydigi Vader/Apex DInput por USB (interfaz vendor 2). El reporte V1 ocupa
 // 32 bytes; los ejes y botones son los documentados por SDL/OpenJoystickDriver:
 //   data[9]  = hat + A/B/Back/X, data[10] = Y/Start/LB/RB/L3/R3,
@@ -1348,7 +1531,8 @@ bool DecodeXInput(const u8* report, u16 len, HidPadState& pad) {
 //   data[23/24] = LT/RT.
 static bool DecodeFlydigiV1Internal(const u8* r, u16 len, HidPadState& pad) {
     if (!r || len < 25u) return false;
-    if (r[0] != 0x04u && r[0] != 0xFEu) return false;
+    // Formato V1 (Vader/Apex): Report ID 0x04 + 0xFE, o variante sin ID 0xFE.
+    if (!((r[0] == 0x04u && r[1] == 0xFEu) || r[0] == 0xFEu)) return false;
 
     u16 buttons = 0;
     u32 raw = 0;
@@ -1701,6 +1885,80 @@ u8 ReportIdOf(const HidDeviceInfo& info, const u8* report, u16 len, const u8*& d
 } // namespace
 
 // Envoltorios publicos para el camino BLE/HOGP (ble_hogp.cpp).
+bool DecodeSteamControllerReport(const u8* report, u16 len, HidPadState& pad) {
+    HidDeviceInfo info;
+    memset(&info, 0, sizeof(info));
+    info.kind = HID_KIND_GAMEPAD;
+    info.family = HID_FAMILY_STEAM;
+    info.brand = HID_BRAND_VALVE;
+    info.model = HID_MODEL_STEAM_CONTROLLER;
+    info.vid = 0x28DEu;
+    info.pid = 0x1102u;
+    return Hid_DecodeGamepad(info, report, len, pad);
+}
+
+static short SteamBleS16(const u8* p) {
+    return static_cast<short>(static_cast<u16>(p[0]) | (static_cast<u16>(p[1]) << 8));
+}
+static void SteamBlePut16(u8* p, short v) {
+    const u16 u = static_cast<u16>(v);
+    p[0] = static_cast<u8>(u & 0xFFu);
+    p[1] = static_cast<u8>((u >> 8) & 0xFFu);
+}
+
+static bool SteamBleParseState(SteamBleState& st, const u8* buf, u16 len, HidPadState& pad) {
+    if (!buf || len < 2u) return false;
+    if ((buf[0] & 0x0Fu) != 0x04u) return false; // k_EBLEReportState
+    const u16 mask = static_cast<u16>((buf[0] & 0xF0u) | (static_cast<u16>(buf[1]) << 8));
+    const u8* p = buf + 2;
+    const u8* end = buf + len;
+#define STEAM_BLE_NEED(n) do { if (!p || p + (n) > end) return false; } while (0)
+    if (mask & 0x0010u) { STEAM_BLE_NEED(3); memcpy(st.buttons, p, 3); p += 3; }
+    if (mask & 0x0020u) { STEAM_BLE_NEED(2); st.trigL = p[0]; st.trigR = p[1]; p += 2; }
+    if (mask & 0x0040u) { STEAM_BLE_NEED(3); p += 3; }
+    if (mask & 0x0080u) { STEAM_BLE_NEED(4); st.lx = SteamBleS16(p); st.ly = SteamBleS16(p + 2); p += 4; }
+    if (mask & 0x0100u) { STEAM_BLE_NEED(4); p += 4; }
+    if (mask & 0x0200u) { STEAM_BLE_NEED(4); st.rx = SteamBleS16(p); st.ry = SteamBleS16(p + 2); p += 4; }
+    // IMU/trackpad extras opcionales: no se usan, pero se validan longitudes.
+    if (mask & 0x0400u) { STEAM_BLE_NEED(6); p += 6; }
+    if (mask & 0x0800u) { STEAM_BLE_NEED(6); p += 6; }
+    if (mask & 0x1000u) { STEAM_BLE_NEED(8); p += 8; }
+#undef STEAM_BLE_NEED
+
+    u8 stdRep[64];
+    memset(stdRep, 0, sizeof(stdRep));
+    stdRep[0] = 0x01u; stdRep[1] = 0x00u; stdRep[2] = 0x01u; stdRep[3] = 60u;
+    stdRep[8]  = st.buttons[0];
+    stdRep[9]  = st.buttons[1];
+    stdRep[10] = st.buttons[2];
+    stdRep[11] = st.trigL;
+    stdRep[12] = st.trigR;
+    SteamBlePut16(stdRep + 16, st.lx);
+    SteamBlePut16(stdRep + 18, st.ly);
+    SteamBlePut16(stdRep + 20, st.rx);
+    SteamBlePut16(stdRep + 22, st.ry);
+    return DecodeSteamController(stdRep, sizeof(stdRep), pad);
+}
+
+bool SteamBle_HandleReport(SteamBleState& st, const u8* report, u16 len, HidPadState& pad) {
+    if (!report || len < 20u || report[0] != 0x03u) return false;
+    const u8 hdr = report[1];
+    if ((hdr & 0x80u) == 0u) return false; // REPORT_SEGMENT_DATA_FLAG
+    const u8 seg = static_cast<u8>(hdr & 0x07u);
+    if (seg != st.expectedSeg) {
+        st.expectedSeg = 0;
+        if (seg != 0u) return false;
+    }
+    if (static_cast<u32>(seg) * 18u + 18u > sizeof(st.buf)) return false;
+    memcpy(st.buf + static_cast<u32>(seg) * 18u, report + 2, 18u);
+    if ((hdr & 0x40u) != 0u) { // REPORT_SEGMENT_LAST_FLAG
+        st.expectedSeg = 0;
+        return SteamBleParseState(st, st.buf, static_cast<u16>((seg + 1u) * 18u), pad);
+    }
+    st.expectedSeg = static_cast<u8>(seg + 1u);
+    return false;
+}
+
 bool DecodeXboxGip(const u8* report, u16 len, HidPadState& pad) {
     return DecodeXboxGipInternal(report, len, pad);
 }
@@ -1725,8 +1983,74 @@ u32 Hid_RawWithDpad(const HidPadState& pad) {
     return RawWithDpadInternal(pad);
 }
 
+bool Hid_DecodeXiaomiBt(const u8* report, u16 len, HidPadState& pad) {
+    // Xiaomi Mi Gamepad por Bluetooth. El reporte de entrada tiene 21 bytes:
+    //   [0]=0x04, [1..2]=botones, [4]=D-Pad, [5..8]=sticks,
+    //   [11]=LT, [12]=RT, [19]=bateria, [20]&1=boton MI/Guide.
+    if (!report || len < 21u || report[0] != 0x04u) return false;
+    u16 buttons = 0u;
+    u32 raw = 0u;
+    u8 hat = 0xFFu;
+    const u8 b1 = report[1];
+    const u8 b2 = report[2];
+    if (b1 & 0x01u) { buttons |= kPadA;       raw |= 1u << 0; }
+    if (b1 & 0x02u) { buttons |= kPadB;       raw |= 1u << 1; }
+    if (b1 & 0x08u) { buttons |= kPadX;       raw |= 1u << 2; }
+    if (b1 & 0x10u) { buttons |= kPadY;       raw |= 1u << 3; }
+    if (b1 & 0x40u) { buttons |= kPadLB;      raw |= 1u << 4; }
+    if (b1 & 0x80u) { buttons |= kPadRB;      raw |= 1u << 5; }
+    if (b2 & 0x04u) { buttons |= kPadBack;    raw |= 1u << 6; }
+    if (b2 & 0x08u) { buttons |= kPadStart;   raw |= 1u << 7; }
+    if (b2 & 0x20u) { buttons |= kPadLThumb;  raw |= 1u << 8; }
+    if (b2 & 0x40u) { buttons |= kPadRThumb;  raw |= 1u << 9; }
+    if (report[20] & 0x01u) { buttons |= kPadGuide; raw |= 1u << 10; }
+
+    int dpDir = -1;
+    if (report[4] <= 7u) dpDir = static_cast<int>(report[4]);
+    ApplyDpadState(dpDir, buttons, hat);
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons = buttons;
+    pad.rawButtons = raw;
+    pad.leftTrigger = report[11];
+    pad.rightTrigger = report[12];
+    pad.leftX = ScaleByteAxis(report[5]);
+    pad.leftY = InvertAxis(ScaleByteAxis(report[6]));
+    pad.rightX = ScaleByteAxis(report[7]);
+    pad.rightY = InvertAxis(ScaleByteAxis(report[8]));
+    pad.hat = hat;
+    pad.battery = (report[19] <= 100u) ? report[19] : 0xFFu;
+    pad.valid = 1u;
+    return true;
+}
+
 bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
                        HidPadState& pad) {
+    if (info.family == HID_FAMILY_STEAM) {
+        return DecodeSteamController(report, len, pad);
+    }
+    // Paquete XInput empaquetado en HID: 00 14 ... (o Report ID 0x01 delante).
+    // Es la firma real de clones/receptores 045E:028E por HID (Fantech WGP12,
+    // iPega) y del Flydigi Direwolf 4 V2. Se decodifica por layout real aunque
+    // el descriptor HID del clon sea incorrecto o generico.
+    if (report &&
+        ((len >= 14u && report[0] == 0x00u && report[1] == 0x14u) ||
+         (len >= 21u && report[0] == 0x01u && report[1] == 0x00u && report[2] == 0x14u))) {
+        if (info.family == HID_FAMILY_FLYDIGI) {
+            return DecodeFlydigiV2Internal(report, len, pad);
+        }
+        if (DecodeXInput(report, len, pad)) return true;
+    }
+    // DS4 por Bluetooth: el Report ID 0x11 (extendido, 78 bytes) es una
+    // firma inequivoca. Aunque el SDP haya dejado familia GENERIC o el
+    // descriptor del clon sea incompleto, se decodifica con el layout PS4
+    // real (base +2) en lugar de caer al fallback generico Android.
+    if (info.family == HID_FAMILY_GENERIC && report && len >= 10u &&
+        report[0] == 0x11u) {
+        if (DecodePs4(report + 1, static_cast<u16>(len - 1u), 0x11u, pad, 0u)) {
+            return true;
+        }
+    }
     if (info.family == HID_FAMILY_XINPUT) {
         return DecodeXInput(report, len, pad);
     }
@@ -1740,6 +2064,7 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
         return DecodeWiiRemoteInternal(report, len, pad);
     }
     if (info.family == HID_FAMILY_FLYDIGI) {
+        if (DecodeFlydigiV2Internal(report, len, pad)) return true;
         if (report && len >= 25u && (report[0] == 0x04u || report[0] == 0xFEu)) {
             if (DecodeFlydigiV1Internal(report, len, pad)) return true;
         }
@@ -1767,8 +2092,12 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
 
     // Familias conocidas pueden llegar sin descriptor HID previo (por ejemplo BT sin SDP):
     // inspeccionar report[0] directamente sin depender de hasReportIds.
+    // Nota (#45): clones ShanWan 2563:0575 tienen descriptor HID estandar sin
+    // report IDs (reportIds=0, 19 B) donde pulsar Square/X pone report[0]=0x01.
+    // No activar DecodePs3 (49 B) en reportes cortos sin report IDs.
     if (report && len >= 2u) {
-        if (info.family == HID_FAMILY_PS3 && report[0] == 0x01u) {
+        if (info.family == HID_FAMILY_PS3 && report[0] == 0x01u &&
+            (info.hasReportIds != 0u || info.fieldCount == 0u || len >= 49u)) {
             if (DecodePs3(report + 1, static_cast<u16>(len - 1u), pad)) return true;
         } else if (info.family == HID_FAMILY_PS4 && (report[0] == 0x01u || report[0] == 0x11u)) {
             if (DecodePs4(report + 1, static_cast<u16>(len - 1u), report[0], pad, hatBase)) return true;

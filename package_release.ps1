@@ -7,7 +7,9 @@
 # Uso (despues de compilar plugins y Manager):
 #   powershell -ExecutionPolicy Bypass -File .\package_release.ps1
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [string]$BuildId = "",
+    [switch]$TestPackage
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +70,50 @@ if (-not (Test-Path -LiteralPath $payload)) {
     throw "Falta $payload"
 }
 Replace-ZipEntry $payload "Apps\AnyLink 360 Manager\default.xex" $mgrSrc
+
+# Sincronizar los 60 firmwares vigentes en el payload (excluye xone_dongle/FW_ACC)
+$fwDir = Join-Path $root "firmware"
+if (Test-Path -LiteralPath $fwDir) {
+    $fwFiles = @(Get-ChildItem -LiteralPath $fwDir -File | Where-Object {
+        ($_.Extension -ieq ".bin" -or $_.Extension -ieq ".hcd" -or
+         $_.Extension -ieq ".sfi" -or $_.Extension -ieq ".ddc" -or
+         $_.Extension -ieq ".bseq") -and
+        $_.Name -notmatch '^(xone_dongle|FW_ACC)' -and
+        $_.Name -notmatch '\.(bak|tmp)$'
+    })
+    foreach ($f in $fwFiles) {
+        Replace-ZipEntry $payload ("firmware\" + $f.Name) $f.FullName
+    }
+    # Quitar del payload cualquier firmware obsoleto que ya no este en firmware\
+    $want = @{}
+    foreach ($f in $fwFiles) { $want[$f.Name.ToLowerInvariant()] = $true }
+    $zip = [System.IO.Compression.ZipFile]::Open($payload, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $stale = @($zip.Entries | Where-Object {
+            $_.FullName -like 'firmware\*' -and
+            $want.ContainsKey([System.IO.Path]::GetFileName($_.FullName).ToLowerInvariant()) -eq $false
+        })
+        foreach ($e in $stale) { $e.Delete() }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+# Assets HD v5.0 (Aurora + nxeart) tambien dentro del payload y del ZIP del Manager
+$assetNames = @("GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset")
+foreach ($fn in $assetNames) {
+    $assetPath = Join-Path $root "aurora_assets\$fn"
+    if (Test-Path -LiteralPath $assetPath) {
+        $entry = "Apps\AnyLink 360 Manager\aurora_assets\$fn"
+        Replace-ZipEntry $payload $entry $assetPath
+        Replace-ZipEntry $managerZip $entry $assetPath
+    }
+}
+$nxeartPath = Join-Path $root "aurora_assets\nxeart"
+if (Test-Path -LiteralPath $nxeartPath) {
+    Replace-ZipEntry $payload "Apps\AnyLink 360 Manager\nxeart" $nxeartPath
+    Replace-ZipEntry $managerZip "Apps\AnyLink 360 Manager\nxeart" $nxeartPath
+}
 $rghBuild = Join-Path $root "build\AnyLink360_RGH.xex"
 $xeBuild  = Join-Path $root "build\AnyLink360_XeUnshackle.xex"
 $ppBuild  = Join-Path $root "build\AnyLink360_PeerPressure.xex"
@@ -83,7 +129,13 @@ if (Test-Path -LiteralPath $ppBuild) {
 
 Push-Location (Join-Path $root "installer")
 try {
-    & dotnet publish -c Release -p:PublishSingleFile=true --self-contained false -o publish
+    if (Test-Path -LiteralPath "publish") { Remove-Item -LiteralPath "publish" -Recurse -Force }
+    & dotnet publish -c Release -r win-x64 --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:EnableCompressionInSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:IncludeAllContentForSelfExtract=true `
+        -o publish
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish fallo" }
 } finally {
     Pop-Location
@@ -100,7 +152,19 @@ try {
     Copy-Item -LiteralPath $publishedInstaller -Destination $rootInstaller -Force
 }
 
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "make_update_assets.ps1") -Version $Version
+$updArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $root "make_update_assets.ps1"), "-Version", $Version)
+if ($BuildId) { $updArgs += @("-BuildId", $BuildId) }
+if ($TestPackage) { $updArgs += "-TestPackage" }
+& powershell @updArgs
 if ($LASTEXITCODE -ne 0) { throw "make_update_assets.ps1 fallo" }
 
-Write-Host "Release v$Version empaquetado en $root\dist\v$Version"
+if ($TestPackage) {
+    $effBid = $BuildId
+    if (-not $effBid) {
+        $bidRaw = Get-Content -LiteralPath (Join-Path $root "src\build_id.h") -Raw
+        if ($bidRaw -match 'ANYLINK_BUILD_ID\s+"([^"]+)"') { $effBid = $Matches[1] }
+    }
+    Write-Host "Paquete de prueba v$Version-$effBid empaquetado en $root\dist\v$Version-$effBid (dist\v$Version intacto)"
+} else {
+    Write-Host "Release v$Version empaquetado en $root\dist\v$Version"
+}

@@ -1,4 +1,5 @@
 #include "xinput_virtual.h"
+#include "anylink_time.h"
 #include "bt_hid.h"
 #include "ble_hogp.h"
 #include "usb_hid.h"
@@ -7,11 +8,16 @@
 #include "xbox_hooks.h"
 #include "ampjack_bridge.h"
 #include "config_store.h"
+#include "remap.h"
 
 #include <string.h>
 
 #ifdef _XBOX
 #include <xtl.h>
+
+#ifndef XINPUT_DEVSUBTYPE_GUITAR
+#define XINPUT_DEVSUBTYPE_GUITAR 0x06
+#endif
 
 typedef LONG NTSTATUS;
 #ifndef STATUS_SUCCESS
@@ -107,6 +113,7 @@ struct XvSlot {
     DWORD ctx;
     DWORD uid;
     DWORD lastGuideMs;
+    volatile LONG prevGuide;
     u8    lastPushedUser;
 };
 
@@ -335,7 +342,10 @@ static const short kStickDeadzone = 3000;
 
 static void FillGamepadFromPad(XINPUT_GAMEPAD& dst, const HidPadState& st, int /*slotIdx*/) {
     memset(&dst, 0, sizeof(dst));
-    dst.wButtons      = static_cast<WORD>(st.buttons & static_cast<u16>(~HID_PAD_GUIDE_BIT));
+    // Mantener 0x0400 (Guide) en el estado que ve XAM: permite que el HUD
+    // detecte pulsacion prolongada (menu de apagado/reinicio) ademas del
+    // XamInputSendXenonButtonPress de flanco. Los juegos lo ignoran.
+    dst.wButtons      = static_cast<WORD>(st.buttons & 0xFFFFu);
     dst.bLeftTrigger  = st.leftTrigger;
     dst.bRightTrigger = st.rightTrigger;
     dst.sThumbLX      = ApplyDeadzone(st.leftX, kStickDeadzone);
@@ -354,6 +364,15 @@ static bool PadHasInput(const HidPadState& st) {
         return true;
     }
     return false;
+}
+
+static bool IsAnyUserQuery(DWORD user, DWORD flags) {
+    return (((user & 0xFFu) == 0xFFu) || ((flags & 0x40000000u) != 0u));
+}
+
+static bool FlagsAllowGamepad(DWORD flags) {
+    const DWORD types = flags & 0xFFu;
+    return (types == 0u) || ((types & 0x01u) != 0u);
 }
 
 // Kernel state reader detour: serves virtual contexts (0x10000005..0x10000008).
@@ -411,10 +430,11 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentSetState, reentSlot);
-    const bool anyUser = ((user & 0xFFu) == 0xFFu);
+    const bool anyUser = IsAnyUserQuery(user, flags);
+    const bool allowPad = FlagsAllowGamepad(flags);
     const bool ogMode = (InterlockedCompareExchange(&g_ogTitleMode, 0, 0) != 0);
 
-    if (entered && !anyUser && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
+    if (entered && allowPad && !anyUser && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
         const int v = FindSlotByUser(user);
         if (v >= 0) {
             DWORD r = ERROR_SUCCESS;
@@ -448,10 +468,10 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
     // anyUser: si XAM original no tiene mando nativo, usar el pad virtual.
     // En modo OG (XeFu) ademas se redirige al primer pad virtual activo si
     // XeFu pide la vibracion con otro indice de usuario sin mando nativo.
-    if (entered && result != ERROR_SUCCESS &&
+    if (entered && allowPad && result != ERROR_SUCCESS &&
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0 &&
         (anyUser || ogMode)) {
-        int v = FindSlotByUser(user);
+        int v = FindSlotByUser(anyUser ? 0xFFu : user);
         if (v < 0 && ogMode) v = FindSlotByUser(0xFFu);
         if (v >= 0) {
             __try {
@@ -478,7 +498,7 @@ static DWORD Hook_XamInputSetState(DWORD user, DWORD flags, XINPUT_VIBRATION* vi
 static void FillVirtualCapsEx(XInputCapsExK* caps) {
     memset(caps, 0, sizeof(*caps));
     caps->Type    = XINPUT_DEVTYPE_GAMEPAD;
-    caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+    caps->SubType = Remap_GetGuitarMode() ? XINPUT_DEVSUBTYPE_GUITAR : XINPUT_DEVSUBTYPE_GAMEPAD;
     caps->Flags   = 0x0001u; // XINPUT_CAPS_FFB_SUPPORTED
     caps->Gamepad.wButtons = 0xF3FFu;
     caps->Gamepad.bLeftTrigger = 0xFFu;
@@ -494,7 +514,7 @@ static void FillVirtualCapsEx(XInputCapsExK* caps) {
 static void FillVirtualCapsStd(XINPUT_CAPABILITIES* caps) {
     memset(caps, 0, sizeof(*caps));
     caps->Type    = XINPUT_DEVTYPE_GAMEPAD;
-    caps->SubType = XINPUT_DEVSUBTYPE_GAMEPAD;
+    caps->SubType = Remap_GetGuitarMode() ? XINPUT_DEVSUBTYPE_GUITAR : XINPUT_DEVSUBTYPE_GAMEPAD;
     caps->Flags   = XINPUT_CAPS_FFB_SUPPORTED;
     caps->Gamepad.wButtons        = 0xF3FFu;
     caps->Gamepad.bLeftTrigger    = 0xFFu;
@@ -513,9 +533,10 @@ static DWORD Hook_XamInputGetCapabilitiesEx(DWORD unk, DWORD user, DWORD flags, 
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentGetCaps, reentSlot);
-    const bool anyUser = ((user & 0xFFu) == 0xFFu);
+    const bool anyUser = IsAnyUserQuery(user, flags);
+    const bool allowPad = FlagsAllowGamepad(flags);
 
-    if (entered && !anyUser && capsPtr != NULL &&
+    if (entered && allowPad && !anyUser && capsPtr != NULL &&
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
         const int v = FindSlotByUser(user);
         if (v >= 0) {
@@ -538,9 +559,9 @@ static DWORD Hook_XamInputGetCapabilitiesEx(DWORD unk, DWORD user, DWORD flags, 
             result = ERROR_DEVICE_NOT_CONNECTED;
         }
     }
-    if (entered && anyUser && result != ERROR_SUCCESS && capsPtr != NULL &&
+    if (entered && allowPad && anyUser && result != ERROR_SUCCESS && capsPtr != NULL &&
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
-        if (FindSlotByUser(user) >= 0) {
+        if (FindSlotByUser(0xFFu) >= 0) {
             __try {
                 FillVirtualCapsEx(reinterpret_cast<XInputCapsExK*>(capsPtr));
                 result = ERROR_SUCCESS;
@@ -559,9 +580,10 @@ static DWORD Hook_XamInputGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABI
 
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentGetCapsStd, reentSlot);
-    const bool anyUser = ((user & 0xFFu) == 0xFFu);
+    const bool anyUser = IsAnyUserQuery(user, flags);
+    const bool allowPad = FlagsAllowGamepad(flags);
 
-    if (entered && !anyUser && caps != NULL &&
+    if (entered && allowPad && !anyUser && caps != NULL &&
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
         const int v = FindSlotByUser(user);
         if (v >= 0) {
@@ -584,9 +606,9 @@ static DWORD Hook_XamInputGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABI
             result = ERROR_DEVICE_NOT_CONNECTED;
         }
     }
-    if (entered && anyUser && result != ERROR_SUCCESS && caps != NULL &&
+    if (entered && allowPad && anyUser && result != ERROR_SUCCESS && caps != NULL &&
         InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
-        if (FindSlotByUser(user) >= 0) {
+        if (FindSlotByUser(0xFFu) >= 0) {
             __try {
                 FillVirtualCapsStd(caps);
                 result = ERROR_SUCCESS;
@@ -652,16 +674,28 @@ static bool StateLooksInactive(const XINPUT_STATE& st) {
 }
 
 static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state) {
-    // XAM usa state == NULL como consulta de conexion. Reenviar SIEMPRE al
-    // original: rechazarlo hacia que menus como XBGuard creyeran que no hay
-    // ningun mando. El hook solo sintetiza estado si hay buffer de salida.
+    // XAM usa state == NULL como consulta de conexion. Si el original no
+    // conoce el pad virtual (bind no disponible / bind soltado al cambiar de
+    // titulo), sintetizamos ERROR_SUCCESS para que menus como XBGuard y los
+    // juegos no crean que no hay mando.
     if (!state) {
+        int reentSlot = -1;
+        const bool entered = EnterGuard(g_reentGetState, reentSlot);
+        DWORD result = ERROR_DEVICE_NOT_CONNECTED;
         __try {
-            return g_origGetState ? g_origGetState(user, flags, state)
-                                  : ERROR_DEVICE_NOT_CONNECTED;
+            result = g_origGetState ? g_origGetState(user, flags, state)
+                                    : ERROR_DEVICE_NOT_CONNECTED;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
-            return ERROR_DEVICE_NOT_CONNECTED;
+            result = ERROR_DEVICE_NOT_CONNECTED;
         }
+        if (entered && result != ERROR_SUCCESS &&
+            InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0 &&
+            FlagsAllowGamepad(flags)) {
+            const int v = FindSlotByUser(IsAnyUserQuery(user, flags) ? 0xFFu : user);
+            if (v >= 0) result = ERROR_SUCCESS;
+        }
+        LeaveGuard(g_reentGetState, reentSlot);
+        return result;
     }
     if (!MmIsAddressValid(state)) return ERROR_DEVICE_NOT_CONNECTED;
     // XeFu (juegos Xbox clasica) lee el mando virtual por la ruta original de
@@ -680,15 +714,15 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
     int reentSlot = -1;
     const bool entered = EnterGuard(g_reentGetState, reentSlot);
     DWORD result = ERROR_DEVICE_NOT_CONNECTED;
-    const bool anyUser = ((user & 0xFFu) == 0xFFu);
+    const bool anyUser = IsAnyUserQuery(user, flags);
+    const bool allowPad = FlagsAllowGamepad(flags);
 
     __try {
         if (g_origGetState) {
             result = g_origGetState(user, flags, state);
         }
-        if (entered && InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
-            // Un mando fisico en reposo conserva su dwPacketNumber, asi que
-            // "SUCCESS + paquete 0 + todo a cero" es un puerto vacio.
+        if (entered && allowPad &&
+            InterlockedCompareExchange(&g_titleBlocked, 0, 0) == 0) {
             if (anyUser) {
                 if (result != ERROR_SUCCESS || StateLooksInactive(*state)) {
                     int chosen = -1;
@@ -725,8 +759,10 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
             } else {
                 const int v = FindSlotByUser(user);
                 if (v >= 0) {
-                    const bool isBound = (InterlockedCompareExchange(&g_vslots[v].bound, 0, 0) != 0);
-                    if (result != ERROR_SUCCESS || (!isBound && StateLooksInactive(*state))) {
+                    // Un estado fantasma (SUCCESS + paquete 0 + todo a cero) o un
+                    // fallo siempre se reemplaza por el pad virtual, aunque el
+                    // bind este activo. Asi el mando no "muere" al entrar al juego.
+                    if (result != ERROR_SUCCESS || StateLooksInactive(*state)) {
                         HidPadState st;
                         if (GetSourcePadState(v, st)) {
                             state->dwPacketNumber = static_cast<DWORD>(InterlockedIncrement(&g_vslots[v].packet));
@@ -825,6 +861,7 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
     InterlockedExchange(&vs.rightMotor, 0);
     InterlockedExchange(&vs.rumbleDirty, 1);
     InterlockedExchange(&vs.guidePending, 0);
+    InterlockedExchange(&vs.prevGuide, 0);
     InterlockedExchange(&vs.bound, 0);
     InterlockedExchange(&vs.user, static_cast<LONG>(user));
     InterlockedExchange(&vs.active, 1);
@@ -926,6 +963,7 @@ static void UnbindSlot(int v) {
     InterlockedExchange(&vs.leftMotor, 0);
     InterlockedExchange(&vs.rightMotor, 0);
     InterlockedExchange(&vs.rumbleDirty, 0);
+    InterlockedExchange(&vs.prevGuide, 0);
     const LONG wasBound = InterlockedExchange(&vs.bound, 0);
     if (g_bind && wasBound != 0 && u >= 0 && BindFunctionStillValid()) {
         BYTE dummy = 0xFF; // XAM escribe aqui: NUNCA pasar NULL
@@ -1014,8 +1052,9 @@ bool Xv_Initialize() {
             if (bindAddr != 0u) {
                 void* readTarget = ResolveModuleExport("xboxkrnl.exe", 486u);
                 if (readTarget && safeHooks && HasForeignHookAt(readTarget)) {
-                    LogError("[XV] Foreign hook on XInputdReadState@486; skipped (Stealth-safe).");
-                } else if (readTarget) {
+                    LogInfo("[XV] Hook ajeno en XInputdReadState@486; intentando encadenar trampoline seguro.");
+                }
+                if (readTarget) {
                     // Publish trampoline pointer BEFORE patching target so any concurrent
                     // caller entering Hook_XInputdReadState immediately sees g_origRead != NULL.
                     g_origRead = reinterpret_cast<XInputdReadState_t>(Stub_XInputdReadState);
@@ -1054,7 +1093,10 @@ bool Xv_Initialize() {
         // Ensures real P1 works independently even with zero official controllers AND
         // fixes XUSER_INDEX_ANY (0xFF) across Aurora, dashboard, and games.
         bool xamGetStateOk = false;
-        if (getStateTarget && !(safeHooks && HasForeignHookAt(getStateTarget))) {
+        if (getStateTarget && safeHooks && HasForeignHookAt(getStateTarget)) {
+            LogInfo("[XV] Hook ajeno en XamInputGetState@401; intentando encadenar trampoline seguro.");
+        }
+        if (getStateTarget) {
             g_origGetState = reinterpret_cast<XamInputGetState_t>(Stub_XamInputGetState);
             __lwsync();
             if (InstallChainedTrampoline(getStateTarget, reinterpret_cast<void*>(Hook_XamInputGetState),
@@ -1070,8 +1112,6 @@ bool Xv_Initialize() {
                 g_origGetState = NULL;
                 __lwsync();
             }
-        } else if (getStateTarget) {
-            LogInfo("[XV] Foreign hook on XamInputGetState@401; skipped (Stealth-safe).");
         }
 
         if (!bound && !xamGetStateOk) {
@@ -1081,7 +1121,10 @@ bool Xv_Initialize() {
         }
 
         // Rumble & Capabilities hooks (shared by both Path 1 and Path 2).
-        if (setTarget && !(safeHooks && HasForeignHookAt(setTarget))) {
+        if (setTarget && safeHooks && HasForeignHookAt(setTarget)) {
+            LogInfo("[XV] Hook ajeno en XamInputSetState@402; intentando encadenar trampoline seguro.");
+        }
+        if (setTarget) {
             g_origSetState = reinterpret_cast<XamInputSetState_t>(Stub_XamInputSetState);
             __lwsync();
             if (!InstallChainedTrampoline(setTarget, reinterpret_cast<void*>(Hook_XamInputSetState),
@@ -1090,7 +1133,10 @@ bool Xv_Initialize() {
                 __lwsync();
             }
         }
-        if (capsTarget && !(safeHooks && HasForeignHookAt(capsTarget))) {
+        if (capsTarget && safeHooks && HasForeignHookAt(capsTarget)) {
+            LogInfo("[XV] Hook ajeno en XamInputGetCapabilitiesEx@685; intentando encadenar trampoline seguro.");
+        }
+        if (capsTarget) {
             g_origGetCaps = reinterpret_cast<XamInputGetCapsEx_t>(Stub_XamInputGetCapsEx);
             __lwsync();
             if (!InstallChainedTrampoline(capsTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilitiesEx),
@@ -1099,7 +1145,10 @@ bool Xv_Initialize() {
                 __lwsync();
             }
         }
-        if (capsStdTarget && !(safeHooks && HasForeignHookAt(capsStdTarget))) {
+        if (capsStdTarget && safeHooks && HasForeignHookAt(capsStdTarget)) {
+            LogInfo("[XV] Hook ajeno en XamInputGetCapabilities@400; intentando encadenar trampoline seguro.");
+        }
+        if (capsStdTarget) {
             g_origGetCapsStd = reinterpret_cast<XamInputGetCaps_t>(Stub_XamInputGetCaps);
             __lwsync();
             if (!InstallChainedTrampoline(capsStdTarget, reinterpret_cast<void*>(Hook_XamInputGetCapabilities),
@@ -1255,7 +1304,7 @@ void Xv_Tick() {
     }
 
     // 4) Sincronizar vibracion/LEDs y boton Guide por jugador en hilo pasivo.
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int v = 0; v < kMaxXvSlots; ++v) {
         XvSlot& vs = g_vslots[v];
         if (InterlockedCompareExchange(&vs.active, 0, 0) == 0) continue;
@@ -1309,6 +1358,14 @@ void Xv_Tick() {
         else if (st == static_cast<LONG>(XV_SRC_BT)) srcGuide = BtHid_ConsumeSlotGuidePressed(sl);
         else if (st == static_cast<LONG>(XV_SRC_BLE)) srcGuide = BleHogp_ConsumeGuidePressed();
         else if (st == static_cast<LONG>(XV_SRC_AMPJACK)) srcGuide = AmpJack_ConsumeSlotGuide(static_cast<int>(sl));
+        else if (st == static_cast<LONG>(XV_SRC_KBM)) {
+            HidPadState kbPad;
+            memset(&kbPad, 0, sizeof(kbPad));
+            const bool gNow = (GetSourcePadState(v, kbPad) &&
+                               (kbPad.buttons & HID_PAD_GUIDE_BIT) != 0u);
+            const LONG gPrev = InterlockedExchange(&vs.prevGuide, gNow ? 1 : 0);
+            srcGuide = gNow && (gPrev == 0);
+        }
         const bool hookGuide = (InterlockedExchange(&vs.guidePending, 0) != 0);
         if ((srcGuide || hookGuide) && g_pfnSendXenon != NULL &&
             InterlockedCompareExchange(&g_suppressGuide, 0, 0) == 0) {
@@ -1384,6 +1441,14 @@ void Xv_SetTitleEmulationAllowed(bool allowed) {
     const LONG wasBlocked = InterlockedExchange(&g_titleBlocked, allowed ? 0 : 1);
     if (!allowed && wasBlocked == 0) {
         // Titulo en la lista de excepciones: soltar ya los pads virtuales.
+        UnbindAllVirtualPads();
+    }
+}
+
+void Xv_OnTitleChanged() {
+    if (InterlockedCompareExchange(&g_available, 0, 0) == 2) {
+        // XAM puede soltar los binds de dispositivo al cambiar de titulo:
+        // soltamos los slots virtuales para que Xv_Tick los re-registre.
         UnbindAllVirtualPads();
     }
 }
@@ -1471,6 +1536,7 @@ bool Xv_IsAvailable() { return false; }
 bool Xv_IsEnabled() { return false; }
 void Xv_SetEnabled(bool) {}
 void Xv_SetXbox1ModeEnabled(bool) {}
+void Xv_OnTitleChanged() {}
 u8 Xv_GetUserIndex() { return 0xFF; }
 u8 Xv_GetPlayerForSource(u8, u8) { return 0xFF; }
 bool Xv_GetSlotUidAndCtx(u8, u8, u32*, u32*) { return false; }

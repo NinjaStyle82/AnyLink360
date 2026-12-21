@@ -1,4 +1,4 @@
-﻿#include "lang.h"
+#include "lang.h"
 
 #include <string.h>
 
@@ -73,7 +73,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: connect a USB BT adapter",
         L"AnyLink 360: missing firmware in Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: Bluetooth adapter detected",
-        L"AnyLink 360: Bluetooth adapter disconnected"
+        L"AnyLink 360: Bluetooth adapter disconnected",
+        L"AnyLink 360: Safe Mode by boot.lock; reboot returns to normal",
+        L"AnyLink 360: Bluetooth dongle not detected. Unplug it and plug it back in."
     },
     // ------------------------------------------------------------------ ES
     {
@@ -142,7 +144,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: conecta un adaptador USB BT",
         L"AnyLink 360: falta firmware en Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: adaptador Bluetooth detectado",
-        L"AnyLink 360: adaptador Bluetooth desconectado"
+        L"AnyLink 360: adaptador Bluetooth desconectado",
+        L"AnyLink 360: Modo Seguro por boot.lock; reinicia para volver a la normalidad",
+        L"AnyLink 360: dongle Bluetooth no detectado. Descon\u00E9ctalo y vuelve a conectarlo."
     },
     // ------------------------------------------------------------------ PT
     {
@@ -211,7 +215,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: ligue um adaptador USB BT",
         L"AnyLink 360: falta firmware em Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: adaptador Bluetooth detetado",
-        L"AnyLink 360: adaptador Bluetooth desligado"
+        L"AnyLink 360: adaptador Bluetooth desligado",
+        L"AnyLink 360: Modo Seguro por boot.lock; reinicie para voltar ao normal",
+        L"AnyLink 360: dongle Bluetooth n\u00E3o detetado. Desliga-o e volta a lig\u00E1-lo."
     },
     // ------------------------------------------------------------------ FR
     {
@@ -280,7 +286,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360 : connectez un adaptateur USB BT",
         L"AnyLink 360 : firmware manquant dans Apps\\AnyLink 360\\firmware",
         L"AnyLink 360 : adaptateur Bluetooth detecte",
-        L"AnyLink 360 : adaptateur Bluetooth deconnecte"
+        L"AnyLink 360 : adaptateur Bluetooth deconnecte",
+        L"AnyLink 360 : mode sans echec (boot.lock) ; redemarrez pour revenir a la normale",
+        L"AnyLink 360 : dongle Bluetooth non d\u00E9tect\u00E9. D\u00E9branchez-le et rebranchez-le."
     },
     // ------------------------------------------------------------------ RU
     {
@@ -349,7 +357,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: podklyuchite USB BT-adapter",
         L"AnyLink 360: net firmware v Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: Bluetooth-adapter obnaruzhen",
-        L"AnyLink 360: Bluetooth-adapter otklyuchen"
+        L"AnyLink 360: Bluetooth-adapter otklyuchen",
+        L"AnyLink 360: bezopasnyy rezhim (boot.lock); perezagruzite dlya obychnogo starta",
+        L"AnyLink 360: Bluetooth-adapter ne obnaruzhen. Otklyuchite i podklyuchite ego snova."
     },
     // ------------------------------------------------------------------ PL
     {
@@ -418,7 +428,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: podłącz adapter USB BT",
         L"AnyLink 360: brak firmware w Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: wykryto adapter Bluetooth",
-        L"AnyLink 360: adapter Bluetooth odłączony"
+        L"AnyLink 360: adapter Bluetooth odłączony",
+        L"AnyLink 360: tryb bezpieczny (boot.lock); uruchom ponownie, aby wrocic do normy",
+        L"AnyLink 360: nie wykryto adaptera Bluetooth. Odłącz go i podłącz ponownie."
     },
     // ------------------------------------------------------------------ DE
     {
@@ -487,7 +499,9 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"AnyLink 360: USB-BT-Adapter anschließen",
         L"AnyLink 360: Firmware fehlt in Apps\\AnyLink 360\\firmware",
         L"AnyLink 360: Bluetooth-Adapter erkannt",
-        L"AnyLink 360: Bluetooth-Adapter getrennt"
+        L"AnyLink 360: Bluetooth-Adapter getrennt",
+        L"AnyLink 360: abgesicherter Modus (boot.lock); Neustart stellt Normalbetrieb wieder her",
+        L"AnyLink 360: Bluetooth-Dongle nicht erkannt. Ziehen Sie ihn ab und stecken Sie ihn wieder ein."
     }
 };
 

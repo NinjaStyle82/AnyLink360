@@ -1,8 +1,11 @@
 #include "bt_stack.h"
+#include "anylink_time.h"
 #include "logger.h"
 #include "lang.h"
 #include "ble_link.h"
 #include "ble_hogp.h"
+#include "bt_scan_policy.h"
+#include "bt_a2dp_policy.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -18,6 +21,15 @@ typedef char assert_l2cap_hdr_size[(sizeof(L2capHeader) == 4u) ? 1 : -1];
 typedef char assert_l2cap_sig_size[(sizeof(L2capSigHeader) == 4u) ? 1 : -1];
 typedef char assert_l2cap_creq_size[(sizeof(L2capConnReq) == 4u) ? 1 : -1];
 typedef char assert_l2cap_crsp_size[(sizeof(L2capConnRsp) == 8u) ? 1 : -1];
+
+#ifndef _XBOX
+// En builds host (pruebas unitarias) no existe el driver USB-HCI.
+u32 BtDriver_GetAclBadCount() { return 0u; }
+int BtDriver_IsScanActive() { return 0; }
+#else
+extern u32 BtDriver_GetAclBadCount();
+extern int BtDriver_IsScanActive();
+#endif
 
 namespace {
 static const u32 kBtConnectTimeoutMs = 20000u;
@@ -98,18 +110,22 @@ static bool NameHasBleController(const char* name) {
     return NameHasAsciiNoCase(name, "xbox") ||
            NameHasAsciiNoCase(name, "vader") ||
            NameHasAsciiNoCase(name, "flydigi") ||
-           NameHasAsciiNoCase(name, "apex");
+           NameHasAsciiNoCase(name, "apex") ||
+           NameHasAsciiNoCase(name, "steam");
 }
 
-static bool TryBleConnectXbox() {
-    if (BleHogp_IsConnecting() || BleHogp_IsPadReady()) return false;
+static bool TryBleConnectXbox(bool radioBusy) {
+    if (radioBusy || BleHogp_IsConnecting() || BleHogp_IsPadReady() || BleHogp_IsReconnectSuppressed()) {
+        return false;
+    }
     const int count = BleLink_GetFoundCount();
     for (int i = 0; i < count; ++i) {
         const BleAdvInfo* a = BleLink_GetFound(i);
         if (!a || !a->hasName) continue;
         if (!NameHasBleController(a->name)) continue;
+        const bool isSteam = NameHasAsciiNoCase(a->name, "steam");
         BleLink_StopScan();
-        return BleHogp_StartConnect(a->addr, a->addrType);
+        return BleHogp_StartConnect(a->addr, a->addrType, isSteam, a->name);
     }
     return false;
 }
@@ -177,8 +193,9 @@ static bool IsControllerNameHint(const char* name) {
     if (!name || !name[0]) return false;
     static const char* const kHints[] = {
         "controller", "gamepad", "game pad", "joystick", "sixaxis",
-        "playstation", "dualshock", "dual shock", "xbox", "mando",
-        "8bitdo", "gamesir", "gulikit", "ipega", "switch"
+        "playstation", "dualshock", "dual shock", "dualsense", "xbox", "mando",
+        "8bitdo", "gamesir", "gulikit", "ipega", "pg-", "switch",
+        "pro controller", "shanwan", "mocute"
     };
     for (unsigned int i = 0; i < sizeof(kHints) / sizeof(kHints[0]); ++i) {
         if (NameContainsNoCase(name, kHints[i])) return true;
@@ -224,6 +241,8 @@ BtStack::BtStack() {
     m_newLinkKeyTail    = 0u;
     m_audioProfileMode  = 0;
     m_bleEnabled        = false;
+    m_brInquiryActive   = false;
+    m_lastDiagBadAcl    = 0u;
     g_activeStackForHfp = this;
     ResetHidState();
     Reset();
@@ -457,6 +476,13 @@ bool BtStack::ConsumeNewLinkKey(u8 outBdAddr[6], u8 outLinkKey[16]) {
     return true;
 }
 
+void BtStack::SetInquiryActive(bool active) {
+    m_brInquiryActive = active;
+    if (active && m_bleEnabled) {
+        BleLink_StopScan();
+    }
+}
+
 bool BtStack::CanSendMediaPacket() const {
     if (!m_streamActive) return false;
     // Con mandos BT activos en Multi-ACL, reservar 2 creditos ACL para
@@ -485,7 +511,7 @@ void BtStack::BindTransport(const BtStackTransport& transport) {
     BtHid_BindTransport(hidTr);
     BleLink_SetTransport(transport.sendHciCmd, transport.sendHciCmdWait);
     BleHogp_SetTransport(transport.sendHciCmd, BleSendL2capBridge, transport.sendHciCmdWait);
-    if (m_bleEnabled) {
+    if (m_bleEnabled && !m_streamActive && !m_brInquiryActive && !IsAudioBusy()) {
         BleLink_StartScan();
     }
 }
@@ -506,7 +532,9 @@ void BtStack::SetBleEnabled(bool enabled) {
     }
     BleLink_SetTransport(m_transport.sendHciCmd, m_transport.sendHciCmdWait);
     BleHogp_SetTransport(m_transport.sendHciCmd, BleSendL2capBridge, m_transport.sendHciCmdWait);
-    BleLink_StartScan();
+    if (!m_streamActive && !m_brInquiryActive && !IsAudioBusy()) {
+        BleLink_StartScan();
+    }
 }
 
 bool BtStack::SendRfcommL2capPayload(const u8* payload, u16 len) {
@@ -564,6 +592,59 @@ bool BtStack::BeginConnection(const BtDiscoveredDevice& dev, bool manual) {
 #ifdef _XBOX
     __try {
 #endif
+        // Guard anti HCI_Create_Connection duplicado: si el MAC destino ya
+        // tiene ACL/AVDTP activo (o HID conectado/pendiente) jamas se llama a
+        // CancelOrDisconnect()/Reset(); el stream en curso sigue intacto.
+        const bool sameActiveAcl =
+            (m_aclHandle != 0u && memcmp(m_aclPeerAddr, dev.bdAddr, 6) == 0);
+        const bool samePendingAcl =
+            (m_state == BT_CONN_ACL_PENDING && memcmp(m_target.bdAddr, dev.bdAddr, 6) == 0);
+        const bool samePendingHid =
+            (m_hidPendingConnect && memcmp(m_hidPendingTarget.bdAddr, dev.bdAddr, 6) == 0);
+        const bool hidConnected = BtHid_IsMacConnected(dev.macStr);
+        if (A2dpDuplicateConnectPolicy::ShouldBlock(sameActiveAcl, samePendingAcl,
+                                                    samePendingHid, hidConnected)) {
+            LogInfo("[BT-ACL] MAC [%s] ya tiene enlace ACL/AVDTP/HID activo; "
+                    "HCI_Create_Connection bloqueado sin tocar el stream.",
+                    dev.macStr);
+            return false;
+        }
+
+        // Conexion BLE explicita desde Manager o dispositivo detectado por BLE (#46/#52):
+        // no enviar HCI_Create_Connection BR/EDR a mandos BLE-only (Xbox Series X|S).
+        if (m_bleEnabled && !dev.isAudioDevice) {
+            bool useBle = dev.isBle;
+            u8 bleAddrType = dev.bleAddrType;
+            bool bleSteam = NameHasAsciiNoCase(dev.name, "steam");
+            const int bleCount = BleLink_GetFoundCount();
+            for (int bi = 0; bi < bleCount; ++bi) {
+                const BleAdvInfo* a = BleLink_GetFound(bi);
+                if (a && memcmp(a->addr, dev.bdAddr, 6) == 0) {
+                    useBle = true;
+                    bleAddrType = a->addrType;
+                    if (a->hasName && NameHasAsciiNoCase(a->name, "steam")) bleSteam = true;
+                    break;
+                }
+            }
+            if (useBle) {
+                if (BleHogp_IsConnecting() || BleHogp_IsConnected()) {
+                    LogInfo("[BLE-HOGP] Ya hay una conexion LE activa/en curso; se omite nuevo enlace.");
+                    return false;
+                }
+                if (BleLink_IsScanning()) BleLink_StopScan();
+                LogInfo("[BLE-HOGP] Conectando dispositivo BLE %s [%s] (addrType=%u)...",
+                        dev.name, dev.macStr, static_cast<unsigned>(bleAddrType));
+                return BleHogp_StartConnect(dev.bdAddr, bleAddrType, bleSteam, dev.name);
+            }
+        }
+
+        // Detener escaneo BLE ANTES de cualquier HCI_Create_Connection BR/EDR
+        // (HID o A2DP): en Realtek/Broadcom un scan LE activo colisiona con el
+        // paging BR/EDR y provoca Command Disallowed o timeout de 20 s (#52).
+        if (m_bleEnabled && BleLink_IsScanning()) {
+            BleLink_StopScan();
+        }
+
         if (IsPeripheralClassOfDevice(dev.classOfDevice) || IsControllerNameHint(dev.name)) {
             if (!BtHid_HasFreeSlot()) {
                 LogError("[BT-HID] Limite de mandos Bluetooth alcanzado [%s].", dev.macStr);
@@ -611,6 +692,10 @@ bool BtStack::BeginConnection(const BtDiscoveredDevice& dev, bool manual) {
             return true;
         }
 
+        if (m_hidPendingConnect) {
+            LogInfo("[BT-ACL] Page HID en curso; posponiendo conexion con [%s] para evitar colision.", dev.macStr);
+            return false;
+        }
         if (m_state != BT_CONN_IDLE && m_state != BT_CONN_FAILED) {
             CancelOrDisconnect();
         }
@@ -762,8 +847,18 @@ bool BtStack::SendL2capDataOnHandle(u16 aclHandle, u16 remoteCid, const u8* payl
     // CanSendMediaPacket; las TX HID (rumble/LED, acks, senalizacion) podian
     // exceder el limite tras una recuperacion de creditos y TUMBAR el firmware
     // del dongle -> congelamiento de la consola. Ahora ningun ACL excede el pool.
-    if (m_inFlightAclPackets + 1u >= m_maxAclPackets) {
-        return false;
+    // Se reservan de antemano TODOS los fragmentos del PDU para no dejar un
+    // L2CAP a medias si los creditos se agotan entre fragmentos (Multi-ACL).
+    {
+        u16 maxChunkProbe = m_maxAclDataLen;
+        if (maxChunkProbe < 64u) maxChunkProbe = 64u;
+        if (maxChunkProbe > 640u) maxChunkProbe = 640u;
+        const u16 pduLenProbe = static_cast<u16>(sizeof(L2capHeader) + payloadLen);
+        const u16 fragsNeeded = static_cast<u16>(
+            (pduLenProbe + maxChunkProbe - 1u) / maxChunkProbe);
+        if (m_inFlightAclPackets + fragsNeeded >= m_maxAclPackets) {
+            return false;
+        }
     }
 
     u8 pdu[768];
@@ -789,8 +884,11 @@ bool BtStack::SendL2capDataOnHandle(u16 aclHandle, u16 remoteCid, const u8* payl
 
         u8 pkt[772];
         HciAclHeader* acl = reinterpret_cast<HciAclHeader*>(pkt);
-        // PB = 0b10 (0x2000 First auto-flushable) o 0b01 (0x1000 Continuing fragment)
-        const u16 pbBits = first ? 0x2000u : 0x1000u;
+        // PB = 0b10 (0x2000 First auto-flushable) o 0b01 (0x1000 Continuing fragment).
+        // En canales LE fijos (ATT/LE signaling/SMP) el primer fragmento del
+        // host debe usar 0b00; 0b10 no es valido en enlaces LE.
+        const bool leChannel = (remoteCid >= 0x0004u && remoteCid <= 0x0006u);
+        const u16 pbBits = first ? (leChannel ? 0x0000u : 0x2000u) : 0x1000u;
         acl->handleFlagsLe = BT_LE16(static_cast<u16>((aclHandle & 0x0FFFu) | pbBits));
         acl->dataLenLe     = BT_LE16(chunkLen);
         memcpy(pkt + sizeof(HciAclHeader), pdu + offset, chunkLen);
@@ -999,7 +1097,33 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
         // BLE experimental: los eventos LE Meta no se mezclan con BR/EDR.
         if (m_bleEnabled && code == 0x3Eu) {
             BleLink_OnHciEvent(evt, len);
-            TryBleConnectXbox();
+            const bool radioBusy = m_brInquiryActive || m_streamActive ||
+                                   m_hfp.IsScoConnected() || IsAudioBusy() || m_hidPendingConnect;
+            TryBleConnectXbox(radioBusy);
+            return;
+        }
+
+        // Command Status (0x0F): detectar rechazo inmediato de HCI_Create_Connection
+        // (p. ej. 0x0B Already Exists / 0x0C Command Disallowed) sin quedar colgado
+        // 20 s en BT_CONN_ACL_PENDING (#52).
+        if (code == HCI_EVT_CMD_STATUS && len >= 6u) {
+            const u8 status = evt[2];
+            const u16 opcode = BT_READ_LE16(&evt[4]);
+            if (opcode == HCI_OP_CREATE_CONNECTION && status != 0x00u) {
+                if (m_hidPendingConnect) {
+                    LogError("[BT-HID] HCI_Create_Connection rechazado status=0x%02X [%s].",
+                             static_cast<unsigned>(status), m_hidPendingTarget.macStr);
+                    m_hidPendingConnect = false;
+                    m_hidPendingMs = 0u;
+                } else if (m_state == BT_CONN_ACL_PENDING) {
+                    LogError("[BT-ACL] HCI_Create_Connection rechazado status=0x%02X [%s].",
+                             static_cast<unsigned>(status), m_target.macStr);
+                    m_state = BT_CONN_FAILED;
+                    if (m_manualConnect) {
+                        ShowConsoleNotification(LT(LT_BT_ERROR_GENERIC));
+                    }
+                }
+            }
             return;
         }
 
@@ -1013,7 +1137,7 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                 LogInfo("[BT-SSP] Link_Key_Request -> enviando clave de sesion (slot=%d).", lkSlot);
                 m_transport.sendHciCmd(HCI_OP_LINK_KEY_REQ_REPLY, reply, sizeof(reply));
             } else {
-                LogInfo("[BT-SSP] Link_Key_Request -> Negative Reply.");
+                LogInfo("[BT-SSP] Link_Key_Request -> Negative Reply (sin clave guardada; permite SSP entrante).");
                 m_transport.sendHciCmd(HCI_OP_LINK_KEY_REQ_NEG_REPLY, &evt[2], 6);
             }
         } else if (code == HCI_EVT_PIN_CODE_REQ && len >= 8) {
@@ -1126,6 +1250,14 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                 m_transport.sendHciCmd(HCI_OP_AUTH_REQUESTED, authParams, sizeof(authParams));
             }
             if (BtHid_IsHandle(handle)) {
+                if (status == 0x05u || status == 0x06u) {
+                    u8 hidAddr[6];
+                    if (BtHid_GetAddrByHandle(handle, hidAddr) && FindLinkKeySlot(hidAddr) >= 0) {
+                        ClearStoredLinkKeyFor(hidAddr);
+                        LogInfo("[BT-SSP] Clave HID rechazada (st=0x%02X) -> limpiando Link Key obsoleta para re-emparejar.",
+                                static_cast<unsigned>(status));
+                    }
+                }
                 BtHid_OnAuthComplete(handle, status);
             }
         } else if (code == HCI_EVT_ENCRYPTION_CHANGE && len >= 6) {
@@ -1218,9 +1350,13 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                     m_pendingInCod = inCod;
                     u8 acceptParams[7];
                     memcpy(&acceptParams[0], &evt[2], 6);
-                    acceptParams[6] = 0x01u; // Allow role switch
-                    LogInfo("[BT-ACL] Aceptando conexion entrante CoD=0x%06X...",
-                            static_cast<unsigned>(inCod));
+                    // El dongle debe quedar como Master/Central de la piconet
+                    // para poder atender varios mandos simultaneos en el mismo
+                    // ACL piconet. 0x00 = Become Master; 0x01 = Remain Slave.
+                    acceptParams[6] = inPeripheral ? 0x00u : 0x01u;
+                    LogInfo("[BT-ACL] Aceptando conexion entrante CoD=0x%06X role=%s...",
+                            static_cast<unsigned>(inCod),
+                            inPeripheral ? "MASTER" : "SLAVE");
                     m_transport.sendHciCmd(HCI_OP_ACCEPT_CONN_REQ, acceptParams, sizeof(acceptParams));
                 }
             } else if (linkType == 0x00u || linkType == 0x02u) {
@@ -1251,13 +1387,19 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                         // salientes (antes solo se hacia en los entrantes).
                         u8 lpParams[4];
                         memcpy(&lpParams[0], &hLe, 2);
-                        lpParams[2] = 0x01u; // Solo Role Switch
+                        lpParams[2] = 0x00u; // Sin Role Switch: dongle siempre Master/Central
                         lpParams[3] = 0x00u;
                         m_transport.sendHciCmd(HCI_OP_WRITE_LINK_POLICY, lpParams, sizeof(lpParams));
 
                         AllocHidReasmSlot(handle);
                         BtHid_OnAclConnected(handle, &evt[5], m_hidPendingTarget.macStr,
                                              m_hidPendingTarget.name, m_hidPendingTarget.classOfDevice, true);
+                        // Mantener Page Scan activo para que un 2o/3er/4o mando pueda
+                        // reconectar entrante sin reiniciar el dongle (#36).
+                        if (!m_streamActive) {
+                            u8 scanEn = 0x02u;
+                            m_transport.sendHciCmd(HCI_OP_WRITE_SCAN_ENABLE, &scanEn, 1u);
+                        }
                     } else {
                         if (BtHid_IsMacConnected(m_hidPendingTarget.macStr)) {
                             LogInfo("[BT-HID] Page tardio status=0x%02X ignorado: [%s] ya conectado.",
@@ -1297,6 +1439,12 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                             lstoParams[2] = 0x00u;
                             lstoParams[3] = 0x7Du;
                             m_transport.sendHciCmd(HCI_OP_WRITE_LINK_SUPERVISION_TO, lstoParams, sizeof(lstoParams));
+
+                            u8 lpParams[4];
+                            memcpy(&lpParams[0], &hLe, 2);
+                            lpParams[2] = 0x00u; // Sin Sniff/Hold/Park ni Role Switch: dongle Master/Central
+                            lpParams[3] = 0x00u;
+                            m_transport.sendHciCmd(HCI_OP_WRITE_LINK_POLICY, lpParams, sizeof(lpParams));
 
                             AllocHidReasmSlot(handle);
                             BtHid_OnAclConnected(handle, &evt[5], macStr, useName, inCod, false);
@@ -1341,7 +1489,7 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
 
                         u8 lpParams[4];
                         memcpy(&lpParams[0], &hLe, 2);
-                        lpParams[2] = 0x01u; // Solo Role Switch; desactiva Sniff/Hold/Park en este enlace
+                        lpParams[2] = 0x00u; // Sin Role Switch: dongle siempre Master/Central; desactiva Sniff/Hold/Park en este enlace
                         lpParams[3] = 0x00u;
                         m_transport.sendHciCmd(HCI_OP_WRITE_LINK_POLICY, lpParams, sizeof(lpParams));
 
@@ -1359,6 +1507,10 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                                                  cod ? cod : 0x002508u, false);
                             if (useName[0] == '\0') {
                                 RequestRemoteName(&evt[5]);
+                            }
+                            if (!m_streamActive) {
+                                u8 scanEn = 0x02u;
+                                m_transport.sendHciCmd(HCI_OP_WRITE_SCAN_ENABLE, &scanEn, 1u);
                             }
                         } else {
                             m_aclHandle          = handle;
@@ -1406,13 +1558,24 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                             (m_aclHandle != 0u && memcmp(m_aclPeerAddr, &evt[5], 6) == 0);
                         if (already) {
                             LogInfo("[BT-ACL] Page tardio status=0x%02X ignorado: [%s] ya conectado.",
-                                    static_cast<unsigned>(status), lateMac);
-                        } else {
-                            LogError("[BT-ACL] Connection Complete fallo status=0x%02X [%s].",
                                      static_cast<unsigned>(status), lateMac);
-                            m_state = BT_CONN_FAILED;
-                            if (m_manualConnect && status != 0x04u) {
-                                ShowConsoleNotification(LT(LT_BT_ERROR_GENERIC));
+                        } else {
+                            const bool pendingTarget = m_state == BT_CONN_ACL_PENDING &&
+                                memcmp(&evt[5], m_target.bdAddr, 6) == 0;
+                            if (pendingTarget && !m_manualConnect && status == 0x04u) {
+                                LogInfo("[BT-ACL] %s [%s] no disponible para reconexion automatica "
+                                        "(Page Timeout 0x04).", m_target.name, lateMac);
+                            } else {
+                                LogError("[BT-ACL] Connection Complete fallo status=0x%02X [%s] "
+                                         "(objetivo pendiente=%d).",
+                                         static_cast<unsigned>(status), lateMac, pendingTarget ? 1 : 0);
+                            }
+                            if (pendingTarget) {
+                                m_state = BT_CONN_FAILED;
+                                if (m_manualConnect) {
+                                    ShowConsoleNotification(LT(status == 0x04u ? LT_BT_TIMEOUT
+                                                                               : LT_BT_ERROR_GENERIC));
+                                }
                             }
                         }
                     }
@@ -1422,10 +1585,18 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
             u8  status = evt[2];
             u16 handle = BT_READ_LE16(&evt[3]) & 0x0FFFu;
             u8  reason = evt[5];
-            LogInfo("[BT-ACL] Desconexion h=0x%04X st=0x%02X razon=0x%02X.",
-                    static_cast<unsigned>(handle),
-                    static_cast<unsigned>(status),
-                    static_cast<unsigned>(reason));
+            {
+                const u32 badNow = BtDriver_GetAclBadCount();
+                const u32 badDelta = badNow - m_lastDiagBadAcl;
+                const int scanActive = BtDriver_IsScanActive() ? 1 : 0;
+                m_lastDiagBadAcl = badNow;
+                LogInfo("[BT-ACL] Desconexion h=0x%04X st=0x%02X razon=0x%02X badAclDelta=%u scanActive=%d stream=%d.",
+                        static_cast<unsigned>(handle),
+                        static_cast<unsigned>(status),
+                        static_cast<unsigned>(reason),
+                        static_cast<unsigned>(badDelta), scanActive,
+                        m_streamActive ? 1 : 0);
+            }
             if (BtHid_IsHandle(handle)) {
                 FreeHidReasmSlot(handle);
                 BtHid_OnAclDisconnected(handle);
@@ -1503,7 +1674,7 @@ void BtStack::HandleL2capSignaling(const u8* sigData, u16 sigLen) {
             // del MISMO PSM durante 5 s (se sigue rechazando el primero).
             static u16   s_lastRejectPsm = 0xFFFFu;
             static DWORD s_lastRejectMs  = 0u;
-            const DWORD nowRejMs = GetTickCount();
+            const DWORD nowRejMs = AnyLink_NowMs();
             const bool repeatedUnknown =
                 (psm != L2CAP_PSM_SDP && psm != L2CAP_PSM_AVDTP &&
                  psm != L2CAP_PSM_RFCOMM && psm != L2CAP_PSM_HID_CTRL &&
@@ -1731,8 +1902,15 @@ void BtStack::HandleL2capSignaling(const u8* sigData, u16 sigLen) {
                     m_mediaRemoteConf    = false;
                     m_mediaOpen          = false;
                 }
-                LogInfo("[BT-L2CAP] Canal AVDTP cerrado por dispositivo remoto (dcid=0x%04X).",
-                        static_cast<unsigned>(dcid));
+                {
+                    const u32 badNow = BtDriver_GetAclBadCount();
+                    const u32 badDelta = badNow - m_lastDiagBadAcl;
+                    const int scanActive = BtDriver_IsScanActive() ? 1 : 0;
+                    m_lastDiagBadAcl = badNow;
+                    LogInfo("[BT-L2CAP] Canal AVDTP cerrado por dispositivo remoto (dcid=0x%04X): reason=0x06(l2cap_disconnect_req) status=0x0000 badAclDelta=%u scanActive=%d stream=1.",
+                            static_cast<unsigned>(dcid),
+                            static_cast<unsigned>(badDelta), scanActive);
+                }
                 if (dcid == L2CAP_SCID_AVDTP_SIG) {
                     // El canal de control cerro: la sesion AVDTP anterior ya no es
                     // reutilizable. Desconectar el ACL para permitir una reconexion limpia.
@@ -2322,18 +2500,23 @@ void BtStack::Tick(u32 elapsedMs) {
     BleHogp_Tick(elapsedMs);
 
     if (m_bleEnabled) {
-        if (BleHogp_IsConnecting() || BleHogp_IsPadReady()) {
-            m_bleRetryMs = 0u;
-            if (BleLink_IsScanning()) BleLink_StopScan();
-        } else if (m_streamActive) {
-            // No competir con A2DP: el escaneo LE se pausa mientras hay
-            // audio activo y se reanuda al terminar.
+        const bool hogpActive = BleHogp_IsConnecting() || BleHogp_IsPadReady();
+        const bool radioBusy = BtScanPolicy::RadioBusy(
+            hogpActive, m_streamActive, m_brInquiryActive, m_hfp.IsScoConnected(),
+            IsAudioBusy(), m_hidPendingConnect);
+        if (radioBusy) {
+            // No competir con A2DP/AVDTP/HFP, Inquiry BR/EDR ni paginas de
+            // conexion: el escaneo LE se pausa y se reanuda cuando la radio
+            // queda libre (con enfriamiento para no saturar el controlador).
             m_bleRetryMs = 0u;
             if (BleLink_IsScanning()) BleLink_StopScan();
         } else {
             m_bleRetryMs += elapsedMs;
             if (!BleHogp_IsReconnectSuppressed() &&
-                !BleLink_IsScanning() && m_bleRetryMs >= 4000u) {
+                BtScanPolicy::ShouldStartBle(m_bleEnabled, hogpActive, m_streamActive,
+                                             m_brInquiryActive, m_hfp.IsScoConnected(),
+                                             IsAudioBusy(), m_hidPendingConnect,
+                                             BleLink_IsScanning(), m_bleRetryMs)) {
                 m_bleRetryMs = 0u;
                 BleLink_StartScan();
             }

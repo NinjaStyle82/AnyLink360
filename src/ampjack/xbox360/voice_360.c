@@ -57,6 +57,8 @@
 #include "voice_360.h"
 #include "voice_priv.h"
 #include "xinput_360.h"
+#include "../../voice_sync.h"
+#include "ampjack_time_policy.h"
 
 /* ---- kernel 17559 ------------------------------------------------------------------------ */
 #define ORD_XVoicedHeadsetPresent 481
@@ -747,6 +749,7 @@ static void install_hooks(void)
 	void *a_present = 0, *a_submit = 0, *a_close = 0, *a_active = 0;
 	int err = 0;
 
+	AmpJack_NotifyVoiceHooksBegin();
 	g_hooks_tried = 1;
 	xa_log("voice: installing hooks with title %08x running (do this from the dashboard or "
 	       "Aurora, never while a game uses voice)\n", cur_title());
@@ -800,6 +803,7 @@ out:
 		g_xv.hook_error = (u32)err;
 	}
 	xa_log("voice: hooks %x (error %d)\n", g_xv.hooks, err);
+	AmpJack_NotifyVoiceHooksEnd();
 }
 
 /* hot reload: all three hooks are an earlier build's, to be adopted (one store each, no
@@ -1208,8 +1212,9 @@ void xv_init(void)
 	g_xv.applied_cap_rate = 8000;
 	g_xv.applied_ren_rate = 8000;
 	g_xv.applied_cap_fmt = g_xv.applied_ren_fmt = FMT_S16LE;
-	/* stage 4 by default: let the boot and the dashboard settle before patching XVoiced */
-	g_install_retry = xa_now_ms() + 20000;
+	/* stage 4 by default: let the boot and the dashboard settle before patching XVoiced.
+	 * Deadline monotono 64-bit (xa_now_ms usa el Time Base, nunca la hora de pared). */
+	g_install_retry = AmpJackTimePolicy::DeadlineAfter(xa_now_ms(), 20000u);
 	apply_config();
 #ifndef XA_XINPUT_HEADSET
 	g_xv.hooks |= HOOK_NO_BIND;
@@ -1429,7 +1434,8 @@ void xv_poll(void)
 	xd_poll();
 	if (stage > 4)
 		stage = 4;
-	if (stage >= 1 && !g_hooks_tried && (now >= g_install_retry || hooks_inherited())) {
+	if (stage >= 1 && !g_hooks_tried &&
+	    (AmpJackTimePolicy::TimerDue(now, g_install_retry) || hooks_inherited())) {
 		/* here, on the driver thread, never at boot; only while nothing uses voice
 		 * (unless nothing is patched: hooks_inherited) */
 		int use = hooks_inherited() ? 0 : voice_in_use();
@@ -1440,7 +1446,7 @@ void xv_poll(void)
 			 * gracia de tiempo que tambien podria dispararse dentro de un juego. */
 			if (!g_install_deferred++)
 				xa_log("voice: non-dashboard title %08x: hooks deferred\n", cur_title());
-			g_install_retry = now + 2000;
+			g_install_retry = AmpJackTimePolicy::DeadlineAfter(now, 2000u);
 		} else if (use == 0) {
 			install_hooks();
 		} else if (use < 0) {
@@ -1452,7 +1458,7 @@ void xv_poll(void)
 			if (!g_install_deferred++)
 				xa_log("voice: a voice context is open (a title uses voice): hooks deferred "
 				       "until it closes\n");
-			g_install_retry = now + 1000;
+			g_install_retry = AmpJackTimePolicy::DeadlineAfter(now, 1000u);
 		}
 	}
 	check_title();

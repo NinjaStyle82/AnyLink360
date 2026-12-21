@@ -1,4 +1,5 @@
 #include "audio_capture.h"
+#include "anylink_time.h"
 #include "logger.h"
 #include "xbox_hooks.h"
 #include "usb_audio.h"
@@ -74,10 +75,12 @@ struct AudioCaptureState {
     float         probeFL[8];
     float         probeFR[8];
 
-    // Ring buffer SPSC estéreo 16-bit (productor MEC -> consumidor BT worker).
+    // Ring buffer circular estéreo 16-bit (productor MEC -> lectores BT/USB/AmpJack).
+    // Un unico writePos monotono y un cursor independiente por consumidor.
     short ring[kAudioRingShorts];
     volatile LONG writePos;
-    volatile LONG readPos;
+    volatile LONG readPos[AUDIO_READER_COUNT];
+    volatile LONG readerOverruns[AUDIO_READER_COUNT];
 
     // Punteros y handle MEC.
     PVOID mecHandle;
@@ -119,11 +122,30 @@ static float SoftLimitSample(float x) {
     return x;
 }
 
+// Tap AmpJack aislado del camino critico MEC->anillo PCM: si AmpJack falla o
+// esta desmontandose en un cambio de titulo, jamas puede abortar la escritura
+// del anillo ni silenciar a A2DP/DS4.
+static void FeedAmpJackFrameSafely(const float* frame) {
+#ifndef _XBOX
+    (void)frame;
+#else
+    if (!frame) return;
+    __try {
+        if (AmpJack_NeedsMecAudio()) {
+            AmpJack_OnMecFrame6ch(reinterpret_cast<const unsigned int*>(frame));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // Aislado: la captura y el resto de consumidores siguen intactos.
+    }
+#endif
+}
+
 // Callback en tiempo real del render driver de XAudio: CERO logs, CERO locks,
 // CERO malloc/new. Solo copia el frame planar, mezcla 5.1 -> estéreo y escribe
-// en el ring SPSC si hay espacio.
+// en el ring circular; cada consumidor avanza su propio cursor al leer.
 static void MecAudioCallback(PVOID /*pContext*/) {
     InterlockedIncrement(&g_audio.inCallback);
+    bool capturedThisFrame = false;
     __try {
     do {
     if (InterlockedCompareExchange(&g_audio.mecActive, 0, 0) == 0) {
@@ -137,13 +159,11 @@ static void MecAudioCallback(PVOID /*pContext*/) {
     if (fnCapture(hClient, g_mecFrame) < 0) {
         break;
     }
-    if (AmpJack_NeedsMecAudio()) {
-        AmpJack_OnMecFrame6ch(reinterpret_cast<const unsigned int*>(g_mecFrame));
-    }
+    capturedThisFrame = true;
 
     const LONG n = InterlockedIncrement(&g_audio.capturedFrames);
     if (n == 1) {
-        g_audio.firstFrameTickMs = GetTickCount();
+        g_audio.firstFrameTickMs = AnyLink_NowMs();
     }
 
     const LONG vol     = InterlockedCompareExchange(&g_audio.volumePercent, 0, 0);
@@ -243,27 +263,17 @@ static void MecAudioCallback(PVOID /*pContext*/) {
         InterlockedExchange(&g_audio.maxPeakSeen, static_cast<LONG>(framePeak));
     }
 
-    if (UsbAudio_IsBtRouteEnabled()) {
+    if (AudioCapturePolicy::ShouldWriteCaptureRing(
+            InterlockedCompareExchange(&g_audio.mecActive, 0, 0) != 0)) {
         const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
-        const u32 r = static_cast<u32>(InterlockedCompareExchange(&g_audio.readPos, 0, 0));
-        __lwsync();
-        u32 used = w - r;
-        if (used > kAudioRingShorts) {
-            InterlockedExchange(&g_audio.readPos, static_cast<LONG>(w));
-            used = 0u;
-        }
         const u32 needed = static_cast<u32>(kAudioFrameSamples * 2);
-        if (used + needed <= kAudioRingShorts) {
-            u32 idx = w;
-            for (u32 i = 0; i < needed; ++i) {
-                g_audio.ring[idx & (kAudioRingShorts - 1u)] = g_mecMixed[i];
-                ++idx;
-            }
-            __lwsync();
-            InterlockedExchange(&g_audio.writePos, static_cast<LONG>(w + needed));
-        } else {
-            InterlockedIncrement(&g_audio.droppedFrames);
+        u32 idx = w;
+        for (u32 i = 0; i < needed; ++i) {
+            g_audio.ring[idx & (kAudioRingShorts - 1u)] = g_mecMixed[i];
+            ++idx;
         }
+        __lwsync();
+        InterlockedExchange(&g_audio.writePos, static_cast<LONG>(w + needed));
     }
 
     if (UsbAudio_IsChannelTestActive()) {
@@ -276,6 +286,11 @@ static void MecAudioCallback(PVOID /*pContext*/) {
     } while (false);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // Nunca propagar excepciones al hilo de render de XAudio.
+    }
+    // Tap AmpJack fuera del try principal y con su propio try/except: se
+    // alimenta siempre con el frame capturado, tambien durante transiciones.
+    if (capturedThisFrame) {
+        FeedAmpJackFrameSafely(g_mecFrame);
     }
     InterlockedDecrement(&g_audio.inCallback);
 }
@@ -405,39 +420,58 @@ void AudioCapture::SetVolumeAndMute(u8 volumePercent, bool muted) {
 #endif
 }
 
-size_t AudioCapture::ReadPcmStereo16(short* dst, size_t maxSamples) {
+size_t AudioCapture::ReadPcmStereo16(AudioReaderId reader, short* dst, size_t maxSamples) {
 #ifdef _XBOX
-    if (!dst || maxSamples < 2) {
+    if (!dst || maxSamples < 2 || !AudioCapturePolicy::IsValidReader(static_cast<int>(reader))) {
         return 0;
     }
+    volatile LONG* cursor = &g_audio.readPos[static_cast<int>(reader)];
     const u32 wantShorts = static_cast<u32>(maxSamples & ~static_cast<size_t>(1));
     for (int tries = 0; tries < 4; ++tries) {
         const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
-        const LONG rSigned = InterlockedCompareExchange(&g_audio.readPos, 0, 0);
+        const LONG rSigned = InterlockedCompareExchange(cursor, 0, 0);
         const u32 r = static_cast<u32>(rSigned);
         __lwsync();
-        const u32 avail = w - r;
-        if (avail == 0u) {
+        if (AudioCapturePolicy::ExceededCapacity(w, r, kAudioRingSafeShorts)) {
+            // Solo este lector se resincroniza: jamas afecta a los demas.
+            InterlockedIncrement(&g_audio.droppedFrames);
+            InterlockedIncrement(&g_audio.readerOverruns[static_cast<int>(reader)]);
+            InterlockedCompareExchange(cursor, static_cast<LONG>(w), rSigned);
             return 0;
         }
-        if (avail > kAudioRingShorts) {
-            InterlockedCompareExchange(&g_audio.readPos, static_cast<LONG>(w), rSigned);
+        const u32 toRead = AudioCapturePolicy::ToRead(w, r, wantShorts);
+        if (toRead == 0u) {
             return 0;
         }
-        const u32 toRead = (avail < wantShorts) ? avail : wantShorts;
         for (u32 i = 0; i < toRead; ++i) {
             dst[i] = g_audio.ring[(r + i) & (kAudioRingShorts - 1u)];
         }
         __lwsync();
-        if (InterlockedCompareExchange(&g_audio.readPos, static_cast<LONG>(r + toRead), rSigned) == rSigned) {
+        if (InterlockedCompareExchange(cursor, static_cast<LONG>(r + toRead), rSigned) == rSigned) {
             return static_cast<size_t>(toRead);
         }
     }
     return 0;
 #else
+    (void)reader;
     (void)dst;
     (void)maxSamples;
     return 0;
+#endif
+}
+
+size_t AudioCapture::ReadPcmStereo16(short* dst, size_t maxSamples) {
+    return ReadPcmStereo16(AUDIO_READER_A2DP, dst, maxSamples);
+}
+
+void AudioCapture::ResetReader(AudioReaderId reader) {
+#ifdef _XBOX
+    if (!AudioCapturePolicy::IsValidReader(static_cast<int>(reader))) return;
+    const LONG w = InterlockedCompareExchange(&g_audio.writePos, 0, 0);
+    __lwsync();
+    InterlockedExchange(&g_audio.readPos[static_cast<int>(reader)], w);
+#else
+    (void)reader;
 #endif
 }
 
@@ -479,14 +513,21 @@ void AudioCapture::GetLiveLevels(u16& outLeft, u16& outRight) const {
 #endif
 }
 
-u32 AudioCapture::GetBufferedFrames() const {
+u32 AudioCapture::GetBufferedFrames(AudioReaderId reader) const {
 #ifdef _XBOX
+    if (!AudioCapturePolicy::IsValidReader(static_cast<int>(reader))) return 0u;
     const u32 w = static_cast<u32>(InterlockedCompareExchange(&g_audio.writePos, 0, 0));
-    const u32 r = static_cast<u32>(g_audio.readPos);
-    return (w - r) / 2u;
+    const u32 r = static_cast<u32>(InterlockedCompareExchange(
+        &g_audio.readPos[static_cast<int>(reader)], 0, 0));
+    return AudioCapturePolicy::BufferedFrames(w, r, kAudioRingSafeShorts);
 #else
+    (void)reader;
     return 0;
 #endif
+}
+
+u32 AudioCapture::GetBufferedFrames() const {
+    return GetBufferedFrames(AUDIO_READER_A2DP);
 }
 
 void AudioCapture::PollTelemetry() {
@@ -518,7 +559,7 @@ void AudioCapture::PollTelemetry() {
     if (mixedNow >= 200 &&
         InterlockedCompareExchange(&g_audio.loggedRateStats, 0, 0) == 0) {
         if (InterlockedCompareExchange(&g_audio.loggedRateStats, 1, 0) == 0) {
-            const DWORD elapsedMs = GetTickCount() - g_audio.firstFrameTickMs;
+            const DWORD elapsedMs = AnyLink_NowMs() - g_audio.firstFrameTickMs;
             const unsigned fps = (elapsedMs > 0u)
                 ? static_cast<unsigned>((static_cast<u32>(mixedNow) * 1000u) / elapsedMs)
                 : 0u;

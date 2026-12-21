@@ -5,17 +5,19 @@ extern "C" {
 #endif
 
 static const unsigned int ANYLINK_IPC_MAGIC       = 0x414C3336u; // "AL36"
-// Protocolo de IPC estable entre las ramas 3.1.4/4.0/4.1. No cambiarlo sin
+// Protocolo de IPC de AnyLink 360 v5.0.0. No cambiarlo sin
 // revisar la ABI: un Manager antiguo debe poder seguir conectandose al plugin
 // nuevo y viceversa (evita el falso "PLUGIN ON DISK - REBOOT CONSOLE").
-static const unsigned int ANYLINK_IPC_VERSION     = 0x00030104u; // protocolo 3.1.4
+// Protocolo 4.2: diagnostico de adaptador/firmware al final de AnyLinkIpcStatus.
+// El plugin y el Manager se compilan juntos con este mismo encabezado.
+static const unsigned int ANYLINK_IPC_VERSION     = 0x00050000u; // protocolo 5.0
 static const unsigned int ANYLINK_IPC_MAX_DEVICES = 16u;
 
 // Version real del release (independiente del protocolo IPC). El Manager la
 // usa para comparar contra update.txt. Formato: MAJOR<<16 | MINOR<<8 | PATCH.
-static const unsigned int ANYLINK_RELEASE_VERSION = 0x00040100u; // 4.1.0
-static const char ANYLINK_RELEASE_VERSION_STR[] = "4.1.0";
-#define ANYLINK_RELEASE_VERSION_TEXT "4.1.0"
+static const unsigned int ANYLINK_RELEASE_VERSION = 0x00050000u; // 5.0.0
+static const char ANYLINK_RELEASE_VERSION_STR[] = "5.0.0";
+#define ANYLINK_RELEASE_VERSION_TEXT "5.0.0"
 
 // Variante de build reportada por el plugin activo.
 static const unsigned int ANYLINK_BUILD_VARIANT_UNKNOWN = 0u;
@@ -82,6 +84,21 @@ static const unsigned int ANYLINK_ORD_GET_IMPULSE_TRIGGERS   = 55u;
 static const unsigned int ANYLINK_ORD_GET_RELEASE_VERSION    = 56u;
 static const unsigned int ANYLINK_ORD_GET_BUILD_VARIANT      = 57u;
 static const unsigned int ANYLINK_ORD_GET_PLUGIN_PATH        = 58u;
+static const unsigned int ANYLINK_ORD_GET_KBM_PROFILES       = 59u;
+static const unsigned int ANYLINK_ORD_SAVE_KBM_PROFILE       = 60u;
+static const unsigned int ANYLINK_ORD_LOAD_KBM_PROFILE       = 61u;
+static const unsigned int ANYLINK_ORD_DELETE_KBM_PROFILE     = 62u;
+static const unsigned int ANYLINK_ORD_SET_KBM_PRESET         = 63u;
+static const unsigned int ANYLINK_ORD_SET_KBM_SENSITIVITY_Y  = 64u;
+static const unsigned int ANYLINK_ORD_SET_KBM_SMOOTHING      = 65u;
+static const unsigned int ANYLINK_ORD_DUPLICATE_KBM_PROFILE  = 66u;
+static const unsigned int ANYLINK_ORD_SET_MIC_CONTROL     = 67u;
+static const unsigned int ANYLINK_ORD_DISCONNECT_CONTROLLER_MAC = 68u;
+static const unsigned int ANYLINK_ORD_GET_WIRELESS_STATUS    = 69u;
+static const unsigned int ANYLINK_ORD_GET_USB_ENET_STATUS    = 70u;
+static const unsigned int ANYLINK_ORD_SET_USB_ETH_ENABLED    = 71u;
+static const unsigned int ANYLINK_ORD_RELOAD_FIRMWARE        = 72u;
+static const unsigned int ANYLINK_ORD_SET_GUITAR_MODE        = 73u;
 
 #pragma pack(push, 4)
 
@@ -151,6 +168,133 @@ struct AnyLinkIpcStatus {
 
     unsigned int   deviceCount;
     AnyLinkIpcDevice devices[16];
+
+    // --- Diagnostico del adaptador Bluetooth (Fase 0, IPC 4.2) ---
+    unsigned char  btDiagValid;
+    unsigned char  btDiagDevClass;
+    unsigned char  btDiagDevSubClass;
+    unsigned char  btDiagDevProtocol;
+    unsigned char  btDiagIfNum;
+    unsigned char  btDiagAltSetting;
+    unsigned char  btDiagMatchedBy;      // 1 clase, 2 allowlist, 3 dongle.ini
+    unsigned char  btDiagFirmwareState;  // 0 no intentado, 1 no necesario, 2 cargado, 3 falta, 4 fallo
+    unsigned char  btDiagIntrAddr;
+    unsigned char  btDiagIntrInterval;
+    unsigned char  btDiagBulkInAddr;
+    unsigned char  btDiagBulkOutAddr;
+    unsigned char  btDiagHasBulkIn;
+    unsigned char  btDiagHasBulkOut;
+    unsigned char  btDiagPreHciVersion;
+    unsigned char  btDiagPreLmpVersion;
+    unsigned char  btDiagPostHciVersion;
+    unsigned char  btDiagPostLmpVersion;
+    unsigned char  btDiagReserved0[2];
+
+    unsigned short btDiagIntrMaxPkt;
+    unsigned short btDiagBulkInMaxPkt;
+    unsigned short btDiagBulkOutMaxPkt;
+    unsigned short btDiagHciRevision;
+    unsigned short btDiagManufacturerId;
+    unsigned short btDiagLmpSubversion;
+    unsigned short btDiagPreHciRevision;
+    unsigned short btDiagPreManufacturerId;
+    unsigned short btDiagPreLmpSubversion;
+    unsigned short btDiagPostHciRevision;
+    unsigned short btDiagPostManufacturerId;
+    unsigned short btDiagPostLmpSubversion;
+
+    unsigned int   btDiagQuirks;
+    unsigned int   btDiagDropEvents;
+    unsigned int   btDiagDropAcl;
+    unsigned int   btDiagUsbErrors;
+
+    char           btDiagFamily[24];
+    char           btDiagFirmwareFile[64];
+    char           btDiagFirmwareConfigFile[64];
+    char           btDiagStatusText[96];
+    char           btDiagReasonText[96];
+};
+
+// Estado real del Xbox Wireless Adapter (MT76 045E:02FE / 045E:02E6).
+// Struct separado (ordinal 69) para no alterar la ABI de AnyLinkIpcStatus.
+enum AnyLinkWirelessState {
+    ANYLINK_WLS_NOT_CONNECTED = 0u,
+    ANYLINK_WLS_DETECTED      = 1u,
+    ANYLINK_WLS_FW_MISSING    = 2u,
+    ANYLINK_WLS_FW_ERROR      = 3u,
+    ANYLINK_WLS_READY         = 4u
+};
+
+struct AnyLinkWirelessStatus {
+    unsigned int   magic;
+    unsigned int   version;
+    unsigned int   structSize;
+
+    unsigned char  attached;       // reclamado por el driver (Match/AddDevice)
+    unsigned char  ready;          // radio/firmware operativos
+    unsigned char  state;          // AnyLinkWirelessState
+    unsigned char  pairing;        // emparejamiento activo
+
+    unsigned char  controllerCount;
+    unsigned char  reserved[3];
+
+    unsigned short vendorId;
+    unsigned short productId;
+
+    unsigned int   xaState;        // estado interno del modulo MT76
+    int            lastError;
+    unsigned int   firmwareSize;
+    unsigned int   clients;
+    unsigned int   rxCmd;
+    unsigned int   rxWlan;
+
+    char           stateText[32];
+    char           firmwareFile[32];
+    unsigned char  mac[6];
+    unsigned char  pad[2];
+};
+
+// Estado de USB Ethernet (Fase E2). Struct separado, ordinal 70/71.
+enum AnyLinkUsbEnetState {
+    ANYLINK_ENET_DISABLED        = 0u,
+    ANYLINK_ENET_UNSUPPORTED     = 1u, // kernel != 17559 / firmas no validas
+    ANYLINK_ENET_HOOK_CONFLICT   = 2u,
+    ANYLINK_ENET_WAITING_ADAPTER = 3u,
+    ANYLINK_ENET_INITIALIZING    = 4u,
+    ANYLINK_ENET_LINK_DOWN       = 5u,
+    ANYLINK_ENET_CONNECTED       = 6u
+};
+
+struct AnyLinkUsbEnetStatus {
+    unsigned int   magic;
+    unsigned int   version;
+    unsigned int   structSize;
+
+    unsigned char  enabled;         // activo en este arranque
+    unsigned char  configured;      // valor en config.ini
+    unsigned char  restartRequired; // requiere reinicio
+    unsigned char  attached;
+    unsigned char  linkUp;
+    unsigned char  fullDuplex;
+    unsigned char  state;           // AnyLinkUsbEnetState
+    unsigned char  speedMbps;       // 0, 10, 100, 255=1G
+
+    unsigned short vendorId;
+    unsigned short productId;
+    unsigned int   linkState;
+    unsigned int   rxBytes;
+    unsigned int   txBytes;
+    unsigned int   rxPackets;
+    unsigned int   txPackets;
+    unsigned int   errors;
+    int            lastError;
+
+    unsigned char  mac[6];
+    unsigned char  pad[2];
+
+    char           stateText[80];
+    char           chipset[32];
+    char           conflictFunction[32];
 };
 
 // Estado del audio USB (struct separado para no romper la ABI de AnyLinkIpcStatus).
@@ -299,7 +443,13 @@ struct AnyLinkHidStatus {
     unsigned int   kbmKeySeq;
     unsigned int   kbmMouseSeq;
     unsigned char  kbmKeyMap[17];
-    unsigned char  kbmMouseMap[10];
+    unsigned char  kbmMouseMap[12];
+    // v5.0.0 Fase C: perfiles KBM por TitleID y controles de raton.
+    unsigned char  kbmSensitivityY;
+    unsigned char  kbmSmoothing;
+    unsigned char  kbmPreset;
+    unsigned char  kbmReserved2;
+    unsigned int   kbmActiveTitleId;
 };
 
 #pragma pack(pop)
@@ -318,6 +468,7 @@ struct AnyLinkRemapExt {
     unsigned int  swapAB;
     unsigned char axisSource[4];  // 0 auto, 1 LX, 2 LY, 3 RX, 4 RY, 5 LT, 6 RT
     unsigned char axisInvert[4];
+    unsigned char guitarMode;     // 1 = XInput Guitar + stick izquierdo anulado
 };
 
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetVersion();
@@ -352,6 +503,7 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_FactoryReset();
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetRemapAxis(unsigned long axis, unsigned long source, unsigned long invert);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetSwapAB(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkRemapExt* outExt);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetGuitarMode(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetManagerAdvanced(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmEnabled(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmSensitivity(unsigned long value);
@@ -360,6 +512,16 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmInvertY(unsigned long enabled);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmKey(unsigned long action, unsigned long keyUsage);
 unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmMouse(unsigned long action, unsigned long button);
 unsigned long ANYLINK_IPC_CALL AnyLink360_ResetKbm();
+unsigned long ANYLINK_IPC_CALL AnyLink360_GetKbmProfiles(char* outText, unsigned long outSize);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SaveKbmProfile(unsigned long titleId, const char* name);
+unsigned long ANYLINK_IPC_CALL AnyLink360_LoadKbmProfile(unsigned long titleId);
+unsigned long ANYLINK_IPC_CALL AnyLink360_DeleteKbmProfile(unsigned long titleId);
+unsigned long ANYLINK_IPC_CALL AnyLink360_DuplicateKbmProfile(unsigned long srcTitleId, unsigned long dstTitleId, const char* name);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmPreset(unsigned long preset);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmSensitivityY(unsigned long value);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetKbmSmoothing(unsigned long value);
+unsigned long ANYLINK_IPC_CALL AnyLink360_SetMicControl(unsigned long volumePercent, unsigned long muted);
+unsigned long ANYLINK_IPC_CALL AnyLink360_DisconnectControllerMac(const char* macStr);
 
 // Emulacion por titulo. Listas en texto: una linea "0xXXXXXXXX\n" por titulo.
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetTitleExceptions(char* outText, unsigned long outSize);
@@ -381,6 +543,7 @@ unsigned long ANYLINK_IPC_CALL AnyLink360_GetImpulseTriggers();
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetReleaseVersion();
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetBuildVariant();
 unsigned long ANYLINK_IPC_CALL AnyLink360_GetPluginPath(char* outPath, unsigned long outSize);
+unsigned long ANYLINK_IPC_CALL AnyLink360_ReloadFirmware(const char* hintAppsDir, char* outFoundPath, unsigned long outSize);
 
 #ifdef __cplusplus
 }

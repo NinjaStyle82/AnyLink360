@@ -1,4 +1,5 @@
 #include "ipc_client.h"
+#include "manager_update.h"
 
 #include <xtl.h>
 #include <stdio.h>
@@ -189,6 +190,10 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pForgetDeviceByMac(NULL),
       m_pSetAudioProfileMode(NULL),
       m_pGetUsbAudioStatus(NULL),
+      m_pGetWirelessStatus(NULL),
+      m_pGetUsbEnetStatus(NULL),
+      m_pSetUsbEthEnabled(NULL),
+      m_pReloadFirmware(NULL),
       m_pSetAudioOutputMode(NULL),
       m_pSetUsbAudioVolume(NULL),
       m_pSetUsbAudioMute(NULL),
@@ -202,6 +207,7 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSaveRemap(NULL),
       m_pSetRemapAxis(NULL),
       m_pSetSwapAB(NULL),
+      m_pSetGuitarMode(NULL),
       m_pGetRemapExt(NULL),
       m_pSetLanguage(NULL),
       m_pSetTheme(NULL),
@@ -214,6 +220,14 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSetKbmKey(NULL),
       m_pSetKbmMouse(NULL),
       m_pResetKbm(NULL),
+      m_pSetKbmPreset(NULL),
+      m_pSetKbmSensitivityY(NULL),
+      m_pSetKbmSmoothing(NULL),
+      m_pGetKbmProfiles(NULL),
+      m_pSaveKbmProfile(NULL),
+      m_pLoadKbmProfile(NULL),
+      m_pDeleteKbmProfile(NULL),
+      m_pDuplicateKbmProfile(NULL),
       m_pDisconnectControllers(NULL),
       m_pPrepareExit(NULL),
       m_pFactoryReset(NULL),
@@ -275,6 +289,10 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pForgetDeviceByMac   = reinterpret_cast<FnStr>(ResolveProc(hMod, ANYLINK_ORD_FORGET_DEVICE_BY_MAC));
         m_pSetAudioProfileMode = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_AUDIO_PROFILE_MODE));
         m_pGetUsbAudioStatus   = reinterpret_cast<FnGetUsbStatus>(ResolveProc(hMod, ANYLINK_ORD_GET_USB_AUDIO_STATUS));
+        m_pGetWirelessStatus   = reinterpret_cast<FnGetWirelessStatus>(ResolveProc(hMod, ANYLINK_ORD_GET_WIRELESS_STATUS));
+        m_pGetUsbEnetStatus    = reinterpret_cast<FnGetUsbEnetStatus>(ResolveProc(hMod, ANYLINK_ORD_GET_USB_ENET_STATUS));
+        m_pSetUsbEthEnabled    = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_USB_ETH_ENABLED));
+        m_pReloadFirmware      = reinterpret_cast<FnReloadFw>(ResolveProc(hMod, ANYLINK_ORD_RELOAD_FIRMWARE));
         m_pSetAudioOutputMode  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_AUDIO_OUTPUT_MODE));
         m_pSetUsbAudioVolume   = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_USB_AUDIO_VOLUME));
         m_pSetUsbAudioMute     = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_USB_AUDIO_MUTE));
@@ -288,6 +306,7 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pSaveRemap           = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_SAVE_REMAP));
         m_pSetRemapAxis        = reinterpret_cast<FnUlongUlongUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_REMAP_AXIS));
         m_pSetSwapAB           = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_SWAP_AB));
+        m_pSetGuitarMode       = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_GUITAR_MODE));
         m_pGetRemapExt         = reinterpret_cast<FnGetRemapExt>(ResolveProc(hMod, ANYLINK_ORD_GET_REMAP_EXT));
         m_pSetLanguage         = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_LANGUAGE));
         m_pSetTheme            = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_THEME));
@@ -300,6 +319,14 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pSetKbmKey           = reinterpret_cast<FnUlongUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_KEY));
         m_pSetKbmMouse         = reinterpret_cast<FnUlongUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_MOUSE));
         m_pResetKbm            = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_RESET_KBM));
+        m_pSetKbmPreset        = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_PRESET));
+        m_pSetKbmSensitivityY  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_SENSITIVITY_Y));
+        m_pSetKbmSmoothing     = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_SMOOTHING));
+        m_pGetKbmProfiles      = reinterpret_cast<FnStrUlong>(ResolveProc(hMod, ANYLINK_ORD_GET_KBM_PROFILES));
+        m_pSaveKbmProfile      = reinterpret_cast<FnUlongConstStr>(ResolveProc(hMod, ANYLINK_ORD_SAVE_KBM_PROFILE));
+        m_pLoadKbmProfile      = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_LOAD_KBM_PROFILE));
+        m_pDeleteKbmProfile    = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_DELETE_KBM_PROFILE));
+        m_pDuplicateKbmProfile = reinterpret_cast<FnUlongUlongConstStr>(ResolveProc(hMod, ANYLINK_ORD_DUPLICATE_KBM_PROFILE));
         m_pDisconnectControllers = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_DISCONNECT_CONTROLLERS));
         m_pPrepareExit           = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_PREPARE_EXIT));
         m_pFactoryReset          = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_FACTORY_RESET));
@@ -464,6 +491,67 @@ bool AnyLinkIpcClient::StartChannelTest(unsigned long msPerChannel) {
     __try { return m_pStartChannelTest(msPerChannel) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
+bool AnyLinkIpcClient::GetWirelessStatus(AnyLinkWirelessStatus& outStatus) {
+    memset(&outStatus, 0, sizeof(outStatus));
+    if (!m_attached && !TryAttach()) {
+        return false;
+    }
+    if (!m_pGetWirelessStatus) return false;
+    __try {
+        if (m_pGetWirelessStatus(&outStatus) == 0u) return false;
+        if (outStatus.magic != ANYLINK_IPC_MAGIC ||
+            outStatus.version != ANYLINK_IPC_VERSION ||
+            outStatus.structSize > sizeof(AnyLinkWirelessStatus)) {
+            return false;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        m_attached = false;
+        return false;
+    }
+}
+
+bool AnyLinkIpcClient::GetUsbEnetStatus(AnyLinkUsbEnetStatus& outStatus) {
+    memset(&outStatus, 0, sizeof(outStatus));
+    if (!m_attached && !TryAttach()) return false;
+    if (!m_pGetUsbEnetStatus) return false;
+    __try {
+        if (m_pGetUsbEnetStatus(&outStatus) == 0u) return false;
+        if (outStatus.magic != ANYLINK_IPC_MAGIC ||
+            outStatus.version != ANYLINK_IPC_VERSION ||
+            outStatus.structSize > sizeof(AnyLinkUsbEnetStatus)) {
+            return false;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        m_attached = false;
+        return false;
+    }
+}
+
+bool AnyLinkIpcClient::SetUsbEthEnabled(bool enabled) {
+    if (!m_attached && !TryAttach()) return false;
+    if (!m_pSetUsbEthEnabled) return false;
+    __try {
+        return m_pSetUsbEthEnabled(enabled ? 1u : 0u) != 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        m_attached = false;
+        return false;
+    }
+}
+
+bool AnyLinkIpcClient::ReloadFirmware(const char* hintAppsDir, char* outFoundPath, unsigned long outSize) {
+    if (outFoundPath && outSize > 0u) outFoundPath[0] = '\0';
+    if (!m_attached && !TryAttach()) return false;
+    if (!m_pReloadFirmware) return false;
+    __try {
+        return m_pReloadFirmware(hintAppsDir, outFoundPath, outSize) != 0u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        m_attached = false;
+        return false;
+    }
+}
+
 bool AnyLinkIpcClient::GetHidStatus(AnyLinkHidStatus& outStatus) {
     memset(&outStatus, 0, sizeof(outStatus));
     if (!m_attached && !TryAttach()) {
@@ -526,6 +614,40 @@ bool AnyLinkIpcClient::SetKbmMouse(unsigned long action, unsigned long button) {
 bool AnyLinkIpcClient::ResetKbm() {
     if (!m_attached || !m_pResetKbm) return false;
     __try { return m_pResetKbm() != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::SetKbmPreset(unsigned long preset) {
+    if (!m_attached || !m_pSetKbmPreset) return false;
+    __try { return m_pSetKbmPreset(preset) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::SetKbmSensitivityY(unsigned long value) {
+    if (!m_attached || !m_pSetKbmSensitivityY) return false;
+    __try { return m_pSetKbmSensitivityY(value) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::SetKbmSmoothing(unsigned long value) {
+    if (!m_attached || !m_pSetKbmSmoothing) return false;
+    __try { return m_pSetKbmSmoothing(value) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::GetKbmProfiles(char* outText, unsigned long outSize) {
+    if (!outText || outSize == 0u) return false;
+    outText[0] = '\0';
+    if (!m_attached || !m_pGetKbmProfiles) return false;
+    __try { return m_pGetKbmProfiles(outText, outSize) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::SaveKbmProfile(unsigned long titleId, const char* name) {
+    if (!m_attached || !m_pSaveKbmProfile) return false;
+    __try { return m_pSaveKbmProfile(titleId, name ? name : "") != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::LoadKbmProfile(unsigned long titleId) {
+    if (!m_attached || !m_pLoadKbmProfile) return false;
+    __try { return m_pLoadKbmProfile(titleId) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::DeleteKbmProfile(unsigned long titleId) {
+    if (!m_attached || !m_pDeleteKbmProfile) return false;
+    __try { return m_pDeleteKbmProfile(titleId) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+bool AnyLinkIpcClient::DuplicateKbmProfile(unsigned long srcTitleId, unsigned long dstTitleId, const char* name) {
+    if (!m_attached || !m_pDuplicateKbmProfile) return false;
+    __try { return m_pDuplicateKbmProfile(srcTitleId, dstTitleId, name ? name : "") != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
 bool AnyLinkIpcClient::SetHidOptions(unsigned long mask) {
@@ -629,6 +751,11 @@ bool AnyLinkIpcClient::GetLsToDpad(bool& outEnabled) {
     __try { outEnabled = (m_pGetLsToDpad() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
+bool AnyLinkIpcClient::SetGuitarMode(unsigned long enabled) {
+    if (!m_attached || !m_pSetGuitarMode) return false;
+    __try { return m_pSetGuitarMode(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
 bool AnyLinkIpcClient::SetVibrationScale(unsigned long percent) {
     if (!m_attached || !m_pSetVibrationScale) return false;
     __try { return m_pSetVibrationScale(percent) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
@@ -681,7 +808,7 @@ bool AnyLinkIpcClient::GetRemapExt(AnyLinkRemapExt& outExt) {
     if (!m_attached || !m_pGetRemapExt) return false;
     __try {
         if (m_pGetRemapExt(&outExt) == 0u) return false;
-        if (outExt.magic != 0x524D4150u /* 'RMAP' */ || outExt.version > 1u) return false;
+        if (outExt.magic != 0x524D4150u /* 'RMAP' */ || outExt.version > 2u) return false;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
@@ -692,6 +819,39 @@ bool AnyLinkIpcClient::ReadLogTail(char lines[10][120], int& outLineCount) {
         lines[i][0] = '\0';
     }
     __try {
+        // Prioridad: misma unidad donde corre el Manager/plugin activo.
+        char activeLog[260];
+        activeLog[0] = '\0';
+        char managerPath[260];
+        if (AnyLinkUpdate_GetManagerPath(managerPath, sizeof(managerPath)) && managerPath[0]) {
+            const char* dev = NULL;
+            if (_strnicmp(managerPath, "Hdd1:", 5u) == 0 || _strnicmp(managerPath, "Hdd:", 4u) == 0)
+                dev = "\\Device\\Harddisk0\\Partition1";
+            else if (_strnicmp(managerPath, "Usb0:", 5u) == 0) dev = "\\Device\\Mass0";
+            else if (_strnicmp(managerPath, "Usb1:", 5u) == 0) dev = "\\Device\\Mass1";
+            else if (_strnicmp(managerPath, "Usb2:", 5u) == 0) dev = "\\Device\\Mass2";
+            else if (_strnicmp(managerPath, "Usb3:", 5u) == 0) dev = "\\Device\\Mass3";
+            else if (_strnicmp(managerPath, "IntMu:", 6u) == 0) dev = "\\Device\\BuiltInMuSfc";
+            else if (_strnicmp(managerPath, "\\Device\\", 8u) == 0) {
+                const char* rest = strstr(managerPath, "\\Apps\\");
+                if (rest) {
+                    size_t dn = static_cast<size_t>(rest - managerPath);
+                    if (dn < sizeof(activeLog) - 40u) {
+                        memcpy(activeLog, managerPath, dn);
+                        activeLog[dn] = '\0';
+                        strcat(activeLog, "\\Apps\\AnyLink 360\\AnyLink360.log");
+                    }
+                }
+            }
+            if (!activeLog[0] && dev) {
+                _snprintf(activeLog, sizeof(activeLog) - 1u,
+                          "%s\\Apps\\AnyLink 360\\AnyLink360.log", dev);
+                activeLog[sizeof(activeLog) - 1u] = '\0';
+            }
+        }
+        if (activeLog[0] && ReadTailFromDevicePath(activeLog, lines, outLineCount)) {
+            return true;
+        }
         static const char* kPaths[] = {
             "\\Device\\Harddisk0\\Partition1\\Apps\\AnyLink 360\\AnyLink360.log",
             "\\Device\\Mass0\\Apps\\AnyLink 360\\AnyLink360.log",

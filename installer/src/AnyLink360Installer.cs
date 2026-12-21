@@ -34,13 +34,9 @@ namespace AnyLink360Installer
         private RadioButton rbRgh, rbXeu, rbPP;
         private CheckBox chkXboxWirelessFw;
         private Label lblP1FwHint;
-        private Button btnBtFwTool;
-        private Label lblP1BtFwStatus;
-        private CheckBox chkBtFwOnly;
         // Origen de los archivos: ultima release de GitHub o archivos locales integrados
         private RadioButton rbSrcGitHub, rbSrcLocal;
         private Label lblSource, lblSourceHint;
-        private readonly Dictionary<string, byte[]> customBtFirmwares = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         // Paso 2: destino
         private RadioButton rbDrive, rbFtp;
         private ComboBox cmbDrive;
@@ -83,8 +79,11 @@ namespace AnyLink360Installer
         private bool launchIniFound = false;
         private bool launchIniDownloadError = false;
         private List<string> ftpDiscoveredRoots = new List<string>();
+        private string launchSourceFtpPath = "";
         private string launchFtpPath = "/Hdd1/launch.ini";
-        private readonly string ftpRootPath = "/Hdd1";
+        private string ftpRootPath = "/Hdd1";
+        private bool isUpdatingExisting = false;
+        private string activePluginRel = "AnyLink360.xex";
         private List<Tuple<string, string>> conflicts = new List<Tuple<string, string>>(); // (slot, plugin)
         private int selectedSlot = -1; // -1 = auto (primer slot vacio); 1..5 = slot manual
         private ComboBox cmbLang;
@@ -96,7 +95,7 @@ namespace AnyLink360Installer
         // auto, empty, conflict
         private static readonly string[][] kTr = new string[7][] {
             // EN
-            new[] { "AnyLink 360 v4.1 - Installer", "Back", "Next >", "Install", "Exit",
+            new[] { "AnyLink 360 v5.0 - Installer", "Back", "Next >", "Install", "Exit",
                 "Select your console's hack type:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (or BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "The installer will copy the correct plugin variant for your choice.",
@@ -129,16 +128,14 @@ namespace AnyLink360Installer
                 "Xbox Wireless Adapter firmware installed ({0}).",
                 "WARNING: could not download Xbox Wireless Adapter firmware ({0}): {1}",
                 "SHA256 checksum mismatch: got {0}",
-                "Bluetooth Dongle Firmware Tool (PC Extract / Internet Download)...",
-                "Optional: use only if your Bluetooth dongle is not working with the built-in firmware.",
-                "Queued custom BT firmware: {0} ({1} file(s))",
-                "Installing custom Bluetooth dongle firmware ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini saved to {0}.",
                 "WARNING: could not write {0} over FTP; saved to /Hdd1/launch.ini instead. On ABadAvatar, save launch.ini to Usb0: in DashLaunch (RB -> Usb0 -> X).",
                 "IMPORTANT for ABadAvatar + XeUnshackle:\n\nAnyLink360.xex and the Manager were installed to the internal hard drive (Hdd1:), which is correct.\n\nHowever, ABadAvatar reads launch.ini from your EXPLOIT USB DRIVE (Usb0:), NOT from Hdd1:.\n\nPlease make sure launch.ini (with plugin1 = Hdd:\\AnyLink360.xex) is saved on Usb0:\\launch.ini (in DashLaunch: press RB, select Usb0:, and press X to save) before rebooting.",
-                "Firmware-only upload (do NOT modify launch.ini or existing settings)",
-                "Firmware-only mode: preserving launch.ini, plugin, and existing settings untouched.",
-                "Firmware upload complete! Existing launch.ini and Aurora settings were NOT modified.",
+                "", "", "",
                 "WARNING: existing launch.ini could not be downloaded cleanly over FTP; skipped overwriting it so Aurora boot stays safe.",
                 "No launch.ini existed on disk; detected Aurora at {0} and preserved Default = {0}.",
                 "Install files source (online / local):",
@@ -146,7 +143,7 @@ namespace AnyLink360Installer
                 "Local files included in this installer (offline)",
                 "GitHub downloads the newest plugin and Manager and verifies SHA256. If there is no connection, the local files are used. Local uses the files included in this installer without internet." },
             // ES
-            new[] { "AnyLink 360 v4.1 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
+            new[] { "AnyLink 360 v5.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (o BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "El instalador copiara la variante correcta del plugin segun tu eleccion.",
@@ -179,16 +176,14 @@ namespace AnyLink360Installer
                 "Firmware de Xbox Wireless Adapter instalado ({0}).",
                 "AVISO: no se pudo descargar el firmware de Xbox Wireless Adapter ({0}): {1}",
                 "Error de verificacion SHA256: obtenido {0}",
-                "Firmware de dongle Bluetooth (Extraer del PC / Descargar de Internet)...",
-                "Opcional: usalo solo si tu dongle Bluetooth no funciona con el firmware incluido.",
-                "Firmware BT personalizado listo: {0} ({1} archivo(s))",
-                "Instalando firmware personalizado de dongle Bluetooth ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini guardado en {0}.",
                 "AVISO: no se pudo escribir {0} por FTP; se guardo en /Hdd1/launch.ini. En ABadAvatar, guarda launch.ini en Usb0: dentro de DashLaunch (RB -> Usb0 -> X).",
                 "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex y el Manager se instalaron en el disco duro interno (Hdd1:), lo cual es correcto.\n\nSin embargo, ABadAvatar lee launch.ini desde tu MEMORIA USB DEL EXPLOIT (Usb0:), NO desde Hdd1:.\n\nAsegurate de guardar launch.ini (con plugin1 = Hdd:\\AnyLink360.xex) en Usb0:\\launch.ini (en DashLaunch: pulsa RB, elige Usb0: y pulsa X para guardar) antes de reiniciar.",
-                "Solo subir firmware (NO modificar launch.ini ni la configuracion actual)",
-                "Modo solo firmware: conservando launch.ini, plugin y ajustes actuales intactos.",
-                "Firmware subido! launch.ini y tu configuracion de Aurora NO fueron modificados.",
+                "", "", "",
                 "AVISO: no se pudo leer el launch.ini existente por FTP; se omitio sobrescribirlo para proteger tu arranque en Aurora.",
                 "No existia launch.ini; se detecto Aurora en {0} y se guardo Default = {0}.",
                 "Origen de los archivos (online / local):",
@@ -196,7 +191,7 @@ namespace AnyLink360Installer
                 "Archivos locales incluidos en el instalador (sin conexion)",
                 "GitHub descarga el plugin y el Manager mas recientes y verifica su SHA256. Si no hay conexion, se usan los archivos locales. Local usa los archivos incluidos en este instalador sin internet." },
             // PT
-            new[] { "AnyLink 360 v4.1 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
+            new[] { "AnyLink 360 v5.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "O instalador copiara a variante correta do plugin conforme sua escolha.",
@@ -229,16 +224,14 @@ namespace AnyLink360Installer
                 "Firmware do Xbox Wireless Adapter instalado ({0}).",
                 "AVISO: nao foi possivel baixar o firmware do Xbox Wireless Adapter ({0}): {1}",
                 "Erro de verificacao SHA256: obtido {0}",
-                "Firmware de dongle Bluetooth (Extrair do PC / Baixar da Internet)...",
-                "Opcional: use apenas se seu dongle Bluetooth nao funcionar com o firmware integrado.",
-                "Firmware BT personalizado pronto: {0} ({1} arquivo(s))",
-                "Instalando firmware personalizado de dongle Bluetooth ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini salvo em {0}.",
                 "AVISO: nao foi possivel gravar {0} via FTP; salvo em /Hdd1/launch.ini. No ABadAvatar, salve launch.ini em Usb0: no DashLaunch (RB -> Usb0 -> X).",
                 "IMPORTANTE para ABadAvatar + XeUnshackle:\n\nAnyLink360.xex e o Manager foram instalados no HD interno (Hdd1:), o que esta correto.\n\nPorem, o ABadAvatar le launch.ini do seu PEN DRIVE USB DO EXPLOIT (Usb0:), NAO do Hdd1:.\n\nCertifique-se de que launch.ini (com plugin1 = Hdd:\\AnyLink360.xex) esteja salvo em Usb0:\\launch.ini (no DashLaunch: pressione RB, selecione Usb0: e pressione X para salvar) antes de reiniciar.",
-                "Enviar apenas firmware (NAO alterar launch.ini nem configuracoes)",
-                "Modo apenas firmware: mantendo launch.ini, plugin e ajustes intactos.",
-                "Firmware enviado! launch.ini e Aurora NAO foram modificados.",
+                "", "", "",
                 "AVISO: nao foi possivel baixar launch.ini via FTP; a gravacao foi ignorada para proteger o boot no Aurora.",
                 "Nenhum launch.ini encontrado; Aurora detetado em {0} e mantido em Default = {0}.",
                 "Origem dos arquivos (online / local):",
@@ -246,7 +239,7 @@ namespace AnyLink360Installer
                 "Arquivos locais incluidos no instalador (sem conexao)",
                 "GitHub baixa o plugin e o Manager mais recentes e verifica o SHA256. Sem conexao, sao usados os arquivos locais. Local usa os arquivos incluidos neste instalador sem internet." },
             // FR
-            new[] { "AnyLink 360 v4.1 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
+            new[] { "AnyLink 360 v5.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "L'installateur copiera la bonne variante du plugin selon votre choix.",
@@ -279,16 +272,14 @@ namespace AnyLink360Installer
                 "Firmware Xbox Wireless Adapter installe ({0}).",
                 "AVERTISSEMENT : impossible de telecharger le firmware Xbox Wireless Adapter ({0}) : {1}",
                 "Erreur SHA256 : recu {0}",
-                "Firmware dongle Bluetooth (Extraire du PC / Telecharger)...",
-                "Optionnel : utilisez uniquement si votre dongle Bluetooth ne fonctionne pas par defaut.",
-                "Firmware BT personnalise pret : {0} ({1} fichier(s))",
-                "Installation du firmware Bluetooth personnalise ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini enregistre dans {0}.",
                 "AVERTISSEMENT : impossible d'ecrire {0} par FTP ; enregistre dans /Hdd1/launch.ini. Sur ABadAvatar, enregistrez launch.ini sur Usb0: dans DashLaunch (RB -> Usb0 -> X).",
                 "IMPORTANT pour ABadAvatar + XeUnshackle :\n\nAnyLink360.xex et le Manager ont ete installes sur le disque dur interne (Hdd1:), ce qui est correct.\n\nCependant, ABadAvatar lit launch.ini depuis votre CLE USB DE L'EXPLOIT (Usb0:), PAS depuis Hdd1:.\n\nAssurez-vous que launch.ini (avec plugin1 = Hdd:\\AnyLink360.xex) soit enregistre sur Usb0:\\launch.ini (dans DashLaunch : appuyez sur RB, selectionnez Usb0: et appuyez sur X pour enregistrer) avant de redemarrer.",
-                "Envoyer uniquement le firmware (NE PAS modifier launch.ini ni les reglages)",
-                "Mode firmware seul : launch.ini, plugin et reglages conserves intactes.",
-                "Firmware envoye ! launch.ini et Aurora n'ont PAS ete modifies.",
+                "", "", "",
                 "AVERTISSEMENT : impossible de lire launch.ini via FTP ; ecriture annulee pour preserver votre demarrage Aurora.",
                 "Aucun launch.ini trouve ; Aurora detecte sur {0} et configure dans Default = {0}.",
                 "Source des fichiers (en ligne / locale) :",
@@ -296,7 +287,7 @@ namespace AnyLink360Installer
                 "Fichiers locaux inclus dans l'installateur (hors ligne)",
                 "GitHub telecharge le plugin et le Manager les plus recents et verifie le SHA256. Sans connexion, les fichiers locaux sont utilises. Local utilise les fichiers inclus dans cet installateur sans internet." },
             // RU
-            new[] { "AnyLink 360 v4.1 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
+            new[] { "AnyLink 360 v5.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ili BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Ustanovshchik skopiruyet pravilnyy variant plagina.",
@@ -329,16 +320,14 @@ namespace AnyLink360Installer
                 "Proshivka Xbox Wireless Adapter ustanovlena ({0}).",
                 "Preduprezhdeniye: ne udalos skachat proshivku Xbox Wireless Adapter ({0}): {1}",
                 "Oshibka SHA256: polucheno {0}",
-                "Proshivka Bluetooth-dongla (Izvlech s PK / Skachat iz interneta)...",
-                "Optsionalno: tolko esli vash Bluetooth-dongl ne rabotayet so vstroennoy proshivkoy.",
-                "Proshivka BT gotova: {0} ({1} fayl(ov))",
-                "Ustanovka polzovatelskoy proshivki Bluetooth ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini sokhranen v {0}.",
                 "PREDUZPREZHDENIE: ne udalos zapisat {0} po FTP; sokhraneno v /Hdd1/launch.ini. Na ABadAvatar sokhranite launch.ini na Usb0: v DashLaunch (RB -> Usb0 -> X).",
                 "VAZHNO dlya ABadAvatar + XeUnshackle:\n\nAnyLink360.xex i Manager ustanovleny na vnutrenniy HDD (Hdd1:) — eto pravilno.\n\nOdnako ABadAvatar chitayet launch.ini s USB-fleshki eksployta (Usb0:), a NE s Hdd1:.\n\nUbedites, chto launch.ini (s plugin1 = Hdd:\\AnyLink360.xex) sokhranen na Usb0:\\launch.ini (v DashLaunch: nazhmite RB, vyberite Usb0: i nazhmite X) pered perezagruzkoy.",
-                "Tolko zagruzit proshivku (NE menyat launch.ini i nastroyki)",
-                "Rezhim tolko proshivki: launch.ini, plagin i nastroyki ne izmenyayutsya.",
-                "Proshivka zagruzhena! launch.ini i nastroyki Aurora NE izmeneny.",
+                "", "", "",
                 "VNIMANIE: ne udalos skachat launch.ini po FTP; perezapis otmenena dlya sokhraneniya zapuska Aurora.",
                 "launch.ini otsutstvoval; nayden Aurora ({0}) i dobavlen v Default = {0}.",
                 "Istochnik faylov (online / lokalno):",
@@ -346,7 +335,7 @@ namespace AnyLink360Installer
                 "Lokalnye fayly vnutri ustanovshchika (bez seti)",
                 "GitHub skachivayet noveyshiy plagin i Manager i proveryayet SHA256. Bez soedineniya ispolzuyutsya lokalnye fayly. Local ustanavlivayet fayly iz etogo ustanovshchika bez interneta." },
             // PL
-            new[] { "AnyLink 360 v4.1 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
+            new[] { "AnyLink 360 v5.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (lub BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Instalator skopiuje właściwy wariant pluginu zgodnie z wyborem.",
@@ -379,16 +368,14 @@ namespace AnyLink360Installer
                 "Oprogramowanie Xbox Wireless Adapter zainstalowane ({0}).",
                 "Ostrzezenie: nie udalo sie pobrac oprogramowania Xbox Wireless Adapter ({0}): {1}",
                 "Niezgodnosc SHA256: otrzymano {0}",
-                "Firmware dongla Bluetooth (Wyodrebnij z PC / Pobierz)...",
-                "Opcjonalnie: uzyj tylko jesli adapter Bluetooth nie dziala domyslnie.",
-                "Wlasny firmware BT gotowy: {0} ({1} plik(ow))",
-                "Instalowanie wlasnego firmware Bluetooth ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini zapisany w {0}.",
                 "OSTRZEZENIE: nie udalo sie zapisac {0} przez FTP; zapisano w /Hdd1/launch.ini. Na ABadAvatar zapisz launch.ini na Usb0: w DashLaunch (RB -> Usb0 -> X).",
                 "WAZNE dla ABadAvatar + XeUnshackle:\n\nAnyLink360.xex oraz Manager zostaly zainstalowane na wewnetrznym HDD (Hdd1:), co jest poprawne.\n\nJednak ABadAvatar wczytuje launch.ini z PENDRIVE'A EXPLOITU (Usb0:), a NIE z Hdd1:.\n\nUpewnij sie, ze launch.ini (z plugin1 = Hdd:\\AnyLink360.xex) jest zapisany w Usb0:\\launch.ini (w DashLaunch: nacisnij RB, wybierz Usb0: i nacisnij X) przed ponownym uruchomieniem.",
-                "Wyslij tylko firmware (NIE zmieniaj launch.ini ani ustawien)",
-                "Tryb samego firmware: zachowanie launch.ini, pluginu i ustawien bez zmian.",
-                "Firmware wyslany! Plik launch.ini i Aurora NIE zostaly zmienione.",
+                "", "", "",
                 "OSTRZEZENIE: nie udalo sie pobrac launch.ini przez FTP; pominieto nadpisanie aby chronic start Aurora.",
                 "Brak launch.ini na dysku; wykryto Aurora ({0}) i ustawiono Default = {0}.",
                 "Zrodlo plikow (online / lokalne):",
@@ -396,7 +383,7 @@ namespace AnyLink360Installer
                 "Pliki lokalne dolaczone do instalatora (offline)",
                 "GitHub pobiera najnowszy plugin i Manager oraz sprawdza SHA256. Bez polaczenia uzywane sa pliki lokalne. Local uzywa plikow dolaczonych do tego instalatora bez internetu." },
             // DE
-            new[] { "AnyLink 360 v4.1 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
+            new[] { "AnyLink 360 v5.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (oder BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Das Installationsprogramm kopiert die richtige Plugin-Variante.",
@@ -429,16 +416,14 @@ namespace AnyLink360Installer
                 "Xbox Wireless Adapter Firmware installiert ({0}).",
                 "Warnung: Xbox Wireless Adapter Firmware konnte nicht heruntergeladen werden ({0}): {1}",
                 "SHA256-Pruefsummenfehler: erhalten {0}",
-                "Bluetooth-Dongle-Firmware (Vom PC extrahieren / Herunterladen)...",
-                "Optional: nur verwenden, wenn Ihr Bluetooth-Dongle nicht standardmaessig funktioniert.",
-                "Benutzerdefinierte BT-Firmware bereit: {0} ({1} Datei(en))",
-                "Installiere benutzerdefinierte Bluetooth-Firmware ({0})...",
+                "",
+                "",
+                "",
+                "",
                 "launch.ini gespeichert in {0}.",
                 "WARNUNG: {0} konnte nicht per FTP geschrieben werden; stattdessen in /Hdd1/launch.ini gespeichert. Speichern Sie launch.ini bei ABadAvatar in DashLaunch auf Usb0: (RB -> Usb0 -> X).",
                 "WICHTIG fuer ABadAvatar + XeUnshackle:\n\nAnyLink360.xex und der Manager wurden auf der internen Festplatte (Hdd1:) installiert — das ist richtig.\n\nABadAvatar liest launch.ini jedoch von Ihrem EXPLOIT-USB-STICK (Usb0:), NICHT von Hdd1:.\n\nBitte stellen Sie vor dem Neustart sicher, dass launch.ini (mit plugin1 = Hdd:\\AnyLink360.xex) auf Usb0:\\launch.ini gespeichert ist (in DashLaunch: RB druecken, Usb0: waehlen und X zum Speichern druecken).",
-                "Nur Firmware hochladen (launch.ini und Einstellungen NICHT aendern)",
-                "Nur-Firmware-Modus: launch.ini, Plugin und Einstellungen bleiben unveraendert.",
-                "Firmware-Upload abgeschlossen! launch.ini und Aurora blieben unveraendert.",
+                "", "", "",
                 "WARNUNG: vorhandene launch.ini konnte per FTP nicht gelesen werden; Ueberschreiben zum Schutz von Aurora uebersprungen.",
                 "Keine launch.ini gefunden; Aurora unter {0} erkannt und als Default = {0} eingetragen.",
                 "Dateiquelle (Online / Lokal):",
@@ -543,7 +528,7 @@ namespace AnyLink360Installer
 
         public InstallerForm()
         {
-            Text = "AnyLink 360 v4.1 - Installer";
+            Text = "AnyLink 360 v5.0 - Installer";
             Size = new Size(680, 670);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -873,13 +858,22 @@ namespace AnyLink360Installer
             pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 465) };
 
             btnBack = MakeButton(T(1), new Point(24, 572), 110, Color.FromArgb(45, 52, 66), Color.White);
-            btnBack.Click += (s, e) => ShowPage((currentPage == 3 && chkBtFwOnly != null && chkBtFwOnly.Checked) ? 1 : currentPage - 1);
+            btnBack.Click += (s, e) => ShowPage(currentPage - 1);
             btnNext = MakeButton(T(2), new Point(534, 572), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
             btnCancel = MakeButton(T(4), new Point(144, 572), 110, Color.FromArgb(60, 26, 26), Color.White);
             btnCancel.Click += (s, e) => Close();
 
             Controls.AddRange(new Control[] { lblTitle, lblSub, cmbLang, pnlContent, btnBack, btnNext, btnCancel });
+        }
+
+        private string ConflictInfoText()
+        {
+            if (currentLang == 0)
+                return "Green = empty | Red = conflict. Known conflicts (UsbdSecPatch.xex, hiddriver.xex, BT360.xex, AmpJack xw/xa) are removed from launch.ini when checked. Stealth, xbdm and other plugins keep their slots.";
+            if (currentLang == 1)
+                return "Verde = libre | Rojo = conflicto. Los conflictos conocidos (UsbdSecPatch.xex, hiddriver.xex, BT360.xex, AmpJack xw/xa) se quitan de launch.ini si esta marcado. Stealth, xbdm y los demas plugins conservan su slot.";
+            return T(18);
         }
 
         private void ApplyLanguage()
@@ -894,9 +888,6 @@ namespace AnyLink360Installer
             if (lblP1Title != null) lblP1Title.Text = T(5);
             if (chkXboxWirelessFw != null) chkXboxWirelessFw.Text = T(46);
             if (lblP1FwHint != null) lblP1FwHint.Text = T(47);
-            if (btnBtFwTool != null) btnBtFwTool.Text = T(52);
-            if (chkBtFwOnly != null) chkBtFwOnly.Text = T(59);
-            UpdateBtFwStatusLabel();
             if (rbRgh != null) rbRgh.Text = T(6);
             if (rbXeu != null) rbXeu.Text = T(7);
             if (rbPP != null) rbPP.Text = P(0);
@@ -912,7 +903,7 @@ namespace AnyLink360Installer
 
             if (lblP3Title != null) lblP3Title.Text = T(16);
             if (chkRemove != null) chkRemove.Text = T(17);
-            if (lblConflictInfo != null) lblConflictInfo.Text = T(18);
+            if (lblConflictInfo != null) lblConflictInfo.Text = ConflictInfoText();
 
             if (lblP4Title != null) lblP4Title.Text = T(19);
             if (lblSource != null) lblSource.Text = T(64);
@@ -994,8 +985,8 @@ namespace AnyLink360Installer
             chkXboxWirelessFw = new CheckBox
             {
                 Text = T(46),
-                Location = new Point(16, 176),
-                Size = new Size(590, 36),
+                Location = new Point(12, 176),
+                Size = new Size(596, 54),
                 AutoSize = false,
                 Checked = false,
                 ForeColor = Color.White
@@ -1003,30 +994,11 @@ namespace AnyLink360Installer
             lblP1FwHint = new Label
             {
                 Text = T(47),
-                Location = new Point(36, 214),
-                Size = new Size(570, 26),
+                Location = new Point(36, 232),
+                Size = new Size(570, 24),
                 ForeColor = Color.LightGray
             };
-            btnBtFwTool = MakeButton(T(52), new Point(16, 244), 480, Color.FromArgb(48, 56, 74), Amber);
-            btnBtFwTool.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-            btnBtFwTool.Click += (s, e) => OpenBtFirmwareTool();
-            lblP1BtFwStatus = new Label
-            {
-                Text = T(53),
-                Location = new Point(16, 280),
-                Size = new Size(590, 22),
-                ForeColor = Color.LightGray
-            };
-            chkBtFwOnly = new CheckBox
-            {
-                Text = T(59),
-                Location = new Point(16, 304),
-                Size = new Size(590, 36),
-                AutoSize = false,
-                Checked = false,
-                ForeColor = Amber
-            };
-            var pnlSourceGroup = new Panel { Location = new Point(0, 344), Size = new Size(610, 121) };
+            var pnlSourceGroup = new Panel { Location = new Point(0, 262), Size = new Size(610, 121) };
             lblSource = new Label
             {
                 Text = T(64),
@@ -1053,7 +1025,7 @@ namespace AnyLink360Installer
             rbXeu.CheckedChanged += refreshVariantHint;
             rbPP.CheckedChanged += refreshVariantHint;
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, pnlVariants, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, btnBtFwTool, lblP1BtFwStatus, chkBtFwOnly, pnlSourceGroup });
+            pages[0] = WrapPage(new Control[] { lblP1Title, pnlVariants, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, pnlSourceGroup });
         }
 
         private void RefreshVariantHint()
@@ -1068,30 +1040,6 @@ namespace AnyLink360Installer
             {
                 lblP1Hint.Text = T(8);
                 lblP1Hint.ForeColor = Color.LightGray;
-            }
-        }
-
-        private void UpdateBtFwStatusLabel()
-        {
-            if (lblP1BtFwStatus == null) return;
-            if (customBtFirmwares.Count == 0)
-            {
-                lblP1BtFwStatus.ForeColor = Color.LightGray;
-                lblP1BtFwStatus.Text = T(53);
-            }
-            else
-            {
-                lblP1BtFwStatus.ForeColor = Green;
-                lblP1BtFwStatus.Text = Tf(54, string.Join(", ", customBtFirmwares.Keys), customBtFirmwares.Count);
-            }
-        }
-
-        private void OpenBtFirmwareTool()
-        {
-            using (var dlg = new BtFirmwareDialog(customBtFirmwares, currentLang == 1))
-            {
-                dlg.ShowDialog(this);
-                UpdateBtFwStatusLabel();
             }
         }
 
@@ -1123,14 +1071,19 @@ namespace AnyLink360Installer
                 BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
             };
             string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+            int firstFixedIndex = -1;
+            int firstOtherIndex = -1;
             foreach (var d in DriveInfo.GetDrives())
             {
                 if (!d.IsReady) continue;
                 if (string.Equals(d.Name, sysRoot, StringComparison.OrdinalIgnoreCase)) continue;
                 try { if (Directory.Exists(Path.Combine(d.Name, "Windows", "System32"))) continue; } catch { }
-                cmbDrive.Items.Add(d.Name + "  (" + d.DriveType + ")");
+                int idx = cmbDrive.Items.Add(d.Name + "  (" + d.DriveType + ")");
+                if (firstOtherIndex < 0) firstOtherIndex = idx;
+                if (firstFixedIndex < 0 && d.DriveType == DriveType.Fixed) firstFixedIndex = idx;
             }
-            if (cmbDrive.Items.Count > 0) cmbDrive.SelectedIndex = 0;
+            if (firstFixedIndex >= 0) cmbDrive.SelectedIndex = firstFixedIndex;
+            else if (firstOtherIndex >= 0) cmbDrive.SelectedIndex = firstOtherIndex;
 
             lblDriveInfo = new Label
             {
@@ -1215,6 +1168,100 @@ namespace AnyLink360Installer
             catch { return "unknown"; }
         }
 
+        // Devuelve el alias de unidad Xbox (Hdd:, Usb0:, Usb1:...) del destino
+        // real elegido (unidad montada o raiz FTP), sin forzar Hdd1:.
+        private string TargetDriveAlias()
+        {
+            if (useFtp)
+            {
+                string r = (ftpRootPath ?? "/Hdd1").Trim().TrimEnd('/');
+                if (r.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                {
+                    string num = r.Substring(4);
+                    if (num.Length == 1 && char.IsDigit(num[0])) return "Usb" + num + ":";
+                    return "Usb0:";
+                }
+                if (r.StartsWith("/IntMu", StringComparison.OrdinalIgnoreCase) ||
+                    r.StartsWith("/OnBoardMU", StringComparison.OrdinalIgnoreCase)) return "IntMu:";
+                return "Hdd:";
+            }
+            try
+            {
+                if (!string.IsNullOrEmpty(driveRoot) && driveRoot.Length >= 2)
+                {
+                    string root = driveRoot.Substring(0, 2) + "\\";
+                    var di = new DriveInfo(root);
+                    if (ClassifyDrive(di) == "usb") return "Usb0:";
+                }
+            }
+            catch { }
+            return "Hdd:";
+        }
+
+        private bool HasExistingInstallAtDriveRoot(string root)
+        {
+            try
+            {
+                string[] probes = {
+                    "AnyLink360.xex", "Plugins\\AnyLink360.xex", "Apps\\AnyLink 360\\AnyLink360.xex",
+                    "PeerPressure\\AnyLink360.xex",
+                    "Apps\\AnyLink 360 Manager\\default.xex",
+                    "Apps\\AnyLink 360\\firmware\\AnyLink360_firmware.pack",
+                    "Apps\\AnyLink 360\\config.ini"
+                };
+                foreach (var p in probes)
+                    if (File.Exists(Path.Combine(root, p))) return true;
+                string fw = Path.Combine(root, "Apps\\AnyLink 360\\firmware");
+                if (Directory.Exists(fw) && Directory.GetFiles(fw).Length > 0) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private bool HasFtpRoot(string rootName)
+        {
+            string want = "/" + rootName.Trim('/');
+            if (ftpDiscoveredRoots.Any(d => string.Equals("/" + d, want, StringComparison.OrdinalIgnoreCase)))
+                return true;
+            try { return FtpFileExists(want + "/", 2500); } catch { return false; }
+        }
+
+        private bool HasExistingInstallAtFtpRoot(string root)
+        {
+            try
+            {
+                string[] probes = {
+                    "/AnyLink360.xex", "/Plugins/AnyLink360.xex", "/Apps/AnyLink 360/AnyLink360.xex",
+                    "/PeerPressure/AnyLink360.xex",
+                    "/Apps/AnyLink 360 Manager/default.xex",
+                    "/Apps/AnyLink 360/firmware/pack_manifest.txt",
+                    "/Apps/AnyLink 360/config.ini"
+                };
+                foreach (var p in probes)
+                    if (FtpFileExists(root + p, 3000)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        private bool ConfirmUsbFreshInstall(string targetLabel, bool isFtp)
+        {
+            string msg = L(
+                "WARNING: no internal Xbox hard drive was detected for this fresh install.\n\n" +
+                "The destination selected is " + targetLabel + " (USB).\n" +
+                "AnyLink 360 can work from USB, but some consoles, dashboards or exploits may load it poorly from USB. " +
+                "For best compatibility use the internal hard drive (Hdd1:) when available.\n\n" +
+                "If you continue, the plugin, Manager, all 60 firmware files and launch.ini will be copied to " + targetLabel + ".\n\n" +
+                "Do you want to continue installing to " + targetLabel + "?",
+                "AVISO: no se detecto un disco duro interno de Xbox para esta instalacion nueva.\n\n" +
+                "El destino seleccionado es " + targetLabel + " (USB).\n" +
+                "AnyLink 360 puede funcionar desde USB, pero algunas consolas, dashboards o exploits pueden cargarlo mal desde USB. " +
+                "Para mejor compatibilidad usa el disco duro interno (Hdd1:) cuando este disponible.\n\n" +
+                "Si continuas, el plugin, el Manager, los 60 archivos de firmware y launch.ini se copiaran a " + targetLabel + ".\n\n" +
+                "Quieres continuar instalando en " + targetLabel + "?");
+            return MessageBox.Show(msg, T(44), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+        }
+
         // ----------------------------------------------------------------
         // Paso 3: conflictos (se detectan al pulsar Siguiente)
         // ----------------------------------------------------------------
@@ -1253,8 +1300,8 @@ namespace AnyLink360Installer
             };
             lblConflictInfo = new Label
             {
-                Text = T(18),
-                Location = new Point(8, 285), Size = new Size(600, 40), ForeColor = Color.LightGray
+                Text = ConflictInfoText(),
+                Location = new Point(8, 285), Size = new Size(600, 52), ForeColor = Color.LightGray
             };
             pages[2] = WrapPage(new Control[] { lblP3Title, lblLaunchSource, lvConflicts, chkRemove, lblConflictInfo });
         }
@@ -1393,6 +1440,7 @@ namespace AnyLink360Installer
             {
                 useFtp = rbFtp.Checked;
                 ftpDiscoveredRoots.Clear();
+                isUpdatingExisting = false;
                 if (useFtp)
                 {
                     ftpHost = txtIp.Text.Trim();
@@ -1409,6 +1457,38 @@ namespace AnyLink360Installer
                         MessageBox.Show("FTP connection failed (" + ftpHost + "): " + ex.Message,
                             T(44), MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
+                    }
+
+                    // Update-in-place: si ya hay una instalacion en alguna unidad,
+                    // usar esa misma raiz (no moverla a Hdd1:).
+                    string existingRoot = null;
+                    foreach (var cand in new[] { "/Hdd1", "/Usb0", "/Usb1", "/Usb2", "/Usb3", "/IntMu" })
+                    {
+                        if (HasExistingInstallAtFtpRoot(cand)) { existingRoot = cand; break; }
+                    }
+                    if (existingRoot != null)
+                    {
+                        ftpRootPath = existingRoot;
+                        isUpdatingExisting = true;
+                        Log(L("Existing AnyLink 360 installation detected on " + ftpRootPath +
+                              ": updating in place (settings and protected files are preserved).",
+                              "Instalacion existente de AnyLink 360 detectada en " + ftpRootPath +
+                              ": actualizando en el mismo lugar (ajustes y archivos protegidos se conservan)."));
+                    }
+                    else
+                    {
+                        ftpRootPath = "/Hdd1";
+                        if (!HasFtpRoot("Hdd1"))
+                        {
+                            if (HasFtpRoot("Usb0")) ftpRootPath = "/Usb0";
+                            else if (HasFtpRoot("Usb1")) ftpRootPath = "/Usb1";
+                            else if (HasFtpRoot("Usb2")) ftpRootPath = "/Usb2";
+                            else if (HasFtpRoot("Usb3")) ftpRootPath = "/Usb3";
+                        }
+                        if (ftpRootPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!ConfirmUsbFreshInstall(ftpRootPath, true)) return;
+                        }
                     }
                 }
                 else
@@ -1437,20 +1517,19 @@ namespace AnyLink360Installer
                         MessageBox.Show(P(8), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    if (cls == "usb" || cls == "external")
+                    isUpdatingExisting = HasExistingInstallAtDriveRoot(candidateRoot);
+                    if (isUpdatingExisting)
                     {
-                        var r = MessageBox.Show(
-                            Tf(43, driveName),
-                            T(44), MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                        if (r != DialogResult.Yes) return;
+                        Log(L("Existing AnyLink 360 installation detected on " + driveName +
+                              ": updating in place (settings and protected files are preserved).",
+                              "Instalacion existente de AnyLink 360 detectada en " + driveName +
+                              ": actualizando en el mismo lugar (ajustes y archivos protegidos se conservan)."));
+                    }
+                    else if (cls == "usb" || cls == "external")
+                    {
+                        if (!ConfirmUsbFreshInstall(driveName, false)) return;
                     }
                     driveRoot = candidateRoot;
-                }
-                if (chkBtFwOnly != null && chkBtFwOnly.Checked)
-                {
-                    ShowPage(3);
-                    RunInstall();
-                    return;
                 }
                 if (rbPP != null && rbPP.Checked)
                 {
@@ -1516,8 +1595,9 @@ namespace AnyLink360Installer
             lastLaunchStatus = "";
             launchIniFound = false;
             launchIniDownloadError = false;
+            launchSourceFtpPath = "";
             bool isBadAvatar = (rbXeu != null && rbXeu.Checked);
-            launchFtpPath = isBadAvatar ? "/Usb0/launch.ini" : "/Hdd1/launch.ini";
+            launchFtpPath = isBadAvatar ? "/Usb0/launch.ini" : (ftpRootPath + "/launch.ini");
             if (useFtp)
             {
                 var probeRoots = new List<string>();
@@ -1537,8 +1617,8 @@ namespace AnyLink360Installer
                 };
 
                 string[] preferred = isBadAvatar
-                    ? new[] { "/Usb0", "/Usb1", "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Hdd" }
-                    : new[] { "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Usb0", "/Usb1", "/Hdd" };
+                    ? new[] { "/Usb0", "/Usb1", ftpRootPath, "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Hdd" }
+                    : new[] { ftpRootPath, "/Hdd1", "/OnBoardMU", "/IntMu", "/IntMU", "/Usb0", "/Usb1", "/Hdd" };
 
                 if (ftpDiscoveredRoots.Count > 0)
                 {
@@ -1555,7 +1635,7 @@ namespace AnyLink360Installer
                 }
                 foreach (var p in preferred) addProbe(p);
 
-                string primaryRoot = isBadAvatar ? "/Usb0" : "/Hdd1";
+                string primaryRoot = isBadAvatar ? "/Usb0" : ftpRootPath;
                 bool hadNetworkErrorOnPrimary = false;
                 foreach (var root in probeRoots)
                 {
@@ -1569,17 +1649,18 @@ namespace AnyLink360Installer
                             launchRaw = DecodeTextSmart(data);
                             launchBackupRaw = launchRaw;
                             launchIniFound = true;
-                            if (isBadAvatar && !root.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                            launchSourceFtpPath = root + "/launch.ini";
+                            if (isBadAvatar)
                             {
-                                // ABadAvatar / XeUnshackle boots from USB and reads Usb0:\launch.ini;
-                                // keep writing launch.ini to /Usb0 even if an older file only existed on /Hdd1.
+                                // ABadAvatar / XeUnshackle boots from USB and reads Usb0:\launch.ini.
                                 launchFtpPath = "/Usb0/launch.ini";
                                 lastLaunchStatus = "launch.ini: " + root + "/launch.ini -> save Usb0";
                             }
                             else
                             {
-                                launchFtpPath = root + "/launch.ini";
-                                lastLaunchStatus = "launch.ini: " + launchFtpPath;
+                                // Escribir en la unidad destino real, sin forzar Hdd1:.
+                                launchFtpPath = ftpRootPath + "/launch.ini";
+                                lastLaunchStatus = "launch.ini: " + root + "/launch.ini -> " + launchFtpPath;
                             }
                         }
                         catch (WebException wex) when (IsPermanentFtpError(wex))
@@ -1660,37 +1741,6 @@ namespace AnyLink360Installer
             if (txtLog != null) txtLog.Clear();
             try
             {
-                if (chkBtFwOnly != null && chkBtFwOnly.Checked)
-                {
-                    Log(T(60));
-                    foreach (var d in new[] { "Apps", "Apps/AnyLink 360", "Apps/AnyLink 360/firmware" }) EnsureDir(d);
-                    SetProgress(25);
-                    string fwOnlyDir = Path.Combine(baseDir, "firmware");
-                    if (Directory.Exists(fwOnlyDir))
-                    {
-                        Log(T(33));
-                        foreach (var f in Directory.GetFiles(fwOnlyDir))
-                            PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
-                    }
-                    SetProgress(55);
-                    if (customBtFirmwares.Count > 0)
-                    {
-                        foreach (var kv in customBtFirmwares)
-                        {
-                            Log(Tf(55, kv.Key));
-                            PutBytes(kv.Value, "Apps/AnyLink 360/firmware/" + kv.Key);
-                        }
-                    }
-                    if (chkXboxWirelessFw != null && chkXboxWirelessFw.Checked)
-                    {
-                        InstallXboxWirelessFirmware();
-                    }
-                    Log(T(61));
-                    SetProgress(100);
-                    btnNext.Text = T(4);
-                    return;
-                }
-
                 // Origen seleccionado en el paso 1. GitHub intenta la ultima
                 // release (si falla, usa el payload integrado). Local usa
                 // directamente los archivos incluidos en el instalador.
@@ -1719,12 +1769,20 @@ namespace AnyLink360Installer
                             : Path.Combine(baseDir, "AnyLink360_XeUnshackle.xex")));
                 if (!File.Exists(xex)) { Log(Tf(25, Path.GetFileName(xex))); return; }
 
-                // SIEMPRE limpiar la configuracion anterior (config/remap/kbm/log)
-                // para que el plugin arranque con valores por defecto y no arrastre
-                // ajustes que causan fallos (mandos no detectados, bloqueos, etc.).
-                // Sin pedir confirmacion.
-                CleanOldInstallation();
-                Log(T(23));
+                // Update-in-place si ya existe una instalacion en el mismo destino:
+                // conserva ajustes (config/remap/kbm/dongle) y protege xone_dongle_*;
+                // instalacion nueva limpia restos antiguos como antes.
+                bool updateMode = isUpdatingExisting || (DetectOldInstallation().Count > 0);
+                if (rbPP != null && rbPP.Checked)
+                    activePluginRel = "PeerPressure/AnyLink360.xex";
+                else
+                    activePluginRel = ResolvePluginRelativePath();
+                CleanOldInstallation(updateMode);
+                CleanupOldFirmware();
+                Log(updateMode
+                    ? L("Existing installation updated in place (" + activePluginRel + "). User settings preserved.",
+                        "Instalacion existente actualizada en el mismo lugar (" + activePluginRel + "). Ajustes de usuario conservados.")
+                    : T(23));
                 SetProgress(10);
 
                 Log(T(24));
@@ -1749,12 +1807,12 @@ namespace AnyLink360Installer
                 {
                     Log(P(5));
                     EnsureDir("PeerPressure");
-                    PutFile(xex, "PeerPressure/AnyLink360.xex");
+                    PutFile(xex, activePluginRel);
                 }
                 else
                 {
                     Log(T(27));
-                    PutFile(xex, "AnyLink360.xex");
+                    PutFile(xex, activePluginRel);
                 }
                 SetProgress(30);
 
@@ -1829,18 +1887,17 @@ namespace AnyLink360Installer
                 if (Directory.Exists(fw))
                 {
                     Log(T(33));
+                    int copied = 0;
                     foreach (var f in Directory.GetFiles(fw))
                     {
-                        PutFile(f, "Apps/AnyLink 360/firmware/" + Path.GetFileName(f));
+                        string fn = Path.GetFileName(f);
+                        if (!IsCanonicalFirmwareFileName(fn)) continue;
+                        PutFile(f, "Apps/AnyLink 360/firmware/" + fn);
+                        copied++;
                     }
-                }
-                if (customBtFirmwares.Count > 0)
-                {
-                    foreach (var kv in customBtFirmwares)
-                    {
-                        Log(Tf(55, kv.Key));
-                        PutBytes(kv.Value, "Apps/AnyLink 360/firmware/" + kv.Key);
-                    }
+                    Log(L(
+                        "Canonical firmware installed in " + TargetDriveAlias() + "\\Apps\\AnyLink 360\\firmware (" + copied + " files).",
+                        "Firmware canonico instalado en " + TargetDriveAlias() + "\\Apps\\AnyLink 360\\firmware (" + copied + " archivos)."));
                 }
                 SetProgress(84);
 
@@ -1926,19 +1983,19 @@ namespace AnyLink360Installer
                 {
                     if (FtpFileExists(ftpRootPath + "/" + rel, 4000))
                     {
-                        return "Hdd:\\" + rel.Replace('/', '\\');
+                        return TargetDriveAlias() + "\\" + rel.Replace('/', '\\');
                     }
                     var entries = FtpListNames(ftpRootPath + "/" + dirRel + "/");
                     if (entries.Any(n => string.Equals(n, "Aurora.xex", StringComparison.OrdinalIgnoreCase)))
                     {
-                        return "Hdd:\\" + rel.Replace('/', '\\');
+                        return TargetDriveAlias() + "\\" + rel.Replace('/', '\\');
                     }
                 }
                 else
                 {
                     if (File.Exists(Path.Combine(driveRoot, rel.Replace('/', '\\'))))
                     {
-                        return "Hdd:\\" + rel.Replace('/', '\\');
+                        return TargetDriveAlias() + "\\" + rel.Replace('/', '\\');
                     }
                 }
             }
@@ -1950,7 +2007,7 @@ namespace AnyLink360Installer
             // pploader crea por defecto Plugin1 = xbdm. Si no hay ini,
             // conservamos ese comportamiento y anadimos AnyLink despues.
             return xbdmFound
-                ? "[Plugins]\r\nPlugin1 = Hdd:\\PeerPressure\\xbdm.xex\r\n"
+                ? "[Plugins]\r\nPlugin1 = " + TargetDriveAlias() + "\\PeerPressure\\xbdm.xex\r\n"
                 : "";
         }
 
@@ -2125,7 +2182,7 @@ namespace AnyLink360Installer
             if (targetIndex >= 0 && !targetEmpty)
                 throw new InvalidOperationException(P(3));
 
-            string newLine = "Plugin" + targetSlot + " = Hdd:\\PeerPressure\\AnyLink360.xex";
+            string newLine = "Plugin" + targetSlot + " = " + TargetDriveAlias() + "\\PeerPressure\\AnyLink360.xex";
             if (targetIndex >= 0)
             {
                 lines[targetIndex] = newLine;
@@ -2164,20 +2221,28 @@ namespace AnyLink360Installer
             if (useFtp)
             {
                 pploaderFound = false;
-                try { pploaderFound = FtpFileExists("/Hdd1/PeerPressure/pploader.xex", 5000); } catch { }
+                string targetIni = ftpRootPath.TrimEnd('/') + "/pploader.ini";
+                try
+                {
+                    pploaderFound = FtpFileExists(ftpRootPath.TrimEnd('/') + "/PeerPressure/pploader.xex", 5000) ||
+                                    FtpFileExists("/Hdd1/PeerPressure/pploader.xex", 5000);
+                }
+                catch { }
                 if (!pploaderFound)
                 {
                     MessageBox.Show(P(2), T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
 
-                bool usbIni = false, hddIni = false;
+                bool usbIni = false, targetIniExists = false;
                 xbdmFound = false;
                 try
                 {
-                    usbIni = FtpFileExists("/Usb0/pploader.ini", 4000);
-                    hddIni = FtpFileExists("/Hdd1/pploader.ini", 4000);
-                    xbdmFound = FtpFileExists("/Hdd1/PeerPressure/xbdm.xex", 4000);
+                    usbIni = FtpFileExists("/Usb0/pploader.ini", 4000) &&
+                             !string.Equals(targetIni, "/Usb0/pploader.ini", StringComparison.OrdinalIgnoreCase);
+                    targetIniExists = FtpFileExists(targetIni, 4000);
+                    xbdmFound = FtpFileExists(ftpRootPath.TrimEnd('/') + "/PeerPressure/xbdm.xex", 4000) ||
+                                FtpFileExists("/Hdd1/PeerPressure/xbdm.xex", 4000);
                 }
                 catch { }
 
@@ -2185,13 +2250,13 @@ namespace AnyLink360Installer
                 {
                     if (!AddFtpPploaderTarget("/Usb0/pploader.ini", true, "")) return false;
                 }
-                if (hddIni)
+                if (targetIniExists)
                 {
-                    if (!AddFtpPploaderTarget("/Hdd1/pploader.ini", true, "")) return false;
+                    if (!AddFtpPploaderTarget(targetIni, true, "")) return false;
                 }
                 else
                 {
-                    if (!AddFtpPploaderTarget("/Hdd1/pploader.ini", false,
+                    if (!AddFtpPploaderTarget(targetIni, false,
                                               PploaderDefaultIni(xbdmFound))) return false;
                 }
             }
@@ -2378,7 +2443,8 @@ namespace AnyLink360Installer
             launchRaw = string.Join("\r\n", keep.ToArray());
 
             // 4. Insertar la nueva linea.
-            string newLine = "plugin" + target + " = Hdd:\\AnyLink360.xex";
+            string newLine = "plugin" + target + " = " + TargetDriveAlias() + "\\" +
+                             activePluginRel.Replace('/', '\\');
             if (string.IsNullOrEmpty(launchRaw.Trim()))
             {
                 launchRaw = "[Plugins]\r\n" + newLine + "\r\n";
@@ -2501,6 +2567,164 @@ namespace AnyLink360Installer
             }
         }
 
+        private bool TargetFileExists(string rel)
+        {
+            if (string.IsNullOrEmpty(rel)) return false;
+            string norm = rel.Replace('\\', '/').TrimStart('/');
+            if (useFtp)
+            {
+                try { return FtpFileExists(ftpRootPath.TrimEnd('/') + "/" + norm, 3500); }
+                catch { return false; }
+            }
+            try { return File.Exists(Path.Combine(driveRoot, norm.Replace('/', '\\'))); }
+            catch { return false; }
+        }
+
+        private string ResolvePluginRelativePath()
+        {
+            // 1. Misma ruta/ubicacion registrada en launch.ini (update-in-place).
+            if (!string.IsNullOrEmpty(launchRaw))
+            {
+                foreach (var rawLine in launchRaw.Split('\n'))
+                {
+                    var m = Regex.Match(rawLine.TrimEnd('\r'), @"^\s*plugin\s*[1-5]\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    string val = m.Groups[1].Value;
+                    int comment = val.IndexOfAny(new[] { ';', '#' });
+                    if (comment >= 0) val = val.Substring(0, comment);
+                    val = val.Trim().Trim('"');
+                    if (val.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        val.IndexOf("BT360", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    val = val.Replace('/', '\\').Trim();
+                    int colon = val.IndexOf(':');
+                    if (colon >= 0) val = val.Substring(colon + 1);
+                    val = val.TrimStart('\\');
+                    if (val.Length == 0 || val.Contains("..")) continue;
+                    if (!val.EndsWith(".xex", StringComparison.OrdinalIgnoreCase)) continue;
+                    return val.Replace('\\', '/');
+                }
+            }
+            // 2. Archivo existente en el destino.
+            foreach (var cand in new[] { "Plugins/AnyLink360.xex", "AnyLink360.xex", "Apps/AnyLink 360/AnyLink360.xex" })
+            {
+                if (TargetFileExists(cand)) return cand;
+            }
+            return "AnyLink360.xex";
+        }
+
+        private static bool IsCanonicalFirmwareFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (IsLegacyInstallerFirmwareName(name)) return false;
+            string lower = name.ToLowerInvariant();
+            if (lower == "pack_manifest.txt" || lower == "dongle.ini") return false;
+            return lower.EndsWith(".bin") || lower.EndsWith(".hcd") ||
+                   lower.EndsWith(".sfi") || lower.EndsWith(".ddc") ||
+                   lower.EndsWith(".bseq");
+        }
+
+        private static bool IsLegacyInstallerFirmwareName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string lower = name.ToLowerInvariant();
+            if (lower == "rtl8192ee_fw.bin" || lower == "rtl8192eu_fw.bin") return true;
+            if (!lower.StartsWith("bt_")) return false;
+            return lower.EndsWith(".hcd") || lower.EndsWith("_fw.bin") || lower.EndsWith("_config.bin");
+        }
+
+        private HashSet<string> LoadDongleProtectedFirmwareNames()
+        {
+            var prot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            prot.Add("xone_dongle_02fe.bin");
+            prot.Add("xone_dongle_02e6.bin");
+            var texts = new List<string>();
+            string[] rels = { "Apps/AnyLink 360/dongle.ini", "Apps/AnyLink 360/firmware/dongle.ini" };
+            foreach (var rel in rels)
+            {
+                try
+                {
+                    if (useFtp)
+                    {
+                        string p = ftpRootPath.TrimEnd('/') + "/" + rel;
+                        if (FtpFileExists(p, 3000)) texts.Add(DecodeTextSmart(FtpDownload(p, 6000)));
+                    }
+                    else
+                    {
+                        string p = Path.Combine(driveRoot, rel.Replace('/', '\\'));
+                        if (File.Exists(p)) texts.Add(DecodeTextSmart(File.ReadAllBytes(p)));
+                    }
+                }
+                catch { }
+            }
+            foreach (var text in texts)
+            {
+                foreach (var rawLine in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+                {
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+                    int hash = line.IndexOf('#'), semi = line.IndexOf(';');
+                    int cut = -1;
+                    if (hash >= 0) cut = hash;
+                    if (semi >= 0 && (cut < 0 || semi < cut)) cut = semi;
+                    if (cut >= 0) line = line.Substring(0, cut).Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (!key.Equals("firmware", StringComparison.OrdinalIgnoreCase) &&
+                        !key.Equals("config", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (val.Length >= 2 && ((val[0] == '"' && val[val.Length - 1] == '"') ||
+                                            (val[0] == '\'' && val[val.Length - 1] == '\'')))
+                        val = val.Substring(1, val.Length - 2);
+                    val = val.Replace('/', '\\');
+                    int slash = val.LastIndexOf('\\');
+                    if (slash >= 0) val = val.Substring(slash + 1);
+                    val = val.Trim();
+                    if (val.Length > 0) prot.Add(val);
+                }
+            }
+            return prot;
+        }
+
+        private void CleanupOldFirmware()
+        {
+            // Transicion v4.1 -> v5.0: retirar restos de instaladores antiguos
+            // (rtl8192ee/eu y extracciones bt_<vid>_<pid>_*), nunca xone_dongle_*
+            // ni archivos referenciados por dongle.ini (firmware=/config=).
+            var prot = LoadDongleProtectedFirmwareNames();
+            int removed = 0;
+            string fwRel = "Apps/AnyLink 360/firmware";
+            try
+            {
+                if (useFtp)
+                {
+                    string dir = ftpRootPath.TrimEnd('/') + "/" + fwRel + "/";
+                    foreach (var name in FtpListNames(dir))
+                    {
+                        if (!IsLegacyInstallerFirmwareName(name) || prot.Contains(name)) continue;
+                        FtpDeleteFile(dir + name);
+                        removed++;
+                    }
+                }
+                else
+                {
+                    string dir = Path.Combine(driveRoot, fwRel.Replace('/', '\\'));
+                    if (Directory.Exists(dir))
+                    {
+                        foreach (var f in Directory.GetFiles(dir))
+                        {
+                            string name = Path.GetFileName(f);
+                            if (!IsLegacyInstallerFirmwareName(name) || prot.Contains(name)) continue;
+                            try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); removed++; } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            if (removed > 0)
+                Log(L("Old legacy firmware files removed: " + removed, "Archivos de firmware antiguos eliminados: " + removed));
+        }
+
         // ----------------------------------------------------------------
         // Deteccion y limpieza de instalacion anterior
         // ----------------------------------------------------------------
@@ -2509,14 +2733,18 @@ namespace AnyLink360Installer
             var found = new List<string>();
             if (useFtp)
             {
+                if (HasExistingInstallAtFtpRoot(ftpRootPath))
+                    found.Add("existing AnyLink 360 install on " + ftpRootPath);
                 if (!string.IsNullOrEmpty(launchRaw) && launchRaw.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0)
-                    found.Add("launch.ini (ya registraba AnyLink360.xex)");
+                    found.Add("launch.ini (already listed AnyLink360.xex)");
                 return found;
             }
             if (File.Exists(Path.Combine(driveRoot, "AnyLink360.xex")))
-                found.Add("AnyLink360.xex (plugin anterior)");
+                found.Add("AnyLink360.xex (previous plugin)");
+            if (File.Exists(Path.Combine(driveRoot, "Plugins", "AnyLink360.xex")))
+                found.Add("Plugins\\AnyLink360.xex (previous plugin)");
             if (Directory.Exists(Path.Combine(driveRoot, "Apps", "AnyLink 360 Manager")))
-                found.Add("Apps\\AnyLink 360 Manager (Manager anterior)");
+                found.Add("Apps\\AnyLink 360 Manager (previous Manager)");
             string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
             if (Directory.Exists(cfgDir))
             {
@@ -2526,10 +2754,10 @@ namespace AnyLink360Installer
             return found;
         }
 
-        private void CleanOldInstallation()
+        private void CleanOldInstallation(bool updateMode)
         {
-            // Limpieza completa de cualquier rastro de versiones anteriores (v1.x, v2.x, BT360)
-            // para asegurar una instalacion limpia y compatibilidad total en disco o FTP.
+            // Limpieza de plugins antiguos y restos de BT360. En update-in-place
+            // (updateMode=true) se conservan los ajustes del usuario.
             string[] oldPlugins = {
                 "AnyLink360.xex", "Plugins/AnyLink360.xex",
                 "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex",
@@ -2553,8 +2781,11 @@ namespace AnyLink360Installer
             if (useFtp)
             {
                 foreach (var p in oldPlugins) { try { FtpDeleteFile(ftpRootPath + "/" + p); } catch { } }
-                foreach (var f in cfgFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360/" + f); } catch { } }
-                foreach (var m in mgrFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360 Manager/" + m); } catch { } }
+                if (!updateMode)
+                {
+                    foreach (var f in cfgFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360/" + f); } catch { } }
+                    foreach (var m in mgrFiles) { try { FtpDeleteFile(ftpRootPath + "/Apps/AnyLink 360 Manager/" + m); } catch { } }
+                }
                 try { FtpDeleteFile(ftpRootPath + "/Apps/BT360 Manager/default.xex"); } catch { }
                 try { FtpDeleteFile(ftpRootPath + "/Apps/BT360/bt360.ini"); } catch { }
                 try { FtpDeleteFile(ftpRootPath + "/Apps/BT360/bt360.log"); } catch { }
@@ -2566,17 +2797,20 @@ namespace AnyLink360Installer
                     string fp = Path.Combine(driveRoot, p.Replace('/', '\\'));
                     try { if (File.Exists(fp)) File.Delete(fp); } catch { }
                 }
-                string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
-                foreach (var f in cfgFiles)
+                if (!updateMode)
                 {
-                    string fp = Path.Combine(cfgDir, f);
-                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
-                }
-                string mgrDir = Path.Combine(driveRoot, "Apps", "AnyLink 360 Manager");
-                foreach (var m in mgrFiles)
-                {
-                    string fp = Path.Combine(mgrDir, m.Replace('/', '\\'));
-                    try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                    string cfgDir = Path.Combine(driveRoot, "Apps", "AnyLink 360");
+                    foreach (var f in cfgFiles)
+                    {
+                        string fp = Path.Combine(cfgDir, f);
+                        try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                    }
+                    string mgrDir = Path.Combine(driveRoot, "Apps", "AnyLink 360 Manager");
+                    foreach (var m in mgrFiles)
+                    {
+                        string fp = Path.Combine(mgrDir, m.Replace('/', '\\'));
+                        try { if (File.Exists(fp)) File.Delete(fp); } catch { }
+                    }
                 }
                 foreach (var legacyDir in new[] { "BT360", "BT360 Manager" })
                 {
@@ -2660,40 +2894,55 @@ namespace AnyLink360Installer
             {
                 if (launchIniFound && !string.IsNullOrEmpty(launchBackupRaw))
                 {
-                    try { FtpUpload(launchFtpPath + ".bak", new System.Text.UTF8Encoding(false).GetBytes(launchBackupRaw)); } catch { }
+                    try
+                    {
+                        bool isBadAvatar = (rbXeu != null && rbXeu.Checked);
+                        // Solo tocar el .bak de Usb0 cuando es XeUnshackle/ABadAvatar
+                        // (o cuando Usb0 es la unidad destino real).
+                        if (!string.IsNullOrEmpty(launchSourceFtpPath) &&
+                            (isBadAvatar || string.Equals(launchSourceFtpPath, launchFtpPath, StringComparison.OrdinalIgnoreCase)))
+                            FtpUpload(launchSourceFtpPath + ".bak", new System.Text.UTF8Encoding(false).GetBytes(launchBackupRaw));
+                        if (!string.Equals(launchSourceFtpPath, launchFtpPath, StringComparison.OrdinalIgnoreCase) &&
+                            (isBadAvatar || launchFtpPath.IndexOf("/Usb", StringComparison.OrdinalIgnoreCase) == 0))
+                            FtpUpload(launchFtpPath + ".bak", new System.Text.UTF8Encoding(false).GetBytes(launchBackupRaw));
+                    }
+                    catch { }
                 }
                 try
                 {
                     FtpUpload(launchFtpPath, payload);
                     Log(Tf(56, launchFtpPath));
-                    if (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
+                    if (rbXeu != null && rbXeu.Checked &&
+                        launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
                     {
-                        try
+                        // XeUnshackle/ABadAvatar lee Usb0; si el destino principal es otra
+                        // unidad (p. ej. Hdd1) escribir tambien launch.ini alli.
+                        string targetLaunch = (ftpRootPath.TrimEnd('/') + "/launch.ini");
+                        if (!string.Equals(targetLaunch, "/Usb0/launch.ini", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (FtpFileExists("/Hdd1/launch.ini", 4000))
+                            try
                             {
-                                try
+                                if (FtpFileExists(targetLaunch, 4000))
                                 {
-                                    byte[] hddOld = FtpDownload("/Hdd1/launch.ini", 6000);
-                                    if (hddOld != null && hddOld.Length > 0)
+                                    try
                                     {
-                                        FtpUpload("/Hdd1/launch.ini.bak", hddOld);
+                                        byte[] oldIni = FtpDownload(targetLaunch, 6000);
+                                        if (oldIni != null && oldIni.Length > 0)
+                                            FtpUpload(targetLaunch + ".bak", oldIni);
                                     }
+                                    catch { }
                                 }
-                                catch { }
+                                FtpUpload(targetLaunch, payload);
+                                Log(Tf(56, targetLaunch));
                             }
-                            FtpUpload("/Hdd1/launch.ini", payload);
-                            Log(Tf(56, "/Hdd1/launch.ini"));
+                            catch { }
                         }
-                        catch { }
                     }
                 }
                 catch when (rbXeu != null && rbXeu.Checked && launchFtpPath.StartsWith("/Usb", StringComparison.OrdinalIgnoreCase))
                 {
-                    // ABadAvatar lee launch.ini de Usb0:. Si tampoco se puede
-                    // escribir en Hdd1:, abortar: instalar "en silencio" sin
-                    // plugin dejaria el Bluetooth apagado sin explicacion.
-                    FtpUpload("/Hdd1/launch.ini", payload);
+                    string targetLaunch = (ftpRootPath.TrimEnd('/') + "/launch.ini");
+                    FtpUpload(targetLaunch, payload);
                     Log(Tf(57, launchFtpPath));
                 }
             }
@@ -2858,12 +3107,11 @@ namespace AnyLink360Installer
                     if (idx < 0) continue;
                     string prefix = val.Substring(0, idx).Replace('\\', '/');
                     if (prefix.IndexOf(':') >= 0 &&
-                        !prefix.StartsWith("Hdd:", StringComparison.OrdinalIgnoreCase) &&
-                        !prefix.StartsWith("Hdd1:", StringComparison.OrdinalIgnoreCase))
+                        !Regex.IsMatch(prefix, @"^(?:Hdd1?|Usb[0-3]?|IntMu):", RegexOptions.IgnoreCase))
                     {
                         continue;
                     }
-                    prefix = Regex.Replace(prefix, @"^(?:Hdd1?:)", "", RegexOptions.IgnoreCase).Trim('/');
+                    prefix = Regex.Replace(prefix, @"^(?:Hdd1?|Usb[0-3]?|IntMu):", "", RegexOptions.IgnoreCase).Trim('/');
                     addRoot(prefix);
                 }
             }
@@ -2965,739 +3213,6 @@ namespace AnyLink360Installer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new InstallerForm());
-        }
-    }
-
-    internal sealed class BtAdapterEntry
-    {
-        public string Vid;
-        public string Pid;
-        public string Name;
-        public string Manufacturer;
-        public string InfPath;
-        public string Provider;
-        public bool Connected;
-        public override string ToString()
-        {
-            string tag = Connected ? "[CONNECTED] " : "[SAVED] ";
-            return tag + Name + " (VID:" + Vid.ToUpperInvariant() + " PID:" + Pid.ToUpperInvariant() + ")";
-        }
-    }
-
-    internal sealed class BtFirmwareDialog : Form
-    {
-        private readonly Color Bg = Color.FromArgb(24, 26, 32);
-        private readonly Color Card = Color.FromArgb(34, 38, 48);
-        private readonly Color Green = Color.FromArgb(16, 185, 129);
-        private readonly Color Amber = Color.FromArgb(245, 158, 11);
-
-        private readonly Dictionary<string, byte[]> targetMap;
-        private readonly bool es;
-        private ComboBox cmbAdapters, cmbRtlChip;
-        private TextBox txtVid, txtPid;
-        private ListBox lstQueued;
-        private Label lblStatus;
-        private readonly List<BtAdapterEntry> adapters = new List<BtAdapterEntry>();
-
-        private static readonly string[] kRtlChips = new[] {
-            "Auto", "rtl8761bu", "rtl8761b", "rtl8761a", "rtl8761cu",
-            "rtl8821c", "rtl8821a", "rtl8822b", "rtl8822cu",
-            "rtl8723b", "rtl8723d", "rtl8851bu", "rtl8852au", "rtl8852bu", "rtl8852cu"
-        };
-
-        private static readonly Dictionary<string, string> kKnownRtlChipByVidPid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            { "0BDA:8771", "rtl8761bu" }, { "0BDA:A725", "rtl8761bu" }, { "0BDA:A729", "rtl8761bu" },
-            { "0BDA:8761", "rtl8761bu" }, { "2550:8761", "rtl8761bu" }, { "2357:0604", "rtl8761bu" },
-            { "2357:0605", "rtl8761bu" }, { "37AD:0600", "rtl8761bu" }, { "0B05:190E", "rtl8761bu" },
-            { "0BDA:8760", "rtl8761a" },  { "0BDA:B00A", "rtl8821c" },  { "0BDA:C820", "rtl8821c" },
-            { "0BDA:B00C", "rtl8822cu" }, { "0BDA:B85B", "rtl8852bu" }, { "0BDA:4852", "rtl8852au" }
-        };
-
-        private string L(string enText, string esText) { return es ? esText : enText; }
-
-        public BtFirmwareDialog(Dictionary<string, byte[]> queue, bool isSpanish)
-        {
-            targetMap = queue;
-            es = isSpanish;
-            Text = L("Bluetooth Dongle Firmware Tool", "Herramienta de Firmware para Dongle Bluetooth");
-            Size = new Size(640, 515);
-            StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            BackColor = Bg;
-            ForeColor = Color.White;
-            Font = new Font("Segoe UI", 9.2f);
-
-            BuildUi();
-            ScanPcAdapters();
-            RefreshQueueList();
-        }
-
-        private void BuildUi()
-        {
-            var lblHeader = new Label
-            {
-                Text = L(
-                    "Plug your Bluetooth dongle into this PC first to extract its Windows driver firmware, or download it from the internet.",
-                    "Conecta primero tu dongle Bluetooth a este PC para extraer su firmware de Windows, o descargalo desde internet."),
-                Location = new Point(16, 12), Size = new Size(592, 38), ForeColor = Color.LightGray
-            };
-
-            var lblPick = new Label
-            {
-                Text = L("USB Bluetooth adapters detected on this PC:", "Adaptadores USB Bluetooth detectados en este PC:"),
-                Location = new Point(16, 56), AutoSize = true, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
-            };
-
-            cmbAdapters = new ComboBox
-            {
-                Location = new Point(16, 80), Width = 485, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
-            };
-            cmbAdapters.SelectedIndexChanged += (s, e) => OnAdapterChanged();
-
-            var btnRefresh = new Button
-            {
-                Text = L("Refresh", "Actualizar"), Location = new Point(510, 79), Width = 98, Height = 28,
-                BackColor = Color.FromArgb(45, 52, 66), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
-            };
-            btnRefresh.Click += (s, e) => ScanPcAdapters();
-
-            var lblVid = new Label { Text = "VID (hex):", Location = new Point(16, 118), AutoSize = true };
-            txtVid = new TextBox { Location = new Point(84, 115), Width = 68, BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
-            var lblPid = new Label { Text = "PID (hex):", Location = new Point(168, 118), AutoSize = true };
-            txtPid = new TextBox { Location = new Point(236, 115), Width = 68, BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
-            var lblChip = new Label { Text = L("Realtek chip:", "Chip Realtek:"), Location = new Point(320, 118), AutoSize = true };
-            cmbRtlChip = new ComboBox
-            {
-                Location = new Point(410, 114), Width = 198, DropDownStyle = ComboBoxStyle.DropDownList,
-                BackColor = Card, ForeColor = Color.White, FlatStyle = FlatStyle.Flat
-            };
-            cmbRtlChip.Items.AddRange(kRtlChips);
-            cmbRtlChip.SelectedIndex = 0;
-
-            var btnExtract = new Button
-            {
-                Text = L("1. Extract from PC (Windows DriverStore)", "1. Extraer desde este PC (Windows)"),
-                Location = new Point(16, 152), Width = 290, Height = 34,
-                BackColor = Green, ForeColor = Color.Black, FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand
-            };
-            btnExtract.Click += (s, e) => DoExtractFromPc();
-
-            var btnDownload = new Button
-            {
-                Text = L("2. Download from Internet", "2. Descargar de Internet"),
-                Location = new Point(318, 152), Width = 290, Height = 34,
-                BackColor = Color.FromArgb(37, 99, 235), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand
-            };
-            btnDownload.Click += (s, e) => DoDownloadFromInternet();
-
-            var btnBrowse = new Button
-            {
-                Text = L("3. Select local firmware file (.hcd / .bin / .dat)...", "3. Seleccionar archivo local (.hcd / .bin / .dat)..."),
-                Location = new Point(16, 194), Width = 592, Height = 30,
-                BackColor = Card, ForeColor = Amber, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
-            };
-            btnBrowse.Click += (s, e) => DoBrowseLocalFile();
-
-            lblStatus = new Label
-            {
-                Location = new Point(16, 232), Size = new Size(592, 54), ForeColor = Color.LightGray,
-                BorderStyle = BorderStyle.FixedSingle, BackColor = Card, Padding = new Padding(6)
-            };
-
-            var lblQueueTitle = new Label
-            {
-                Text = L("Firmware files queued for installation on Xbox 360:", "Archivos de firmware listos para instalar en la Xbox 360:"),
-                Location = new Point(16, 294), AutoSize = true
-            };
-            lstQueued = new ListBox
-            {
-                Location = new Point(16, 316), Size = new Size(592, 102),
-                BackColor = Card, ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle
-            };
-
-            var btnClear = new Button
-            {
-                Text = L("Clear list", "Limpiar lista"), Location = new Point(16, 430), Width = 120, Height = 34,
-                BackColor = Color.FromArgb(60, 26, 26), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand
-            };
-            btnClear.Click += (s, e) => { targetMap.Clear(); RefreshQueueList(); SetStatus(L("Queue cleared.", "Lista limpiada."), Color.LightGray); };
-
-            var btnDone = new Button
-            {
-                Text = L("Done", "Listo"), Location = new Point(498, 430), Width = 110, Height = 34,
-                BackColor = Green, ForeColor = Color.Black, FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Cursor = Cursors.Hand
-            };
-            btnDone.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
-
-            Controls.AddRange(new Control[] {
-                lblHeader, lblPick, cmbAdapters, btnRefresh,
-                lblVid, txtVid, lblPid, txtPid, lblChip, cmbRtlChip,
-                btnExtract, btnDownload, btnBrowse, lblStatus,
-                lblQueueTitle, lstQueued, btnClear, btnDone
-            });
-        }
-
-        private void SetStatus(string text, Color color)
-        {
-            lblStatus.ForeColor = color;
-            lblStatus.Text = text;
-            Application.DoEvents();
-        }
-
-        private void RefreshQueueList()
-        {
-            lstQueued.Items.Clear();
-            if (targetMap.Count == 0)
-            {
-                lstQueued.Items.Add(L("(none queued yet)", "(ninguno en cola todavia)"));
-            }
-            else
-            {
-                foreach (var kv in targetMap)
-                    lstQueued.Items.Add(kv.Key + "   (" + kv.Value.Length + " bytes)");
-            }
-        }
-
-        private bool TryReadVidPid(out string vid, out string pid)
-        {
-            vid = (txtVid.Text ?? "").Trim().ToLowerInvariant();
-            pid = (txtPid.Text ?? "").Trim().ToLowerInvariant();
-            if (!Regex.IsMatch(vid, "^[0-9a-f]{4}$") || !Regex.IsMatch(pid, "^[0-9a-f]{4}$"))
-            {
-                SetStatus(L("Enter valid 4-digit hex VID and PID (example: 0a5c and 21e8).", "Introduce VID y PID hexadecimales validos de 4 digitos (ej. 0a5c y 21e8)."), Amber);
-                return false;
-            }
-            return true;
-        }
-
-        // SetupAPI para saber cuales adaptadores estan fisicamente conectados ahora
-        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern IntPtr SetupDiGetClassDevs(IntPtr ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
-
-        [DllImport("setupapi.dll", SetLastError = true)]
-        private static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
-
-        [DllImport("setupapi.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern bool SetupDiGetDeviceInstanceId(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, StringBuilder DeviceInstanceId, int DeviceInstanceIdSize, out int RequiredSize);
-
-        [DllImport("setupapi.dll", SetLastError = true)]
-        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SP_DEVINFO_DATA
-        {
-            public uint cbSize;
-            public Guid ClassGuid;
-            public uint DevInst;
-            public IntPtr Reserved;
-        }
-
-        private static HashSet<string> GetConnectedUsbInstanceIds()
-        {
-            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            const uint DIGCF_PRESENT = 0x02;
-            const uint DIGCF_ALLCLASSES = 0x04;
-            IntPtr devInfo = SetupDiGetClassDevs(IntPtr.Zero, "USB", IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
-            if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1)) return set;
-            try
-            {
-                var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
-                var sb = new StringBuilder(512);
-                for (uint i = 0; SetupDiEnumDeviceInfo(devInfo, i, ref data); i++)
-                {
-                    sb.Clear();
-                    int req;
-                    if (SetupDiGetDeviceInstanceId(devInfo, ref data, sb, sb.Capacity, out req))
-                        set.Add(sb.ToString());
-                }
-            }
-            catch { }
-            finally { SetupDiDestroyDeviceInfoList(devInfo); }
-            return set;
-        }
-
-        private void ScanPcAdapters()
-        {
-            adapters.Clear();
-            cmbAdapters.Items.Clear();
-            var present = GetConnectedUsbInstanceIds();
-            const string btClassGuid = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
-
-            try
-            {
-                using (var usbKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB"))
-                {
-                    if (usbKey != null)
-                    {
-                        foreach (var devSubName in usbKey.GetSubKeyNames())
-                        {
-                            var m = Regex.Match(devSubName, @"^VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})(?:&MI_[0-9A-Fa-f]{2})?$");
-                            if (!m.Success) continue;
-                            string vid = m.Groups[1].Value.ToLowerInvariant();
-                            string pid = m.Groups[2].Value.ToLowerInvariant();
-                            using (var devKey = usbKey.OpenSubKey(devSubName))
-                            {
-                                if (devKey == null) continue;
-                                foreach (var instName in devKey.GetSubKeyNames())
-                                {
-                                    using (var instKey = devKey.OpenSubKey(instName))
-                                    {
-                                        if (instKey == null) continue;
-                                        string cg = (instKey.GetValue("ClassGUID") as string) ?? "";
-                                        if (!string.Equals(cg, btClassGuid, StringComparison.OrdinalIgnoreCase)) continue;
-
-                                        string fullId = "USB\\" + devSubName + "\\" + instName;
-                                        bool isConn = present.Contains(fullId);
-                                        string friendly = (instKey.GetValue("FriendlyName") as string)
-                                            ?? (instKey.GetValue("DeviceDesc") as string)
-                                            ?? ("USB Bluetooth " + vid + ":" + pid);
-                                        int semi = friendly.LastIndexOf(';');
-                                        if (semi >= 0 && semi + 1 < friendly.Length) friendly = friendly.Substring(semi + 1);
-                                        string mfg = (instKey.GetValue("Mfg") as string) ?? "";
-                                        int mSemi = mfg.LastIndexOf(';');
-                                        if (mSemi >= 0 && mSemi + 1 < mfg.Length) mfg = mfg.Substring(mSemi + 1);
-
-                                        string drvSub = (instKey.GetValue("Driver") as string) ?? "";
-                                        string infPath = "", provider = "";
-                                        if (!string.IsNullOrEmpty(drvSub))
-                                        {
-                                            using (var clsKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + drvSub))
-                                            {
-                                                if (clsKey != null)
-                                                {
-                                                    infPath = (clsKey.GetValue("InfPath") as string) ?? "";
-                                                    provider = (clsKey.GetValue("ProviderName") as string) ?? "";
-                                                    string drvDesc = (clsKey.GetValue("DriverDesc") as string) ?? "";
-                                                    if (!string.IsNullOrEmpty(drvDesc)) friendly = drvDesc;
-                                                }
-                                            }
-                                        }
-
-                                        // Evitar duplicados por mismo VID:PID (prioriza conectado)
-                                        var existing = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid);
-                                        if (existing != null)
-                                        {
-                                            if (isConn && !existing.Connected)
-                                            {
-                                                existing.Connected = true;
-                                                existing.InfPath = string.IsNullOrEmpty(infPath) ? existing.InfPath : infPath;
-                                                existing.Provider = string.IsNullOrEmpty(provider) ? existing.Provider : provider;
-                                            }
-                                            continue;
-                                        }
-
-                                        adapters.Add(new BtAdapterEntry
-                                        {
-                                            Vid = vid, Pid = pid, Name = friendly.Trim(), Manufacturer = mfg.Trim(),
-                                            InfPath = infPath.Trim(), Provider = provider.Trim(), Connected = isConn
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            adapters.Sort((a, b) => b.Connected.CompareTo(a.Connected));
-            foreach (var a in adapters) cmbAdapters.Items.Add(a);
-            if (cmbAdapters.Items.Count > 0)
-            {
-                cmbAdapters.SelectedIndex = 0;
-                SetStatus(L("Select your adapter and click Extract from PC or Download from Internet.", "Selecciona tu adaptador y pulsa Extraer desde PC o Descargar de Internet."), Color.LightGray);
-            }
-            else
-            {
-                SetStatus(L("No USB Bluetooth adapter found in Windows yet. Plug it into PC and click Refresh, or enter VID/PID manually.", "No se encontro ningun adaptador USB Bluetooth en Windows. Conectalo al PC y pulsa Actualizar, o escribe VID/PID a mano."), Amber);
-            }
-        }
-
-        private void OnAdapterChanged()
-        {
-            var a = cmbAdapters.SelectedItem as BtAdapterEntry;
-            if (a == null) return;
-            txtVid.Text = a.Vid.ToUpperInvariant();
-            txtPid.Text = a.Pid.ToUpperInvariant();
-        }
-
-        private static bool IsValidRealtekEpatch(byte[] data, out bool isRtbCoreV2)
-        {
-            isRtbCoreV2 = false;
-            if (data == null || data.Length < 14) return false;
-            string hdr = Encoding.ASCII.GetString(data, 0, 8);
-            if (hdr == "RTBTCore") { isRtbCoreV2 = true; return false; }
-            return hdr == "Realtech";
-        }
-
-        private static bool IsValidBroadcomHcd(byte[] data)
-        {
-            if (data == null || data.Length < 10) return false;
-            int off = 0, frames = 0;
-            while (off + 3 <= data.Length && frames < 16)
-            {
-                ushort op = (ushort)(data[off] | (data[off + 1] << 8));
-                byte len = data[off + 2];
-                if (frames == 0 && (op & 0xFC00) != 0xFC00) return false;
-                off += 3 + len;
-                if (off > data.Length) return false;
-                frames++;
-            }
-            return frames >= 2;
-        }
-
-        private static List<string> FindDriverStoreDirs(string vid, string pid, string infPathHint)
-        {
-            var dirs = new List<string>();
-            string repoDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "DriverStore", "FileRepository");
-            string needle = ("VID_" + vid + "&PID_" + pid).ToUpperInvariant();
-
-            if (!string.IsNullOrEmpty(infPathHint) && !infPathHint.Equals("bth.inf", StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    string infFull = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", infPathHint);
-                    if (File.Exists(infFull))
-                    {
-                        string content = ReadTextAutoEncoding(infFull);
-                        // Buscar el .inf original en FileRepository con texto coincidente o por nombre base
-                        if (Directory.Exists(repoDir))
-                        {
-                            foreach (var d in Directory.GetDirectories(repoDir))
-                            {
-                                foreach (var f in Directory.GetFiles(d, "*.inf"))
-                                {
-                                    string dc = ReadTextAutoEncoding(f);
-                                    if (dc.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
-                                    {
-                                        if (!dirs.Contains(d)) dirs.Add(d);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            if (dirs.Count == 0 && Directory.Exists(repoDir))
-            {
-                try
-                {
-                    foreach (var d in Directory.GetDirectories(repoDir))
-                    {
-                        foreach (var f in Directory.GetFiles(d, "*.inf"))
-                        {
-                            string dc = ReadTextAutoEncoding(f);
-                            if (dc.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                if (!dirs.Contains(d)) dirs.Add(d);
-                                break;
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-            return dirs;
-        }
-
-        private static string ReadTextAutoEncoding(string path)
-        {
-            byte[] raw = File.ReadAllBytes(path);
-            if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
-                return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
-            return Encoding.UTF8.GetString(raw);
-        }
-
-        private string DetectRealtekChipHint(string vid, string pid, List<string> dsDirs)
-        {
-            string known;
-            if (kKnownRtlChipByVidPid.TryGetValue(vid + ":" + pid, out known))
-                return known;
-
-            string needle = ("VID_" + vid + "&PID_" + pid).ToUpperInvariant();
-            foreach (var d in dsDirs)
-            {
-                foreach (var inf in Directory.GetFiles(d, "*.inf"))
-                {
-                    foreach (var line in ReadTextAutoEncoding(inf).Split('\n'))
-                    {
-                        if (line.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        var m = Regex.Match(line, @"(8761[a-z]{0,2}|8821[a-z]{0,2}|8822[a-z]{0,2}|8723[a-z]{0,2}|8851[a-z]{0,2}|8852[a-z]{0,2}|8922[a-z]{0,2})", RegexOptions.IgnoreCase);
-                        if (m.Success)
-                        {
-                            string tok = m.Groups[1].Value.ToLowerInvariant();
-                            if (tok == "8821ce" || tok == "8821cu") return "rtl8821c";
-                            if (tok == "8822ce" || tok == "8822c") return "rtl8822cu";
-                            if (tok == "8822be") return "rtl8822b";
-                            if (tok == "8761buv") return "rtl8761bu";
-                            return "rtl" + tok;
-                        }
-                    }
-                }
-            }
-            return null;
-        }
-
-        private void DoExtractFromPc()
-        {
-            string vid, pid;
-            if (!TryReadVidPid(out vid, out pid)) return;
-
-            var sel = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid) ?? (cmbAdapters.SelectedItem as BtAdapterEntry);
-            string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
-            string infHint = sel != null ? sel.InfPath : "";
-
-            if (vid == "0a12" || vid == "33fa" ||
-                prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                prov.IndexOf("Barrot", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                SetStatus(L("CSR (0A12) / Barrot (33FA) adapters have firmware in ROM and do NOT need any extra firmware file.", "Los adaptadores CSR (0A12) / Barrot (33FA) llevan el firmware en ROM y NO necesitan archivo extra."), Green);
-                return;
-            }
-
-            SetStatus(L("Searching Windows DriverStore for adapter firmware...", "Buscando firmware del adaptador en Windows DriverStore..."), Color.LightGray);
-            var dirs = FindDriverStoreDirs(vid, pid, infHint);
-
-            // 1. Buscar .hcd (Broadcom) en DriverStore o System32\drivers
-            var hcdSearch = new List<string>(dirs);
-            hcdSearch.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "drivers"));
-            foreach (var dir in hcdSearch)
-            {
-                if (!Directory.Exists(dir)) continue;
-                try
-                {
-                    foreach (var f in Directory.GetFiles(dir, "*.hcd", SearchOption.TopDirectoryOnly))
-                    {
-                        string fn = Path.GetFileName(f);
-                        bool matchesVidPid = fn.IndexOf(vid, StringComparison.OrdinalIgnoreCase) >= 0 && fn.IndexOf(pid, StringComparison.OrdinalIgnoreCase) >= 0;
-                        if (matchesVidPid || dirs.Contains(dir))
-                        {
-                            byte[] bytes = File.ReadAllBytes(f);
-                            if (IsValidBroadcomHcd(bytes))
-                            {
-                                string dstName = "bt_" + vid + "_" + pid + ".hcd";
-                                targetMap[dstName] = bytes;
-                                RefreshQueueList();
-                                SetStatus(L("Extracted Broadcom firmware from PC: ", "Firmware Broadcom extraido del PC: ") + fn + " -> " + dstName, Green);
-                                return;
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // 2. Buscar Realtek .dat / rtl*_fw* en DriverStore
-            string chipHint = DetectRealtekChipHint(vid, pid, dirs);
-            string chipNum = chipHint != null ? chipHint.Replace("rtl", "").Substring(0, Math.Min(5, chipHint.Replace("rtl", "").Length)) : "";
-            foreach (var dir in dirs)
-            {
-                if (!Directory.Exists(dir)) continue;
-                var candidates = new List<string>();
-                try
-                {
-                    candidates.AddRange(Directory.GetFiles(dir, "*.dat"));
-                    candidates.AddRange(Directory.GetFiles(dir, "rtl*_fw*"));
-                }
-                catch { }
-                // Ordenar por coincidencia con el chip del INF
-                candidates = candidates.OrderByDescending(p => !string.IsNullOrEmpty(chipNum) && Path.GetFileName(p).IndexOf(chipNum, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-
-                bool sawRtbV2 = false;
-                foreach (var f in candidates)
-                {
-                    try
-                    {
-                        byte[] bytes = File.ReadAllBytes(f);
-                        bool isV2;
-                        if (IsValidRealtekEpatch(bytes, out isV2))
-                        {
-                            string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
-                            targetMap[dstFw] = bytes;
-                            // Buscar posible archivo config
-                            string cfgMatch = Directory.GetFiles(dir, "*config*").FirstOrDefault(c =>
-                                string.IsNullOrEmpty(chipNum) || Path.GetFileName(c).IndexOf(chipNum, StringComparison.OrdinalIgnoreCase) >= 0);
-                            if (!string.IsNullOrEmpty(cfgMatch))
-                            {
-                                byte[] cfgBytes = File.ReadAllBytes(cfgMatch);
-                                if (cfgBytes.Length > 0 && cfgBytes.Length <= 256)
-                                    targetMap["bt_" + vid + "_" + pid + "_config.bin"] = cfgBytes;
-                            }
-                            RefreshQueueList();
-                            SetStatus(L("Extracted Realtek firmware from PC: ", "Firmware Realtek extraido del PC: ") + Path.GetFileName(f) + " -> " + dstFw, Green);
-                            return;
-                        }
-                        if (isV2) sawRtbV2 = true;
-                    }
-                    catch { }
-                }
-                if (sawRtbV2)
-                {
-                    SetStatus(L("Windows driver uses RTBTCore v2 format (unsupported on 360). Try '2. Download from Internet' instead.", "El driver de Windows usa formato RTBTCore v2. Usa el boton '2. Descargar de Internet'."), Amber);
-                    return;
-                }
-            }
-
-            SetStatus(L("Windows is using a generic driver (no firmware file found on disk). Click '2. Download from Internet' instead.", "Windows usa el driver generico y no hay archivo de firmware en disco. Usa '2. Descargar de Internet'."), Amber);
-        }
-
-        private void DoDownloadFromInternet()
-        {
-            string vid, pid;
-            if (!TryReadVidPid(out vid, out pid)) return;
-
-            var sel = adapters.FirstOrDefault(a => a.Vid == vid && a.Pid == pid) ?? (cmbAdapters.SelectedItem as BtAdapterEntry);
-            string prov = sel != null ? (sel.Provider + " " + sel.Manufacturer + " " + sel.Name) : "";
-
-            if (vid == "0a12" || vid == "33fa" ||
-                prov.IndexOf("Cambridge Silicon Radio", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                prov.IndexOf("Barrot", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                SetStatus(L("CSR (0A12) / Barrot (33FA) adapters use internal ROM and do NOT require external firmware.", "Los adaptadores CSR (0A12) / Barrot (33FA) usan ROM interna y NO requieren firmware externo."), Green);
-                return;
-            }
-
-            SetStatus(L("Downloading firmware from official repositories...", "Descargando firmware desde repositorios oficiales..."), Color.LightGray);
-            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) })
-            {
-                http.DefaultRequestHeaders.UserAgent.ParseAdd("AnyLink360-Installer");
-                string selectedChip = (cmbRtlChip.SelectedItem as string) ?? "Auto";
-
-                // 1. Si parece Broadcom o usuario eligio Auto con VID Broadcom/Belkin/Dell/ASUS/TPLink Broadcom
-                bool tryBroadcom = selectedChip == "Auto" && (vid == "0a5c" || vid == "0b05" || vid == "050d" || vid == "413c" || vid == "2001" ||
-                    prov.IndexOf("Broadcom", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                if (tryBroadcom)
-                {
-                    string[] brcmPrefixes = { "BCM20702A1", "BCM20702A0", "BCM43142A0", "BCM20703A1", "BCM20702B0" };
-                    foreach (var pfx in brcmPrefixes)
-                    {
-                        string url = "https://raw.githubusercontent.com/winterheart/broadcom-bt-firmware/master/brcm/" + pfx + "-" + vid + "-" + pid + ".hcd";
-                        try
-                        {
-                            byte[] bytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
-                            if (IsValidBroadcomHcd(bytes))
-                            {
-                                string dstName = "bt_" + vid + "_" + pid + ".hcd";
-                                targetMap[dstName] = bytes;
-                                RefreshQueueList();
-                                SetStatus(L("Downloaded Broadcom firmware: ", "Firmware Broadcom descargado: ") + pfx + "-" + vid + "-" + pid + ".hcd -> " + dstName, Green);
-                                return;
-                            }
-                        }
-                        catch { }
-                    }
-                }
-
-                // 2. Realtek linux-firmware
-                string chip = (selectedChip != "Auto") ? selectedChip : null;
-                if (chip == null)
-                {
-                    var dsDirs = FindDriverStoreDirs(vid, pid, sel != null ? sel.InfPath : "");
-                    chip = DetectRealtekChipHint(vid, pid, dsDirs);
-                    if (chip == null && (vid == "0bda" || vid == "2550" || vid == "2357" || vid == "37ad" || vid == "0b05" ||
-                        prov.IndexOf("Realtek", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        prov.IndexOf("TP-Link", StringComparison.OrdinalIgnoreCase) >= 0))
-                    {
-                        chip = "rtl8761bu";
-                    }
-                }
-
-                if (chip != null)
-                {
-                    string baseUrl = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/rtl_bt/";
-                    try
-                    {
-                        byte[] fwBytes = http.GetByteArrayAsync(baseUrl + chip + "_fw.bin").GetAwaiter().GetResult();
-                        bool isV2;
-                        if (!IsValidRealtekEpatch(fwBytes, out isV2))
-                        {
-                            SetStatus(L("Downloaded file is RTBTCore v2 or invalid for Xbox 360: ", "El archivo descargado es RTBTCore v2 o no valido en 360: ") + chip, Amber);
-                            return;
-                        }
-                        string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
-                        targetMap[dstFw] = fwBytes;
-                        try
-                        {
-                            byte[] cfgBytes = http.GetByteArrayAsync(baseUrl + chip + "_config.bin").GetAwaiter().GetResult();
-                            if (cfgBytes != null && cfgBytes.Length > 0 && cfgBytes.Length <= 256)
-                                targetMap["bt_" + vid + "_" + pid + "_config.bin"] = cfgBytes;
-                        }
-                        catch { }
-
-                        RefreshQueueList();
-                        SetStatus(L("Downloaded Realtek firmware: ", "Firmware Realtek descargado: ") + chip + "_fw.bin -> " + dstFw, Green);
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        SetStatus(L("Could not download " + chip + "_fw.bin: " + ex.Message, "No se pudo descargar " + chip + "_fw.bin: " + ex.Message), Amber);
-                        return;
-                    }
-                }
-            }
-
-            SetStatus(L("Could not auto-match this VID:PID online. Pick a Realtek chip manually or use option 3.", "No se pudo identificar el VID:PID en linea. Elige el chip Realtek a mano o usa la opcion 3."), Amber);
-        }
-
-        private void DoBrowseLocalFile()
-        {
-            string vid, pid;
-            if (!TryReadVidPid(out vid, out pid)) return;
-
-            using (var ofd = new OpenFileDialog())
-            {
-                ofd.Filter = "Bluetooth Firmware (*.hcd;*.bin;*.dat)|*.hcd;*.bin;*.dat|All files (*.*)|*.*";
-                if (ofd.ShowDialog(this) != DialogResult.OK) return;
-
-                byte[] bytes = File.ReadAllBytes(ofd.FileName);
-                string ext = Path.GetExtension(ofd.FileName).ToLowerInvariant();
-                if (ext == ".hcd")
-                {
-                    if (!IsValidBroadcomHcd(bytes))
-                    {
-                        SetStatus(L("Warning: file does not look like a valid Broadcom .hcd firmware.", "Aviso: el archivo no parece un .hcd Broadcom valido."), Amber);
-                        return;
-                    }
-                    string dst = "bt_" + vid + "_" + pid + ".hcd";
-                    targetMap[dst] = bytes;
-                    RefreshQueueList();
-                    SetStatus(L("Loaded Broadcom file: ", "Archivo Broadcom cargado: ") + dst, Green);
-                }
-                else
-                {
-                    if (Path.GetFileName(ofd.FileName).IndexOf("config", StringComparison.OrdinalIgnoreCase) >= 0 && bytes.Length <= 256)
-                    {
-                        string dstCfg = "bt_" + vid + "_" + pid + "_config.bin";
-                        targetMap[dstCfg] = bytes;
-                        RefreshQueueList();
-                        SetStatus(L("Loaded Realtek config file: ", "Archivo config Realtek cargado: ") + dstCfg, Green);
-                        return;
-                    }
-                    bool isV2;
-                    if (!IsValidRealtekEpatch(bytes, out isV2))
-                    {
-                        SetStatus(isV2
-                            ? L("RTBTCore v2 format is not supported on Xbox 360.", "El formato RTBTCore v2 no esta soportado en Xbox 360.")
-                            : L("Warning: file does not have a valid Realtek EPATCH header.", "Aviso: el archivo no tiene cabecera Realtek EPATCH valida."), Amber);
-                        return;
-                    }
-                    string dstFw = "bt_" + vid + "_" + pid + "_fw.bin";
-                    targetMap[dstFw] = bytes;
-                    RefreshQueueList();
-                    SetStatus(L("Loaded Realtek firmware file: ", "Firmware Realtek cargado: ") + dstFw, Green);
-                }
-            }
         }
     }
 }

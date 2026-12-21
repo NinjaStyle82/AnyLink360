@@ -37,11 +37,17 @@ extern "C" {
 #include "hid_parse.h"
 #include "logger.h"
 #include "compat.h"
+#include "anylink_time.h"
+#include "voice_sync.h"
+#include "usb_enet.h"
+extern bool UsbBt_BlocksUsbdRescan();
 
 namespace {
 
 static const int kMaxAjPads = 4;
 static const int kMaxAjDetours = 4;
+static volatile LONG g_ajVoiceHooksBusy = 0;
+static volatile LONG g_ajVoiceHooksDoneAtMs = 0;
 
 struct AjSlotState {
     volatile LONG allocated;
@@ -59,11 +65,16 @@ struct AjSlotState {
     volatile LONG headsetPending; // 0 = none, 1 = bind, -1 = unbind
     u32 boundUid;
     u32 boundCtx;
+    volatile LONG rxReports;
+    DWORD boundAtMs;
+    volatile LONG firstReportLogged;
+    volatile LONG noReportWarned;
 };
 
 static AjSlotState g_ajSlots[kMaxAjPads];
 static volatile LONG g_ajInited = 0;
 static volatile LONG g_ajThreadsRunning = 0;
+static volatile LONG g_ajClaimAllowed = 0;
 static volatile LONG g_ajStopRequested = 0;
 static volatile LONG g_ajHooksEnabled = 0;
 static volatile LONG g_ajAttachedCount = 0;
@@ -72,6 +83,28 @@ static HANDLE g_ajDriverThread = NULL;
 static HANDLE g_ajXamThread = NULL;
 static KEVENT g_ajXamEvent;
 static volatile LONG g_ajNotifyMask = 0;
+
+struct AjTitleSlotSnap {
+    u8  allocated;
+    u8  ready;
+    u8  isWireless;
+    s8  user;
+    u16 vid;
+    u16 pid;
+    u32 rxReports;
+};
+
+static volatile LONG g_ajTitleBeforePending = 0;
+static unsigned int g_ajTitleBeforeOldId = 0;
+static unsigned int g_ajTitleBeforeNewId = 0;
+static AjTitleSlotSnap g_ajTitleBeforeSnap[kMaxAjPads];
+static volatile LONG g_ajTitleAfterPending = 0;
+static DWORD g_ajTitleAfterAtMs = 0;
+static unsigned int g_ajTitleAfterId = 0;
+static u32 g_ajTitleBeforeReports[kMaxAjPads] = { 0, 0, 0, 0 };
+static unsigned int g_ajLastWlsState = 0xFFFFFFFFu;
+static unsigned int g_ajLastWlsClients = 0xFFFFFFFFu;
+static int g_ajLastWlsAttached = -1;
 
 // Pending USBD match handoff (DISPATCH_LEVEL only: single producer/consumer per USBD DPC)
 static volatile LONG g_ajPendingKind = 0; // 0 = none, 1 = wired GIP, 2 = MT76 wireless
@@ -289,6 +322,13 @@ static DWORD __stdcall AjDriverThread(LPVOID param) {
 
 } // namespace
 
+// Gate universal para la re-oferta USBD de AmpJack xw: nunca mientras
+// BT-COLD/BT-RECOVER/ENET-COLD o un dispositivo BT/Ethernet gestionado o en
+// transicion este activo. xw solo considera ademas nodos Microsoft 0x045E.
+int Aj_UsbdRescanBlocked(void) {
+    return (UsbBt_BlocksUsbdRescan() || UsbEnet_BlocksUsbdRescan()) ? 1 : 0;
+}
+
 // ---------------------------------------------------------------------------
 // AmpJack C/C++ platform/detour/XInput symbol implementations
 // ---------------------------------------------------------------------------
@@ -377,6 +417,10 @@ int aj_pad_alloc_slot(int is_wireless, u16 vid, u16 pid) {
             InterlockedExchange(&st.rumbleRight, 0);
             InterlockedExchange(&st.rumbleDirty, 0);
             InterlockedExchange(&st.headsetPending, 0);
+            InterlockedExchange(&st.rxReports, 0);
+            st.boundAtMs = 0;
+            InterlockedExchange(&st.firstReportLogged, 0);
+            InterlockedExchange(&st.noReportWarned, 0);
             return i;
         }
     }
@@ -429,7 +473,19 @@ bool xa_xinput_quiesce(void) {
 
 int xa_xinput_bind(int slot) {
     if (slot < 0 || slot >= kMaxAjPads) return -1;
-    InterlockedExchange(&g_ajSlots[slot].ready, 1);
+    AjSlotState& st = g_ajSlots[slot];
+    st.boundAtMs = AnyLink_NowMs();
+    InterlockedExchange(&st.firstReportLogged, 0);
+    InterlockedExchange(&st.noReportWarned, 0);
+    InterlockedExchange(&st.ready, 1);
+    if (Config_GetDiagVerbose()) {
+        const int user = xa_xinput_user(slot);
+        LogInfo("%s Slot %d bound (type=%s VID=0x%04X PID=0x%04X XInput=P%d)",
+                (st.vid == 0x1532u) ? "[RAZER-DIAG]" : (st.isWireless ? "[WLS-DIAG]" : "[AJ-DIAG]"),
+                slot, st.isWireless ? "WIRELESS" : "WIRED_GIP",
+                static_cast<unsigned>(st.vid), static_cast<unsigned>(st.pid),
+                (user >= 0) ? (user + 1) : 0);
+    }
     return 0;
 }
 
@@ -492,6 +548,16 @@ void xa_xinput_update(int slot, const struct gip_gamepad_state* s) {
     st.lastGuide = s->guide ? 1 : 0;
     BARRIER();
     InterlockedIncrement(&st.stateSeq);
+    const LONG cnt = InterlockedIncrement(&st.rxReports);
+    if (cnt == 1 && Config_GetDiagVerbose() && InterlockedExchange(&st.firstReportLogged, 1) == 0) {
+        const int user = xa_xinput_user(slot);
+        LogInfo("%s Slot %d primer reporte GIP recibido (type=%s VID=0x%04X PID=0x%04X XInput=P%d btns=0x%04X)",
+                (st.vid == 0x1532u) ? "[RAZER-DIAG]" : (st.isWireless ? "[WLS-DIAG]" : "[AJ-DIAG]"),
+                slot, st.isWireless ? "WIRELESS" : "WIRED_GIP",
+                static_cast<unsigned>(st.vid), static_cast<unsigned>(st.pid),
+                (user >= 0) ? (user + 1) : 0,
+                static_cast<unsigned>(btns));
+    }
 }
 
 void xa_xinput_poll(int slot) {
@@ -541,6 +607,25 @@ void xa_xinput_debug_log(void) {
 // AnyLink 360 Bridge Entry Points
 // ---------------------------------------------------------------------------
 
+extern "C" void AmpJack_NotifyVoiceHooksBegin(void) {
+    InterlockedExchange(&g_ajVoiceHooksBusy, 1);
+    InterlockedExchange(&g_ajVoiceHooksDoneAtMs, 0);
+}
+
+extern "C" void AmpJack_NotifyVoiceHooksEnd(void) {
+    InterlockedExchange(&g_ajVoiceHooksDoneAtMs, static_cast<LONG>(AnyLink_NowMs()));
+    InterlockedExchange(&g_ajVoiceHooksBusy, 0);
+    LogInfo("[AJ] Ventana de hooks de voz cerrada; BT-COLD esperara 2.5 s antes de sondear/resetear USB.");
+}
+
+extern "C" int AmpJack_IsVoiceHooksBusy(void) {
+    return InterlockedCompareExchange(&g_ajVoiceHooksBusy, 0, 0) != 0 ? 1 : 0;
+}
+
+extern "C" unsigned int AmpJack_GetVoiceHooksDoneAtMs(void) {
+    return static_cast<unsigned int>(InterlockedCompareExchange(&g_ajVoiceHooksDoneAtMs, 0, 0));
+}
+
 void AmpJack_Initialize(bool safeMode) {
     if (InterlockedCompareExchange(&g_ajInited, 1, 0) != 0)
         return;
@@ -551,6 +636,12 @@ void AmpJack_Initialize(bool safeMode) {
     g_ajNotifyMask = 0;
     g_ajPendingKind = 0;
     g_ajHooksEnabled = (safeMode || !Is17559Kernel()) ? 0 : 1;
+    // El reclamo USB se permite en cuanto AmpJack esta inicializado, aunque el
+    // hilo worker aun no haya arrancado: si el adaptador 045E:02FE/02E6 ya esta
+    // presente al registrar el driver USBD, su MatchDevice/AddDevice llega antes
+    // que AmpJack_StartHooksAndThreads. El dispositivo queda encolado en el
+    // puente y el worker lo procesa al arrancar (evita perderlo en arranque frio).
+    InterlockedExchange(&g_ajClaimAllowed, safeMode ? 0 : 1);
     InterlockedExchange(&g_ajAttachedCount, 0);
 
     KeInitializeEvent(&g_ajXamEvent, 1 /* SynchronizationEvent */, FALSE);
@@ -560,7 +651,9 @@ void AmpJack_Initialize(bool safeMode) {
     // llamadas Usbd, sin DPC) para que GIP/Razer funcione tambien en 17349.
     xw_bridge_set_compat_direct(!Is17559Kernel());
     int xwErr = xw_bridge_init();
-    int xaErr = (xwErr == 0) ? xa_bridge_init() : xwErr;
+    // El puente MT76 es independiente del GIP con cable: no debe caerse si xw
+    // falla (por ejemplo, si una firma de kernel no coincide).
+    int xaErr = xa_bridge_init();
     xf_init();
     xq_init();
     xsv_init();
@@ -599,11 +692,128 @@ void AmpJack_StartHooksAndThreads() {
             (int)InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0));
 }
 
+void AmpJack_LogTitleTransition(unsigned int oldTitleId, unsigned int newTitleId) {
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
+        return;
+    // Solo captura rapida de contadores en el gate (sin I/O); [TITLE-BEFORE]
+    // y [TITLE-AFTER] se escriben desde AmpJack_TickPassive() si diag_verbose=1.
+    bool anySlot = false;
+    for (int i = 0; i < kMaxAjPads; ++i) {
+        AjSlotState& st = g_ajSlots[i];
+        const u32 reps = static_cast<u32>(InterlockedCompareExchange(&st.rxReports, 0, 0));
+        g_ajTitleBeforeReports[i] = reps;
+        AjTitleSlotSnap& sn = g_ajTitleBeforeSnap[i];
+        sn.allocated = (InterlockedCompareExchange(&st.allocated, 0, 0) != 0) ? 1u : 0u;
+        sn.ready = (InterlockedCompareExchange(&st.ready, 0, 0) != 0) ? 1u : 0u;
+        sn.isWireless = (InterlockedCompareExchange(&st.isWireless, 0, 0) != 0) ? 1u : 0u;
+        sn.vid = st.vid;
+        sn.pid = st.pid;
+        sn.rxReports = reps;
+        sn.user = sn.allocated ? static_cast<s8>(xa_xinput_user(i)) : static_cast<s8>(-1);
+        if (sn.allocated) anySlot = true;
+    }
+    if (anySlot || InterlockedCompareExchange(&g_ajAttachedCount, 0, 0) > 0) {
+        g_ajTitleBeforeOldId = oldTitleId;
+        g_ajTitleBeforeNewId = newTitleId;
+        g_ajTitleAfterId = newTitleId;
+        g_ajTitleAfterAtMs = AnyLink_NowMs() + 3000u;
+        BARRIER();
+        InterlockedExchange(&g_ajTitleBeforePending, 1);
+        InterlockedExchange(&g_ajTitleAfterPending, 1);
+    }
+}
+
 void AmpJack_TickPassive() {
     if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
         return;
 
     aj_log_drain(AjLogSink);
+
+    const DWORD nowMs = AnyLink_NowMs();
+    const bool verbose = Config_GetDiagVerbose();
+
+    // Emitir [TITLE-BEFORE] capturado en UpdateTitleGate desde el tick pasivo.
+    if (InterlockedExchange(&g_ajTitleBeforePending, 0) != 0 && verbose) {
+        for (int i = 0; i < kMaxAjPads; ++i) {
+            const AjTitleSlotSnap& sn = g_ajTitleBeforeSnap[i];
+            if (!sn.allocated) continue;
+            LogInfo("%s [TITLE-BEFORE] 0x%08X -> 0x%08X | slot=%d type=%s VID=0x%04X PID=0x%04X claimed=1 ready=%u XInput=P%d rxReports=%u",
+                    (sn.vid == 0x1532u) ? "[RAZER-DIAG]" : "[AJ-DIAG]",
+                    g_ajTitleBeforeOldId, g_ajTitleBeforeNewId, i,
+                    sn.isWireless ? "WIRELESS" : "WIRED_GIP",
+                    static_cast<unsigned>(sn.vid), static_cast<unsigned>(sn.pid),
+                    static_cast<unsigned>(sn.ready),
+                    (sn.user >= 0) ? (static_cast<int>(sn.user) + 1) : 0,
+                    static_cast<unsigned>(sn.rxReports));
+        }
+    }
+
+    // Diagnostico de enlace inalambrico MT76 (#49: Xbox One 1537 + Gen 2).
+    if (verbose) {
+        AmpJackWirelessStatus ws;
+        if (AmpJack_GetWirelessStatus(ws)) {
+            if (ws.attached != g_ajLastWlsAttached ||
+                ws.xaState != g_ajLastWlsState ||
+                ws.clients != g_ajLastWlsClients) {
+                g_ajLastWlsAttached = ws.attached;
+                g_ajLastWlsState = ws.xaState;
+                g_ajLastWlsClients = ws.clients;
+                if (ws.attached || ws.xaState >= 5u) {
+                    LogInfo("[WLS-DIAG] state=%u(xa=%u) attached=%d VID=0x%04X PID=0x%04X clients=%u fw='%s'(%u B) err=%d",
+                            ws.state, ws.xaState, ws.attached,
+                            static_cast<unsigned>(ws.vendorId), static_cast<unsigned>(ws.productId),
+                            ws.clients, ws.firmwareFile, ws.firmwareSize, ws.lastError);
+                }
+            }
+        }
+
+        // Si un mando inalambrico lleva >=3 s enlazado sin ningun reporte GIP, avisar en log.
+        for (int i = 0; i < kMaxAjPads; ++i) {
+            AjSlotState& st = g_ajSlots[i];
+            if (InterlockedCompareExchange(&st.allocated, 0, 0) == 0) continue;
+            if (InterlockedCompareExchange(&st.ready, 0, 0) == 0) continue;
+            if (InterlockedCompareExchange(&st.rxReports, 0, 0) == 0 &&
+                st.boundAtMs != 0u &&
+                (nowMs - st.boundAtMs) >= 3000u &&
+                InterlockedExchange(&st.noReportWarned, 1) == 0) {
+                const int user = xa_xinput_user(i);
+                LogInfo("%s Slot %d (%04X:%04X type=%s XInput=P%d): enlazado pero 0 reportes GIP tras 3 s.",
+                        (st.vid == 0x1532u) ? "[RAZER-DIAG]" : (st.isWireless ? "[WLS-DIAG]" : "[AJ-DIAG]"),
+                        i, static_cast<unsigned>(st.vid), static_cast<unsigned>(st.pid),
+                        st.isWireless ? "WIRELESS" : "WIRED_GIP",
+                        (user >= 0) ? (user + 1) : 0);
+            }
+        }
+    }
+
+    // Foto posterior al cambio de titulo (#51: estado tras abrir juego).
+    if (InterlockedCompareExchange(&g_ajTitleAfterPending, 0, 0) != 0 &&
+        static_cast<LONG>(nowMs - g_ajTitleAfterAtMs) >= 0) {
+        InterlockedExchange(&g_ajTitleAfterPending, 0);
+        if (verbose) {
+            bool anySlot = false;
+            for (int i = 0; i < kMaxAjPads; ++i) {
+                AjSlotState& st = g_ajSlots[i];
+                if (InterlockedCompareExchange(&st.allocated, 0, 0) == 0) continue;
+                anySlot = true;
+                const u32 reps = static_cast<u32>(InterlockedCompareExchange(&st.rxReports, 0, 0));
+                const u32 delta = reps - g_ajTitleBeforeReports[i];
+                const int user = xa_xinput_user(i);
+                LogInfo("%s [TITLE-AFTER] title=0x%08X | slot=%d type=%s VID=0x%04X PID=0x%04X claimed=1 ready=%ld XInput=P%d rxReports=%u (+%u)",
+                        (st.vid == 0x1532u) ? "[RAZER-DIAG]" : "[AJ-DIAG]",
+                        g_ajTitleAfterId, i,
+                        st.isWireless ? "WIRELESS" : "WIRED_GIP",
+                        static_cast<unsigned>(st.vid), static_cast<unsigned>(st.pid),
+                        static_cast<long>(InterlockedCompareExchange(&st.ready, 0, 0)),
+                        (user >= 0) ? (user + 1) : 0,
+                        static_cast<unsigned>(reps), static_cast<unsigned>(delta));
+            }
+            if (!anySlot) {
+                LogInfo("[AJ-DIAG] [TITLE-AFTER] title=0x%08X | 0 slots GIP activos (attachedCount=%ld).",
+                        g_ajTitleAfterId, static_cast<long>(InterlockedCompareExchange(&g_ajAttachedCount, 0, 0)));
+            }
+        }
+    }
 
     LONG mask = InterlockedExchange(&g_ajNotifyMask, 0);
     if (mask != 0) {
@@ -631,6 +841,7 @@ void AmpJack_Shutdown() {
         return;
 
     LONG hadHooks = InterlockedExchange(&g_ajHooksEnabled, 0);
+    InterlockedExchange(&g_ajClaimAllowed, 0);
     xg_quiesce();
     InterlockedExchange(&g_ajStopRequested, 1);
     KeSetEvent(&g_ajXamEvent, 0, FALSE);
@@ -659,11 +870,13 @@ void AmpJack_Shutdown() {
 }
 
 bool AmpJack_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDesc) {
-    // En Modo Seguro el hilo worker (AjDriverThread) no arranca, asi que no hay
-    // quien atienda GIP/MT76. Si reclamaramos igual, el mando quedaria reclamado
-    // y abandonado. Solo reclamar cuando el driver esta iniciado Y el hilo activo.
+    // En Modo Seguro no se inicializa AmpJack (tampoco se permite reclamar
+    // GIP/MT76). Si esta inicializado, se puede reclamar aunque el hilo worker
+    // aun no este corriendo: AddDevice deja el nodo encolado y el worker lo
+    // atiende al arrancar. Esto elimina la carrera de arranque en frio.
     if (!InterlockedCompareExchange(&g_ajInited, 0, 0) ||
-        !InterlockedCompareExchange(&g_ajThreadsRunning, 0, 0) ||
+        !InterlockedCompareExchange(&g_ajClaimAllowed, 0, 0) ||
+        InterlockedCompareExchange(&g_ajStopRequested, 0, 0) ||
         !devDesc)
         return false;
 
@@ -692,6 +905,46 @@ int AmpJack_ConsumePendingMatch(u16 vid, u16 pid) {
     if (g_ajPendingVid != vid || g_ajPendingPid != pid)
         return 0;
     return (int)InterlockedExchange(&g_ajPendingKind, 0);
+}
+
+bool AmpJack_GetWirelessStatus(AmpJackWirelessStatus& out) {
+    memset(&out, 0, sizeof(out));
+    out.state = 0;
+    if (!InterlockedCompareExchange(&g_ajInited, 0, 0))
+        return false;
+    out.initialized = 1;
+
+    struct xa_link_status xs;
+    memset(&xs, 0, sizeof(xs));
+    xa_bridge_get_status(&xs);
+    out.xaState = xs.state;
+    out.attached = xs.attached ? 1 : 0;
+    out.vendorId = xs.vid;
+    out.productId = xs.pid;
+    out.firmwareSize = xs.firmware_size;
+    out.lastError = xs.last_error;
+    out.clients = xs.client_count;
+    memcpy(out.mac, xs.mac, 6);
+    if (xs.firmware[0]) {
+        _snprintf(out.firmwareFile, sizeof(out.firmwareFile) - 1, "%s", xs.firmware);
+        out.firmwareFile[sizeof(out.firmwareFile) - 1] = '\0';
+    }
+
+    // xa_plugin enum: 1 STARTED,2 RESOLVE_FAILED,3 CODE_MISMATCH,4 WAITING,
+    // 5 ADDED,6 FIRMWARE,7 REENUMERATING,8 RADIO,9 RUNNING,10 REMOVED,
+    // 11 FAILED,12 NO_FIRMWARE,13 RELEASED
+    if (xs.state == 12u) {
+        out.state = XA_LINK_FW_MISSING;
+    } else if (xs.state == 11u) {
+        out.state = XA_LINK_FW_ERROR;
+    } else if (xs.state == 9u && xs.attached) {
+        out.state = XA_LINK_READY;
+    } else if (xs.attached || (xs.state >= 5u && xs.state <= 8u)) {
+        out.state = XA_LINK_DETECTED;
+    } else {
+        out.state = XA_LINK_NONE;
+    }
+    return true;
 }
 
 void AmpJack_AddDevice(void* deviceNode, int matchKind) {

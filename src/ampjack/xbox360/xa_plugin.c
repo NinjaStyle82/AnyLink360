@@ -22,6 +22,7 @@
 #include "xinput_360.h"
 #include "panel_360.h"
 #include "rumble_360.h"
+#include "firmware_store.h"
 
 #define BARRIER() __lwsync()
 
@@ -47,6 +48,7 @@ static const struct {
 #define FIRMWARE_MAX 0x20000
 static const char *const firmware_roots[] = {
 	"\\Device\\Harddisk0\\Partition1", "\\Device\\Mass0", "\\Device\\Mass1", "\\Device\\Mass2",
+	"\\Device\\Mass3", "\\Device\\BuiltInMuSfc", "\\Device\\BuiltInMuMmcStorage",
 };
 static const char *const firmware_dirs[] = {
 	"\\Apps\\AnyLink 360\\firmware\\",
@@ -568,42 +570,6 @@ static const struct xa_dongle_ops dongle_ops = aj_mk_dongle_ops();
 
 /* ---- driver thread ------------------------------------------------------------------------- */
 
-/* the firmware at path, or NULL (*status: why) */
-static u8 *load_firmware_at(const char *path, u32 *len, NTSTATUS *status)
-{
-	ANSI_STRING name = { (u16)strlen(path), (u16)(strlen(path) + 1), (char *)path };
-	OBJECT_ATTRIBUTES attrs = { 0, &name, OBJ_CASE_INSENSITIVE };
-	IO_STATUS_BLOCK io;
-	HANDLE file;
-	NTSTATUS st;
-	u8 *buf;
-	u32 total = 0;
-
-	/* GENERIC_READ | SYNCHRONIZE, FILE_SHARE_READ, FILE_OPEN,
-	 * FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE. The create options are the
-	 * ninth argument: called directly, the kernel read them from a stack slot clang code
-	 * leaves stale, and FILE_DELETE_ON_CLOSE in there deleted the firmware once read. */
-	const u32 args[9] = { (u32)&file, 0x80100000, (u32)&attrs, (u32)&io, 0, 0x80, 1, 1, 0x60 };
-
-	st = xa_kcall9(args, (void *)NtCreateFile);
-	*status = st;
-	if ((s32)st < 0)
-		return NULL;
-	buf = (u8 *)aj_malloc(FIRMWARE_MAX);
-	while (buf && total < FIRMWARE_MAX) {
-		int64_t offset = total;
-
-		st = NtReadFile(file, 0, 0, 0, &io, buf + total, FIRMWARE_MAX - total, &offset);
-		if ((s32)st < 0 || !io.Information)
-			break;
-		total += io.Information;
-	}
-	NtClose(file);
-	*len = total;
-	xa_log("xa: firmware %u bytes from %s\n", total, path);
-	return buf;
-}
-
 /* appends s to the path at out (n: its length so far); the new length, or -1 if too long */
 static int path_append(char *out, int n, const char *s)
 {
@@ -643,16 +609,97 @@ static int module_dir(char *out)
 	return slash + 1;
 }
 
+/* apps dir on the same device where this module was loaded, e.g.
+ * \Device\Mass0\Apps\AnyLink 360; 0 = unknown. */
+static int module_apps_dir(char *out)
+{
+	static const char *const roots[] = {
+		"\\Device\\Harddisk0\\Partition1", "\\Device\\Mass0", "\\Device\\Mass1",
+		"\\Device\\Mass2", "\\Device\\Mass3", "\\Device\\BuiltInMuSfc",
+		"\\Device\\BuiltInMuMmcStorage",
+	};
+	char dir[FIRMWARE_PATH_MAX];
+	int n = module_dir(dir);
+	if (n <= 0)
+		return 0;
+	for (unsigned int i = 0; i < ARRAY_SIZE(roots); i++) {
+		unsigned int rl = 0;
+		while (roots[i][rl])
+			rl++;
+		if ((unsigned int)n <= rl || memcmp(dir, roots[i], rl) != 0 ||
+		    dir[rl] != '\\')
+			continue;
+		int m = path_append(out, 0, roots[i]);
+		m = path_append(out, m, "\\Apps\\AnyLink 360");
+		return (m > 0) ? m : 0;
+	}
+	return 0;
+}
+
+/* the firmware at path, or NULL (*status: why). Usa firmware_store (rutas NT
+ * nativas + respaldo fopen) para compartir exactamente la misma resolucion de
+ * rutas que el resto del plugin; el archivo se lee por streaming. */
+static u8 *load_firmware_at(const char *path, u32 *len, NTSTATUS *status)
+{
+	FwFile f;
+	u8 *buf;
+	u32 total;
+	size_t got = 0;
+
+	*len = 0;
+	if (status)
+		*status = (NTSTATUS)0xC0000034L; /* OBJECT_NAME_NOT_FOUND */
+	if (!path || !path[0] || !FwStore_Open(path, &f))
+		return NULL;
+	if (f.size < 1024u || f.size > FIRMWARE_MAX) {
+		FwStore_Close(&f);
+		if (status)
+			*status = (NTSTATUS)0xC0000001L; /* STATUS_UNSUCCESSFUL */
+		return NULL;
+	}
+	total = f.size;
+	buf = (u8 *)aj_malloc(total);
+	if (!buf) {
+		FwStore_Close(&f);
+		if (status)
+			*status = (NTSTATUS)0xC000009AL; /* INSUFFICIENT_RESOURCES */
+		return NULL;
+	}
+	while (got < total) {
+		u32 chunk = (total - (u32)got > 65536u) ? 65536u : (total - (u32)got);
+		size_t n = FwStore_ReadAt(&f, (u32)got, buf + got, chunk);
+		if (!n)
+			break;
+		got += n;
+	}
+	FwStore_Close(&f);
+	if (got < 1024u) {
+		aj_free(buf);
+		if (status)
+			*status = (NTSTATUS)0xC0000001L;
+		return NULL;
+	}
+	*len = (u32)got;
+	if (status)
+		*status = 0;
+	xa_log("xa: firmware %u bytes from %s\n", (u32)got, path);
+	return buf;
+}
+
 /* the firmware named name from the first place that has it; NULL if none does. The places
  * tried are logged the first time only, as the boot retries call this every second. */
 static u8 *load_firmware(const char *name, u32 *len, bool *logged_once)
 {
 	bool logged = *logged_once;
 	char path[FIRMWARE_PATH_MAX];
-	NTSTATUS st;
+	char rootPath[FIRMWARE_PATH_MAX];
+	char rootName[64];
+	char activeApps[FIRMWARE_PATH_MAX];
+	NTSTATUS st = (NTSTATUS)0xC0000034L;
 	u8 *fw;
 	int n;
 
+	/* 1. Junto al propio modulo (si el loader reporto una ruta \\Device\\ valida) */
 	n = module_dir(path);
 	if (n > 0 && path_append(path, n, name) > 0) {
 		if ((fw = load_firmware_at(path, len, &st)))
@@ -662,17 +709,30 @@ static u8 *load_firmware(const char *name, u32 *len, bool *logged_once)
 	} else if (!logged) {
 		xa_log("xa: own path unknown, trying the default folders\n");
 	}
+
+	/* 2. Ruta canonica del pack: <appsDir>/firmware/<name>, priorizando la
+	 * unidad desde la que se cargo el plugin y luego Hdd, Usb0..Usb3 e IntMu
+	 * mediante firmware_store (NT nativo + fopen de respaldo). */
+	int haveActive = module_apps_dir(activeApps) > 0;
+	if (FwStore_FindFirmware(haveActive ? activeApps : NULL, name, path, sizeof(path), rootName, sizeof(rootName))) {
+		if ((fw = load_firmware_at(path, len, &st)))
+			return fw;
+		if (!logged)
+			xa_log("xa: found %s but could not read it (%08x)\n", path, (u32)st);
+	}
+
+	/* 3. Ubicaciones heredadas (raiz de Apps, Plugins, xadapter) */
 	for (unsigned int i = 0; i < ARRAY_SIZE(firmware_roots); i++) {
 		for (unsigned int d = 0; d < ARRAY_SIZE(firmware_dirs); d++) {
-			n = path_append(path, 0, firmware_roots[i]);
-			if (n < 0 || (n = path_append(path, n, firmware_dirs[d])) < 0 ||
-			    path_append(path, n, name) < 0)
+			n = path_append(rootPath, 0, firmware_roots[i]);
+			if (n < 0 || (n = path_append(rootPath, n, firmware_dirs[d])) < 0 ||
+			    path_append(rootPath, n, name) < 0)
 				continue;
-			if ((fw = load_firmware_at(path, len, &st)))
+			if ((fw = load_firmware_at(rootPath, len, &st)))
 				return fw;
 			g_xa.last_error = st;
 			if (!logged)
-				xa_log("xa: no firmware at %s (%08x)\n", path, (u32)st);
+				xa_log("xa: no firmware at %s (%08x)\n", rootPath, (u32)st);
 		}
 	}
 	*logged_once = true;
@@ -891,6 +951,7 @@ int xa_bridge_init(void)
 
 	for (int i = 0; i < 4; i++)
 		g_xa_pad_slot[i] = -1;
+	g_adapter = -1;
 	g_xa_stop_requested = 0;
 	g_xa_init_busy = 0;
 	g_xa_running = 0;
@@ -984,6 +1045,32 @@ void xa_bridge_tick(void)
 			g_xa_init_busy = 0;
 		}
 	}
+}
+
+int xa_bridge_get_status(struct xa_link_status *out)
+{
+	if (!out)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	out->attached = (g_usb.node != NULL && !g_usb.gone) ? 1u : 0u;
+	out->state = g_xa.state;
+	out->firmware_size = g_xa.firmware_size;
+	out->last_error = g_xa.last_error;
+	out->vid = ADAPTER_VID;
+	if (g_adapter >= 0 && g_adapter < (int)ARRAY_SIZE(adapters)) {
+		out->pid = adapters[g_adapter].pid;
+		aj_snprintf(out->firmware, sizeof(out->firmware), "%s", adapters[g_adapter].firmware);
+	} else {
+		out->pid = 0;
+		out->firmware[0] = '\0';
+	}
+	for (int i = 0; i < 4; i++) {
+		if (g_xa.pads[i].connected)
+			out->client_count++;
+	}
+	/* MAC sintetizada por el firmware MT76: 62:45:bx:xx:xx:xx (prefijo fijo) */
+	out->mac[0] = 0x62; out->mac[1] = 0x45; out->mac[2] = 0xbd;
+	return 1;
 }
 
 void xa_bridge_shutdown(void)

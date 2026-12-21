@@ -23,8 +23,38 @@ static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid, u8 devClass) {
     return false;
 }
 
+bool UsbFilter_IsColdBoot24GHzAllowlisted(u16 vid, u16 pid) {
+    if (vid == 0x045Eu) return false; // nunca tocar Microsoft
+    if (vid == 0x2563u && pid == 0x0404u) return true; // iPega PG-9218 (#24)
+    if (vid == 0x3537u &&
+        (pid == 0x100Au || pid == 0x100Bu || pid == 0x100Cu ||
+         pid == 0x1034u || pid == 0x1035u || pid == 0x103Eu || pid == 0x10B8u)) {
+        return true; // GameSir 2.4 GHz (#25/#29)
+    }
+    if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi 2.4 GHz (#38/#40)
+    if (vid == 0x2DC8u &&
+        (pid == 0x3106u || pid == 0x3107u || pid == 0x3109u || pid == 0x310Au)) {
+        return true; // 8BitDo 2.4 GHz
+    }
+    return false;
+}
+
+bool UsbFilter_IsAicSemiStorage(u16 vid, u16 pid, u8 devClass) {
+    // AIC8800D80 / AICSemi combos que enumeran como unidad CD-ROM/Mass Storage
+    // antes de un mode-switch de PC (issue #38).
+    if (vid == 0x368Bu && pid == 0x8D81u) {
+        return (devClass == 0x08u || devClass == 0x00u || devClass == 0xEFu);
+    }
+    if (vid == 0xA69Cu &&
+        (pid == 0x5721u || pid == 0x5723u || pid == 0x5724u)) {
+        return true;
+    }
+    return false;
+}
+
 bool UsbFilter_IsKnownGamepadVid(u16 vid) {
     switch (vid) {
+        case 0x28DEu: // Valve Steam Controller (USB 1102 / dongle 1142)
         case 0x054Cu: // Sony (PS3/PS4/DualSense y adaptadores PS1/PS2)
         case 0x045Eu: // Microsoft: adaptadores HID (Xbox Classic -> USB)
         case 0x057Eu: // Nintendo
@@ -74,6 +104,21 @@ bool UsbFilter_ShouldClaim(
 
     if (vid == 0x045Eu && !isGip && !isXid && ifClass != 0x03u) {
         return false; // Xbox 360/Kinect/Wi-Fi/XID no reconocido; HID y XID si pasan
+    }
+    // Apple USB-C/USB-A a 3.5 mm y DACs Apple: sus interfaces HID auxiliares
+    // (botones en linea / jack-sense) NUNCA deben reclamarse; el audio se
+    // encarga de la interfaz UAC y el HID nativo sigue libre.
+    if (vid == 0x05ACu) return false;
+
+    // Valve Steam Controller: identidad HID propietaria.
+    //  - 1102 (cable): if0/if1 son teclado/raton emulados, solo if2 es el mando.
+    //  - 1142 (dongle wireless): if0 es teclado emulado; if1..4 son los slots.
+    //  - BLE (1106) y otros PIDs no se reclaman por esta via.
+    if (vid == 0x28DEu) {
+        if (ifClass != 0x03u) return false;
+        if (pid == 0x1102u) return ifNumber == 2u;
+        if (pid == 0x1142u) return ifNumber >= 1u && ifNumber <= 4u;
+        return false;
     }
     // Clones HID del mando 360 (045E:028E/02B8): su receptor tambien declara
     // audio (jack de auriculares), pero la interfaz HID del mando debe

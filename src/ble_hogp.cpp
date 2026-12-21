@@ -2,6 +2,7 @@
 #include "ble_gatt.h"
 #include "logger.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,8 @@ static const u8 SMP_PAIRING_RANDOM    = 0x04u;
 static const u8 SMP_PAIRING_FAILED    = 0x05u;
 static const u8 SMP_ENCRYPTION_INFO   = 0x06u;
 static const u8 SMP_MASTER_ID         = 0x07u;
+static const u8 SMP_IDENTITY_INFO     = 0x08u;
+static const u8 SMP_IDENTITY_ADDRESS  = 0x09u;
 static const u8 SMP_SECURITY_REQUEST  = 0x0Bu;
 
 // XInput: bit Guide. Se mantiene local para no exponer constantes internas.
@@ -67,9 +70,15 @@ static BleGattClient g_gatt;
 static HidPadState g_pad;
 static HidDeviceInfo g_bleMap;
 static bool g_bleHaveMap = false;
+static bool g_steamBle = false;
+// Ensamblador HOGP Valve Steam Controller BLE (report ID 0x03, segmentos de 18 B).
+static SteamBleState g_steamBleState;
 static volatile bool g_padReady = false;
 static volatile bool g_guidePending = false;
 static u32 g_idleMs = 0;
+static u32 g_connectElapsedMs = 0;
+static u32 g_reports = 0;
+static char g_peerName[64] = "";
 
 // Reensamblado L2CAP de la conexion LE (un solo enlace BLE).
 static u8  g_rxBuf[512];
@@ -85,6 +94,13 @@ static u8  g_peerRand[16];
 static u8  g_peerConfirm[16];
 static u8  g_stk[16];
 static bool g_gotPeerConfirm = false;
+
+// Distribucion de claves SMP (fase 3). GATT arranca cuando ambos lados acaban.
+static bool g_pairing = false;      // emparejamiento nuevo, no reconnect con LTK
+static bool g_encrypted = false;
+static u16  g_keysReceived = 0;     // bit n = codigo SMP n recibido
+static u8   g_nextKeyToSend = 0;
+static u32  g_keyWaitMs = 0;
 
 // Bonding (LTK distribuida por el mando). Se conserva solo en RAM; sirve
 // para reconectar sin re-emparejar durante la misma sesion de consola.
@@ -159,16 +175,18 @@ static bool BuildConfirm(const u8 random[16], u8 out[16]) {
     u8 t[16];
     u8 e1[16];
 
+    // La spec escribe p1/p2 MSB primero; estos buffers son little-endian,
+    // asi que los campos van en orden inverso.
     // p1 = pres || preq || rat || iat (iat = direccion publica local)
-    memcpy(p1, g_pres, 7);
-    memcpy(p1 + 7, g_preq, 7);
-    p1[14] = g_peerAddrType;
-    p1[15] = 0x00u;
+    p1[0] = 0x00u;
+    p1[1] = g_peerAddrType;
+    memcpy(p1 + 2, g_preq, 7);
+    memcpy(p1 + 9, g_pres, 7);
 
     // p2 = padding(4) || ia || ra
     memset(p2, 0, sizeof(p2));
-    memcpy(p2 + 4, g_localAddr, 6);
-    memcpy(p2 + 10, g_peerAddr, 6);
+    memcpy(p2, g_peerAddr, 6);
+    memcpy(p2 + 6, g_localAddr, 6);
 
     memset(k, 0, sizeof(k));
     for (int i = 0; i < 16; ++i) t[i] = static_cast<u8>(random[i] ^ p1[i]);
@@ -177,13 +195,14 @@ static bool BuildConfirm(const u8 random[16], u8 out[16]) {
     return Aes128(k, t, out);
 }
 
-// STK = s1(TK, Srand, Mrand) = e(TK, Srand[0..7] || Mrand[0..7]).
+// STK = s1(TK, Srand, Mrand) = e(TK, Srand[0..7] || Mrand[0..7]), MSB first:
+// en little-endian Mrand va primero.
 static bool BuildStk() {
     u8 k[16];
     u8 t[16];
     memset(k, 0, sizeof(k));
-    memcpy(t, g_peerRand, 8);
-    memcpy(t + 8, g_localRand, 8);
+    memcpy(t, g_localRand, 8);
+    memcpy(t + 8, g_peerRand, 8);
     return Aes128(k, t, g_stk);
 }
 
@@ -239,11 +258,28 @@ static void StartGatt() {
 static void GattReportCb(const u8* report, u16 len) {
     if (!report || len == 0u) return;
 
+    if (g_steamBle) {
+        HidPadState st;
+        memset(&st, 0, sizeof(st));
+        if (!SteamBle_HandleReport(g_steamBleState, report, len, st) || !st.valid) return;
+        if ((st.buttons & kGuideBit) != 0u && (g_pad.buttons & kGuideBit) == 0u) {
+            g_guidePending = true;
+        }
+        g_pad = st;
+        g_padReady = true;
+        g_idleMs = 0;
+        ++g_reports;
+        return;
+    }
+
     HidPadState st;
     memset(&st, 0, sizeof(st));
     bool ok = false;
-    // HOGP puede entregar el Report ID como primer byte o solo el payload.
-    if (len >= 16u && report[0] == 0x01u) {
+    // Las notificaciones HOGP no llevan Report ID: 16 bytes son el reporte
+    // Xbox puro aunque su primer byte (eje X) sea 0x01.
+    if (len == 16u) {
+        ok = DecodeXboxBt(report, len, st);
+    } else if (len > 16u && report[0] == 0x01u) {
         ok = DecodeXboxBt(report + 1, static_cast<u16>(len - 1u), st);
     }
     if (!ok && g_bleHaveMap) {
@@ -288,16 +324,62 @@ static void GattReportCb(const u8* report, u16 len) {
     g_pad = st;
     g_padReady = true;
     g_idleMs = 0;
+    ++g_reports;
+}
+
+// Claves que pedimos en Pairing Request y el peer acepto enviar.
+static bool AllPeerKeysReceived() {
+    u16 need = 0;
+    if (g_pres[6] & 0x01u) need |= (1u << SMP_ENCRYPTION_INFO) | (1u << SMP_MASTER_ID);
+    if (g_pres[6] & 0x02u) need |= (1u << SMP_IDENTITY_INFO) | (1u << SMP_IDENTITY_ADDRESS);
+    return (g_keysReceived & need) == need;
+}
+
+// Se ejecuta en Tick y envia una clave por llamada para no agotar creditos ACL.
+// El mando sigue parpadeando y no manda input si no intercambiamos nuestras claves.
+static void ContinueKeyDistribution(u32 elapsedMs) {
+    if (!g_pairing || !g_encrypted) return;
+    g_keyWaitMs += elapsedMs;
+    if (!AllPeerKeysReceived() && g_keyWaitMs < 2000u) return;
+
+    while (g_nextKeyToSend < 4u) {
+        const u8 code = static_cast<u8>(SMP_ENCRYPTION_INFO + g_nextKeyToSend++);
+        const u8 group = (code <= SMP_MASTER_ID) ? 0x01u : 0x02u; // EncKey : IdKey
+        if ((g_pres[5] & group) == 0u) continue;
+
+        u8 pdu[17];
+        memset(pdu, 0, sizeof(pdu));
+        if (code != SMP_IDENTITY_ADDRESS && !LeRand16(pdu + 1)) {
+            LogError("[BLE-SMP] LE_Rand fallo.");
+        }
+        pdu[0] = code;
+        u16 pduLen = 17u;                                  // LTK / IRK
+        if (code == SMP_MASTER_ID) pduLen = 11u;           // EDIV + Rand
+        if (code == SMP_IDENTITY_ADDRESS) {
+            pdu[1] = 0x00u;                                // public address
+            memcpy(pdu + 2, g_localAddr, 6);
+            pduLen = 8u;
+        }
+        SendSmp(pdu, pduLen);
+        return;
+    }
+    g_pairing = false;
+    StartGatt();
 }
 
 static void SendPairingRequest() {
+    g_pairing = true;
+    g_encrypted = false;
+    g_keysReceived = 0;
+    g_nextKeyToSend = 0;
+    g_keyWaitMs = 0;
     g_preq[0] = SMP_PAIRING_REQUEST;
     g_preq[1] = 0x03u; // NoInputNoOutput -> Just Works
     g_preq[2] = 0x00u; // OOB no disponible
     g_preq[3] = 0x01u; // bonding, sin MITM, sin Secure Connections (legacy)
     g_preq[4] = 16u;   // tamano maximo de clave
-    g_preq[5] = 0x00u; // nosotros no distribuimos claves
-    g_preq[6] = 0x01u; // el mando distribuye EncKey (LTK)
+    g_preq[5] = 0x03u; // nosotros distribuimos EncKey + IdKey
+    g_preq[6] = 0x03u; // el mando distribuye EncKey + IdKey
     SendSmp(g_preq, sizeof(g_preq));
     g_state = BLE_SMP_REQUEST;
     LogInfo("[BLE-SMP] Pairing Request Just Works (legacy, bonding).");
@@ -306,6 +388,7 @@ static void SendPairingRequest() {
 static void HandleSmp(const u8* pdu, u16 len) {
     if (!pdu || len < 1u) return;
     const u8 code = pdu[0];
+    if (code < 0x10u) g_keysReceived |= static_cast<u16>(1u << code);
 
     if (code == SMP_SECURITY_REQUEST) {
         // El mando pide seguridad; ya somos nosotros quienes iniciamos el
@@ -389,7 +472,14 @@ void BleHogp_Reset() {
     g_rxActive = false;
     g_padReady = false;
     g_guidePending = false;
+    g_steamBle = false;
+    memset(&g_steamBleState, 0, sizeof(g_steamBleState));
     g_gotPeerConfirm = false;
+    g_pairing = false;
+    g_encrypted = false;
+    g_keysReceived = 0;
+    g_nextKeyToSend = 0;
+    g_keyWaitMs = 0;
     g_idleMs = 0;
     g_lastRumbleLeft = 0xFFFFu;
     g_lastRumbleRight = 0xFFFFu;
@@ -402,7 +492,7 @@ void BleHogp_Reset() {
     memset(&g_bleMap, 0, sizeof(g_bleMap));
 }
 
-bool BleHogp_StartConnect(const u8 addr[6], u8 addrType) {
+bool BleHogp_StartConnect(const u8 addr[6], u8 addrType, bool isSteam, const char* peerName) {
     if (!g_sendCmd || !addr || g_state != BLE_IDLE) return false;
 
     const bool samePeer = (memcmp(addr, g_peerAddr, 6) == 0);
@@ -414,6 +504,17 @@ bool BleHogp_StartConnect(const u8 addr[6], u8 addrType) {
     }
 
     BleHogp_Reset();
+    g_steamBle = isSteam;
+    g_connectElapsedMs = 0u;
+    g_reports = 0u;
+    if (peerName && peerName[0] != '\0') {
+        _snprintf(g_peerName, sizeof(g_peerName) - 1u, "%s", peerName);
+        g_peerName[sizeof(g_peerName) - 1u] = '\0';
+    } else {
+        _snprintf(g_peerName, sizeof(g_peerName) - 1u, "%s",
+                  isSteam ? "Steam Controller (BLE)" : "Xbox Wireless Controller (BLE)");
+        g_peerName[sizeof(g_peerName) - 1u] = '\0';
+    }
     // Reservar el estado antes de cualquier comando sincrono: el puente
     // HCI puede bombear eventos y re-entrar en el escaneo.
     g_state = BLE_CONNECTING;
@@ -485,6 +586,35 @@ bool BleHogp_IsHandle(u16 handle) {
     return g_handle != 0u && handle == g_handle;
 }
 
+bool BleHogp_GetConnectedMac(char outMac[18]) {
+    if (!outMac) return false;
+    outMac[0] = '\0';
+    if (!BleHogp_IsConnected() && !BleHogp_IsPadReady()) return false;
+    _snprintf(outMac, 18, "%02X:%02X:%02X:%02X:%02X:%02X",
+              static_cast<unsigned>(g_peerAddr[5]),
+              static_cast<unsigned>(g_peerAddr[4]),
+              static_cast<unsigned>(g_peerAddr[3]),
+              static_cast<unsigned>(g_peerAddr[2]),
+              static_cast<unsigned>(g_peerAddr[1]),
+              static_cast<unsigned>(g_peerAddr[0]));
+    outMac[17] = '\0';
+    return true;
+}
+
+bool BleHogp_GetDisplayName(char outName[64]) {
+    if (!outName) return false;
+    outName[0] = '\0';
+    if (!BleHogp_IsConnected() && !BleHogp_IsPadReady()) return false;
+    _snprintf(outName, 64, "%s",
+              g_peerName[0] ? g_peerName : (g_steamBle ? "Steam Controller (BLE)" : "Xbox Wireless Controller (BLE)"));
+    outName[63] = '\0';
+    return true;
+}
+
+u32 BleHogp_GetReportCount() {
+    return g_reports;
+}
+
 static void HandleConnectionComplete(const u8* evt, u16 len, bool enhanced) {
     const u8 status = evt[3];
     const u16 handle = static_cast<u16>((static_cast<u16>(evt[4]) |
@@ -548,7 +678,8 @@ bool BleHogp_OnHciEvent(const u8* evt, u16 len) {
 
         if (evt[2] == 0x00u && evt[5] != 0x00u) {
             LogInfo("[BLE-HOGP] Enlace cifrado (handle=0x%04X).", static_cast<unsigned>(handle));
-            StartGatt();
+            g_encrypted = true;
+            if (!g_pairing) StartGatt(); // si emparejamos, ContinueKeyDistribution lo hace
         } else {
             LogError("[BLE-HOGP] Encryption Change fallo status=0x%02X enc=%u.",
                      static_cast<unsigned>(evt[2]), static_cast<unsigned>(evt[5]));
@@ -671,6 +802,20 @@ void BleHogp_Tick(u32 elapsedMs) {
     } else {
         g_suppressReconnectMs = 0;
     }
+    if (g_state == BLE_CONNECTING) {
+        g_connectElapsedMs += elapsedMs;
+        if (g_connectElapsedMs >= 15000u) {
+            LogError("[BLE-HOGP] Timeout esperando LE Connection Complete (15 s); cancelando.");
+            if (g_sendCmd) {
+                g_sendCmd(HCI_OP_LE_CREATE_CONN_CANCEL, 0, 0);
+            }
+            BleHogp_Reset();
+            return;
+        }
+    } else {
+        g_connectElapsedMs = 0u;
+    }
+    ContinueKeyDistribution(elapsedMs);
     if (g_padReady) {
         g_idleMs += elapsedMs;
     }
@@ -697,6 +842,7 @@ bool BleHogp_ConsumeGuidePressed() {
 }
 
 void BleHogp_SetRumble(u16 left, u16 right) {
+    if (g_steamBle) return; // haptics Valve BLE no implementadas
     if (!g_padReady || g_gatt.OutputHandle() == 0u) return;
     if (left == g_lastRumbleLeft && right == g_lastRumbleRight) return;
     g_lastRumbleLeft = left;

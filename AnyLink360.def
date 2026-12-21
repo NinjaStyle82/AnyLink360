@@ -58,3 +58,18 @@ EXPORTS
     AnyLink360_GetReleaseVersion       @56
     AnyLink360_GetBuildVariant         @57
     AnyLink360_GetPluginPath           @58
+    AnyLink360_GetKbmProfiles          @59
+    AnyLink360_SaveKbmProfile          @60
+    AnyLink360_LoadKbmProfile          @61
+    AnyLink360_DeleteKbmProfile        @62
+    AnyLink360_SetKbmPreset            @63
+    AnyLink360_SetKbmSensitivityY      @64
+    AnyLink360_SetKbmSmoothing         @65
+    AnyLink360_DuplicateKbmProfile     @66
+    AnyLink360_SetMicControl           @67
+    AnyLink360_DisconnectControllerMac  @68
+    AnyLink360_GetWirelessStatus       @69
+    AnyLink360_GetUsbEnetStatus        @70
+    AnyLink360_SetUsbEthEnabled        @71
+    AnyLink360_ReloadFirmware          @72
+    AnyLink360_SetGuitarMode           @73

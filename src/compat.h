@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 bool Compat_Scan();                 // PASSIVE_LEVEL, una vez tras arrancar
+void Compat_SetActiveDir(const char* appsDir); // unidad activa (dir del plugin/config)
 bool Compat_HasConflict();          // solo drivers HID ajenos reales
 bool Compat_HasForeignHidDriver();  // hiddriver360 / equivalente cargado
 bool Compat_IsModuleLoaded(const char* moduleName); // p. ej. hidmouse.xex / t240.xex

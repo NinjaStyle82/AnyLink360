@@ -1,4 +1,5 @@
 #include "bt_hid.h"
+#include "anylink_time.h"
 #include "remap.h"
 #include "logger.h"
 #include "lang.h"
@@ -245,6 +246,26 @@ static void ApplyCodKind(BtHidSlot& s) {
     if (s.classOfDevice == 0u) return;
     const u32 major = (s.classOfDevice >> 8) & 0x1Fu;
     if (major != 0x05u) return;
+    // Un nombre que delata mando/control (iPega, PG-, GameSir, 8BitDo,
+    // Gamepad, Controller...) no debe degradarse a teclado/raton aunque el CoD
+    // del periferico anuncie teclado (muy comun en clones iPega/hibridos).
+    if (ContainsNoCaseAscii(s.remoteName, "gamepad") ||
+        ContainsNoCaseAscii(s.remoteName, "game pad") ||
+        ContainsNoCaseAscii(s.remoteName, "controller") ||
+        ContainsNoCaseAscii(s.remoteName, "joystick") ||
+        ContainsNoCaseAscii(s.remoteName, "ipega") ||
+        ContainsNoCaseAscii(s.remoteName, "PG-") ||
+        ContainsNoCaseAscii(s.remoteName, "gamesir") ||
+        ContainsNoCaseAscii(s.remoteName, "8bitdo") ||
+        ContainsNoCaseAscii(s.remoteName, "dualshock") ||
+        ContainsNoCaseAscii(s.remoteName, "dualsense") ||
+        ContainsNoCaseAscii(s.remoteName, "playstation") ||
+        ContainsNoCaseAscii(s.remoteName, "xbox") ||
+        ContainsNoCaseAscii(s.remoteName, "pro controller") ||
+        ContainsNoCaseAscii(s.remoteName, "switch")) {
+        s.info.kind = HID_KIND_GAMEPAD;
+        return;
+    }
     const u32 minor = (s.classOfDevice >> 2) & 0x3Fu;
     if (minor == 0x10u || minor == 0x30u) {
         s.info.kind = HID_KIND_KEYBOARD;
@@ -349,6 +370,15 @@ static void InferProfileFromName(const char* name, HidDeviceInfo& info) {
         info.family   = HID_FAMILY_FLYDIGI;
         info.vid      = 0xD7D7u;
         info.pid      = 0x0041u;
+        info.hasReportIds = 1u;
+    } else if (ContainsNoCaseAscii(name, "Xiaomi") ||
+               ContainsNoCaseAscii(name, "Mi Gamepad") ||
+               ContainsNoCaseAscii(name, "Mi Bluetooth")) {
+        info.brand    = HID_BRAND_GENERIC;
+        info.model    = HID_MODEL_ANDROID;
+        info.protocol = HID_PROTO_ANDROID;
+        info.vid      = 0x2717u;
+        info.pid      = 0x3144u;
         info.hasReportIds = 1u;
     } else if (ContainsNoCaseAscii(name, "GameSir") ||
                ContainsNoCaseAscii(name, "ipega") ||
@@ -482,6 +512,17 @@ static void SendSdpHidQuery(BtHidSlot& s) {
     g_tr.sendL2capData(s.aclHandle, s.sdpDcid, pkt, totalLen);
 }
 
+static bool InfoLooksLikeSwitchPro(const HidDeviceInfo& info) {
+    if (info.fieldCount == 0u) return false;
+    bool has30 = false, has21 = false;
+    for (int i = 0; i < info.fieldCount; ++i) {
+        const HidField& f = info.fields[i];
+        if (f.reportId == 0x30u && f.reportType == 0u) has30 = true;
+        if (f.reportId == 0x21u && f.reportType != 0u) has21 = true;
+    }
+    return has30 && (has21 || info.buttonCount >= 10u);
+}
+
 static void ParseSdpHidRecord(BtHidSlot& s) {
     if (s.sdpLen < 8u) return;
 
@@ -515,6 +556,7 @@ static void ParseSdpHidRecord(BtHidSlot& s) {
                         const u8 keepProto  = s.info.protocol;
                         if (Hid_ParseReportDescriptor(&buf[repOff], repLen, parsedInfo)) {
                             s.info = parsedInfo;
+                            const bool switchDesc = InfoLooksLikeSwitchPro(s.info);
                             if (ContainsNoCaseAscii(s.remoteName, "ipega") ||
                                 ContainsNoCaseAscii(s.remoteName, "PG-") ||
                                 s.info.vid == 0x1949u) {
@@ -532,6 +574,19 @@ static void ParseSdpHidRecord(BtHidSlot& s) {
                                 s.info.model    = keepModel;
                                 s.info.protocol = keepProto;
                                 s.info.kind     = HID_KIND_GAMEPAD;
+                            } else if (switchDesc) {
+                                // Clones Switch Pro con nombre raro (p.ej. TUYA_...):
+                                // el descriptor con Report IDs 0x30/0x21 los identifica y
+                                // permite enviar el handshake completo y no desconectar.
+                                s.info.kind     = HID_KIND_GAMEPAD;
+                                s.info.family   = HID_FAMILY_SWITCH_PRO;
+                                s.info.brand    = HID_BRAND_NINTENDO;
+                                s.info.model    = HID_MODEL_SWITCH_PRO;
+                                s.info.protocol = HID_PROTO_SWITCH;
+                                s.info.vid      = 0x057Eu;
+                                s.info.pid      = 0x2009u;
+                                s.info.hasReportIds = 1u;
+                                LogInfo("[BT-HID] slot descriptor Switch Pro detectado por Report IDs 0x30/0x21.");
                             }
                             LogInfo("[BT-HID] SDP 0x1124 OK: reportDesc=%uB campos=%u reportIds=%u.",
                                     static_cast<unsigned>(repLen),
@@ -666,7 +721,9 @@ static void SendDs4BtAudio(BtHidSlot& s) {
     const u8 pl    = static_cast<u8>(InterlockedCompareExchange(&s.targetPlayer, 0, 0) & 0x03u);
 
     short pcm[256];
-    size_t got = g_btAudioCapture ? g_btAudioCapture->ReadPcmStereo16(pcm, 256u) : 0u;
+    size_t got = g_btAudioCapture
+        ? g_btAudioCapture->ReadPcmStereo16(AUDIO_READER_DS4_BT, pcm, 256u)
+        : 0u;
     if (got < 256u) memset(pcm, 0, sizeof(pcm));
 
     u8 sbc[64];
@@ -869,7 +926,7 @@ static void ActivateReadyIfOpen(int idx, BtHidSlot& s) {
     s.stageElapsedMs = 0u;
     s.readyElapsedMs = 0u;
     s.wakeProbeSent  = false;
-    InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+    InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
     InterlockedExchange(&s.ready, 1);
     InterlockedIncrement(&g_generation);
     if (!s.savedNotified) {
@@ -1171,7 +1228,7 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
             // se deja seguir la ruta de gamepad (los decodificadores ya ignoran
             // los reportes que no son de su tipo).
             InterlockedIncrement(&s.reports);
-            InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+            InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
             return;
         }
         if (s.info.kind != HID_KIND_MULTI) return;
@@ -1199,18 +1256,22 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
 #endif
         InterlockedIncrement(&s.padSeq);
         InterlockedIncrement(&s.reports);
-        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
         return;
     }
 
+    // El reporte 0x11 es DS4 Bluetooth extendido (78 bytes, +2 de cabecera).
+    // Reclasificar SIEMPRE que la familia siga generica, aunque el SDP haya
+    // aportado un descriptor de campos (clones con descriptor incompleto).
+    if (s.info.family == HID_FAMILY_GENERIC && rep[0] == 0x11u && repLen >= 10u) {
+        s.info.family = HID_FAMILY_PS4;
+        s.info.brand = HID_BRAND_SONY;
+        s.info.model = HID_MODEL_PS4_DS4;
+        s.info.protocol = HID_PROTO_PS4;
+        s.info.hasReportIds = 1u;
+    }
     if (s.info.family == HID_FAMILY_GENERIC && s.info.fieldCount == 0u) {
-        if (rep[0] == 0x11u && repLen >= 12u) {
-            s.info.family = HID_FAMILY_PS4;
-            s.info.brand = HID_BRAND_SONY;
-            s.info.model = HID_MODEL_PS4_DS4;
-            s.info.protocol = HID_PROTO_PS4;
-            s.info.hasReportIds = 1u;
-        } else if (rep[0] == 0x31u && repLen >= 12u) {
+        if (rep[0] == 0x31u && repLen >= 12u) {
             s.info.family = HID_FAMILY_PS5;
             s.info.brand = HID_BRAND_SONY;
             s.info.model = HID_MODEL_PS5_DUALSENSE;
@@ -1252,6 +1313,16 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
     if (androidReport07) {
         decoded = DecodeGenericBtFallback(rep, repLen, st);
     }
+    // Xiaomi Mi Gamepad: reporte Bluetooth 0x04 de 21 bytes. Se intenta antes
+    // del descriptor generico para Android/GameSir/Xiaomi, porque el layout
+    // propietario no coincide con el descriptor estandar.
+    if (!decoded && repLen >= 21u && rep[0] == 0x04u &&
+        (s.info.model == HID_MODEL_ANDROID || s.info.protocol == HID_PROTO_ANDROID ||
+         s.info.brand == HID_BRAND_GAMESIR || s.info.vid == 0x2717u ||
+         (s.info.family == HID_FAMILY_GENERIC && s.info.fieldCount == 0u))) {
+        decoded = Hid_DecodeXiaomiBt(rep, repLen, st);
+        if (decoded) LogInfo("[BT-HID] slot %d reporte 0x04 -> layout Xiaomi/Android.", idx);
+    }
     if (!decoded && (s.info.family != HID_FAMILY_GENERIC || s.info.fieldCount > 0u)) {
         decoded = Hid_DecodeGamepad(s.info, rep, repLen, st);
     }
@@ -1281,7 +1352,7 @@ static void HandleHidIntrData(int idx, BtHidSlot& s, const u8* payload, u16 len)
         InterlockedIncrement(&s.padSeq);
         InterlockedExchange(&s.battery, (knownBatt != 0xFFu) ? knownBatt : st.battery);
         InterlockedIncrement(&s.reports);
-        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(GetTickCount()));
+        InterlockedExchange(&s.lastReportMs, static_cast<LONG>(AnyLink_NowMs()));
     }
 }
 
@@ -1327,6 +1398,14 @@ bool BtHid_HasFreeSlot() {
 
 bool BtHid_IsHandle(u16 aclHandle) {
     return FindSlotByHandle(aclHandle) >= 0;
+}
+
+bool BtHid_GetAddrByHandle(u16 aclHandle, u8 outBdAddr[6]) {
+    if (!outBdAddr) return false;
+    int idx = FindSlotByHandle(aclHandle);
+    if (idx < 0) return false;
+    memcpy(outBdAddr, g_slots[idx].bdAddr, 6);
+    return true;
 }
 
 bool BtHid_IsMacConnected(const char* macStr) {
@@ -1712,9 +1791,13 @@ void BtHid_OnRemoteName(const u8 bdAddr[6], const char* name) {
 
         HidDeviceInfo byName;
         InferProfileFromName(s.remoteName, byName);
+        const bool keepDescriptorIdentity =
+            (s.info.fieldCount != 0u) &&
+            (s.info.family != HID_FAMILY_GENERIC) &&
+            (byName.family == HID_FAMILY_GENERIC);
         if (s.info.fieldCount == 0u) {
             s.info = byName;
-        } else {
+        } else if (!keepDescriptorIdentity) {
             s.info.brand    = byName.brand;
             s.info.model    = byName.model;
             s.info.protocol = byName.protocol;
@@ -1781,7 +1864,7 @@ bool BtHid_ConsumePairedDevice(u8 outBdAddr[6], char outMac[18], char outName[64
 }
 
 void BtHid_Tick(u32 elapsedMs) {
-    const DWORD now = GetTickCount();
+    const DWORD now = AnyLink_NowMs();
     for (int i = 0; i < BT_HID_MAX_SLOTS; ++i) {
         BtHidSlot& s = g_slots[i];
         if (InterlockedCompareExchange(&s.active, 0, 0) == 0) continue;
@@ -2018,6 +2101,28 @@ u32 BtHid_DisconnectAll() {
     }
     if (count > 0u) {
         LogInfo("[BT-HID] Desconectados %u mando(s) BT por solicitud del usuario.", static_cast<unsigned>(count));
+    }
+    return count;
+}
+
+u32 BtHid_DisconnectMac(const char* macStr) {
+    if (!macStr || macStr[0] == '\0') return 0u;
+    u32 count = 0u;
+    for (int i = 0; i < BT_HID_MAX_SLOTS; ++i) {
+        BtHidSlot& s = g_slots[i];
+        if (InterlockedCompareExchange(&s.active, 0, 0) == 0) continue;
+        if (s.macStr[0] == '\0' || _stricmp(s.macStr, macStr) != 0) continue;
+        const u16 h = s.aclHandle;
+        if (h != 0u) {
+            BtHid_OnAclDisconnected(h);
+            if (g_tr.disconnectAcl) {
+                g_tr.disconnectAcl(h);
+            }
+            ++count;
+        }
+    }
+    if (count > 0u) {
+        LogInfo("[BT-HID] Desconectado mando BT [%s] por solicitud del usuario.", macStr);
     }
     return count;
 }

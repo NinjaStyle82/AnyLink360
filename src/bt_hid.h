@@ -35,6 +35,7 @@ void BtHid_BindTransport(const BtHidTransport& tr);
 
 bool BtHid_HasFreeSlot();
 bool BtHid_IsHandle(u16 aclHandle);
+bool BtHid_GetAddrByHandle(u16 aclHandle, u8 outBdAddr[6]);
 bool BtHid_IsMacConnected(const char* macStr);
 bool BtHid_WantsEncryption(u16 aclHandle);
 
@@ -67,3 +68,4 @@ void BtHid_SetSlotRumble(u32 index, u16 left, u16 right, u8 playerIdx);
 void BtHid_SetAudioCapture(AudioCapture* capture);
 void BtHid_SetDs4AudioEnabled(bool enabled);
 u32  BtHid_DisconnectAll();
+u32  BtHid_DisconnectMac(const char* macStr);

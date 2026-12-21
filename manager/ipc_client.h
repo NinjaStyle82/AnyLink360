@@ -22,6 +22,9 @@ public:
     bool ForgetDeviceByMac(const char* macStr);
     bool SetAudioProfileMode(unsigned long mode);
     bool GetUsbAudioStatus(AnyLinkUsbAudioStatus& outStatus);
+    bool GetUsbEnetStatus(AnyLinkUsbEnetStatus& outStatus);
+    bool SetUsbEthEnabled(bool enabled);
+    bool GetWirelessStatus(AnyLinkWirelessStatus& outStatus);
     bool SetAudioOutputMode(unsigned long mode);
     bool SetUsbAudioVolume(unsigned long volumePercent);
     bool SetUsbAudioMute(bool muted);
@@ -37,6 +40,7 @@ public:
     bool SetSwapAB(unsigned long enabled);
     bool SetLsToDpad(unsigned long enabled);
     bool GetLsToDpad(bool& outEnabled);
+    bool SetGuitarMode(unsigned long enabled);
     bool SetVibrationScale(unsigned long percent);
     bool GetVibrationScale(unsigned long& outPercent);
     bool SetImpulseTriggers(unsigned long enabled);
@@ -44,6 +48,7 @@ public:
     bool GetPluginReleaseVersion(unsigned long& outVersion);
     bool GetPluginBuildVariant(unsigned long& outVariant);
     bool GetPluginPath(char* outPath, unsigned long outSize);
+    bool ReloadFirmware(const char* hintAppsDir, char* outFoundPath, unsigned long outSize);
     bool GetRemapExt(AnyLinkRemapExt& outExt);
     bool SetLanguage(unsigned long language);
     bool SetTheme(unsigned long theme);
@@ -56,6 +61,14 @@ public:
     bool SetKbmKey(unsigned long action, unsigned long keyUsage);
     bool SetKbmMouse(unsigned long action, unsigned long button);
     bool ResetKbm();
+    bool SetKbmPreset(unsigned long preset);
+    bool SetKbmSensitivityY(unsigned long value);
+    bool SetKbmSmoothing(unsigned long value);
+    bool GetKbmProfiles(char* outText, unsigned long outSize);
+    bool SaveKbmProfile(unsigned long titleId, const char* name);
+    bool LoadKbmProfile(unsigned long titleId);
+    bool DeleteKbmProfile(unsigned long titleId);
+    bool DuplicateKbmProfile(unsigned long srcTitleId, unsigned long dstTitleId, const char* name);
     bool DisconnectControllers();
     bool PrepareExit();
     bool FactoryReset();
@@ -75,6 +88,8 @@ private:
     typedef unsigned long (ANYLINK_IPC_CALL *FnGetVersion)();
     typedef unsigned long (ANYLINK_IPC_CALL *FnGetStatus)(struct AnyLinkIpcStatus* outStatus);
     typedef unsigned long (ANYLINK_IPC_CALL *FnGetUsbStatus)(struct AnyLinkUsbAudioStatus* outStatus);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnGetWirelessStatus)(struct AnyLinkWirelessStatus* outStatus);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnGetUsbEnetStatus)(struct AnyLinkUsbEnetStatus* outStatus);
     typedef unsigned long (ANYLINK_IPC_CALL *FnGetHidStatus)(struct AnyLinkHidStatus* outStatus);
     typedef unsigned long (ANYLINK_IPC_CALL *FnNoArg)();
     typedef unsigned long (ANYLINK_IPC_CALL *FnStr)(const char* s);
@@ -83,6 +98,10 @@ private:
     typedef unsigned long (ANYLINK_IPC_CALL *FnUlongUlongUlong)(unsigned long a, unsigned long b, unsigned long c);
     typedef unsigned long (ANYLINK_IPC_CALL *FnGetRemapExt)(struct AnyLinkRemapExt* outExt);
     typedef unsigned long (ANYLINK_IPC_CALL *FnStrUlong)(char* s, unsigned long n);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnConstStrUlong)(const char* s, unsigned long n);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnUlongConstStr)(unsigned long a, const char* s);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnUlongUlongConstStr)(unsigned long a, unsigned long b, const char* s);
+    typedef unsigned long (ANYLINK_IPC_CALL *FnReloadFw)(const char* hint, char* outPath, unsigned long outSize);
 
     bool         m_attached;
     FnGetVersion m_pGetVersion;
@@ -99,6 +118,10 @@ private:
     FnStr        m_pForgetDeviceByMac;
     FnUlong      m_pSetAudioProfileMode;
     FnGetUsbStatus m_pGetUsbAudioStatus;
+    FnGetWirelessStatus m_pGetWirelessStatus;
+    FnGetUsbEnetStatus m_pGetUsbEnetStatus;
+    FnUlong      m_pSetUsbEthEnabled;
+    FnReloadFw   m_pReloadFirmware;
     FnUlong      m_pSetAudioOutputMode;
     FnUlong      m_pSetUsbAudioVolume;
     FnUlong      m_pSetUsbAudioMute;
@@ -112,6 +135,7 @@ private:
     FnNoArg      m_pSaveRemap;
     FnUlongUlongUlong m_pSetRemapAxis;
     FnUlong      m_pSetSwapAB;
+    FnUlong      m_pSetGuitarMode;
     FnGetRemapExt m_pGetRemapExt;
     FnUlong      m_pSetLanguage;
     FnUlong      m_pSetTheme;
@@ -124,6 +148,14 @@ private:
     FnUlongUlong m_pSetKbmKey;
     FnUlongUlong m_pSetKbmMouse;
     FnNoArg      m_pResetKbm;
+    FnUlong      m_pSetKbmPreset;
+    FnUlong      m_pSetKbmSensitivityY;
+    FnUlong      m_pSetKbmSmoothing;
+    FnStrUlong   m_pGetKbmProfiles;
+    FnUlongConstStr m_pSaveKbmProfile;
+    FnUlong      m_pLoadKbmProfile;
+    FnUlong      m_pDeleteKbmProfile;
+    FnUlongUlongConstStr m_pDuplicateKbmProfile;
     FnNoArg      m_pDisconnectControllers;
     FnNoArg      m_pPrepareExit;
     FnNoArg      m_pFactoryReset;

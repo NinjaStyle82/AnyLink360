@@ -116,7 +116,20 @@ public:
         TextAlign align = TEXT_ALIGN_LEFT,
         bool dropShadow = true
     );
+    // Ajuste obligatorio para filas de 2 columnas: reduce la escala (sin
+    // deformar el glifo) hasta minScale y, si aun no cabe, trunca con "...".
+    void DrawTextFitted(
+        float x, float y,
+        float maxWidthPx,
+        float maxScale,
+        float minScale,
+        D3DCOLOR col,
+        const char* text,
+        TextAlign align = TEXT_ALIGN_LEFT,
+        bool dropShadow = true
+    );
     float MeasureTextWidth(const char* text, float scale) const;
+    float EffectiveTextScale(float scale) const;
 
     // Primitivas y objetos 3D wireframe estilo Xbox Clásica
     void DrawLine3D(float x0, float y0, float z0, float x1, float y1, float z1, D3DCOLOR c0, D3DCOLOR c1);
