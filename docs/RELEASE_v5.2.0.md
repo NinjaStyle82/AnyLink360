@@ -7,7 +7,7 @@
 - **Complete Windows Uninstaller:** Built right into `AnyLink360_Installer.exe` — cleanly removes every trace of AnyLink 360 over FTP or direct drive without touching your dashboard or other plugins.
 - **Upgraded Xbox Guide Quick Panel (7 languages):** Slide Sound and Mic volume smoothly with **D-Pad Left / Right** using the new live volume bar, or disconnect all Bluetooth controllers with one click.
 - **Cleaner Bluetooth Audio & USB 5.1 / 7.1 Surround Sound:** Fixed random Bluetooth audio cuts and low background hum — plus enjoy Stereo, **5.1, or 7.1 surround sound** through compatible USB headsets and sound cards.
-- **Cloud Gaming & Any Dashboard:** Improved network and dashboard compatibility for **GodStix** and **NexusPlay** cloud gaming setups and improved compatibility across **Aurora, Omni360, FSD3**, and `480p` / `4:3` TVs. **GodStix red-ring reports after game launch are still under investigation in v5.2.0.**
+- **Cloud Gaming & Any Dashboard:** Improved network and dashboard compatibility for **GodStix** and **NexusPlay** cloud gaming setups and improved compatibility across **Aurora, Omni360, FSD3**, and `480p` / `4:3` TVs. **The GodStix Store works, but red-ring reports when starting a cloud game are still under investigation in v5.2.0.**
 - **More controllers just work:** The **PowerA 1427441-01** PS3 wireless receiver now supports vibration. Wired HORI, Sony and Nintendo controllers already connected when the console starts are detected without replugging, and the Manager now warns about a newer build even when the version number is still 5.2.0.
 
 ### Before You Start
