@@ -3811,11 +3811,16 @@ struct Cold24Target {
     u32   ctrlIdx;
     u32   port;
     int   depth;
+    bool  wired;   // true: mando HID por cable/dongle PS3; false: dongle 2.4GHz
 };
 
-static void ScanCold24GHzInHub(void* hubNode, u32 ctrlIdx, int depth, Cold24Target outTargets[2], int& outCount) {
-    if (!hubNode || outCount >= 2 || !g_drv.p_GetPortDeviceNode || !g_drv.p_GetDeviceDescriptor) return;
-    for (u32 port = 0u; port < 8u && outCount < 2; ++port) {
+static const int kColdHidMaxTargets = 4;
+
+static void ScanCold24GHzInHub(void* hubNode, u32 ctrlIdx, int depth,
+                               Cold24Target outTargets[kColdHidMaxTargets], int& outCount) {
+    if (!hubNode || outCount >= kColdHidMaxTargets || !g_drv.p_GetPortDeviceNode ||
+        !g_drv.p_GetDeviceDescriptor) return;
+    for (u32 port = 0u; port < 8u && outCount < kColdHidMaxTargets; ++port) {
         void* devNode = NULL;
         __try { devNode = g_drv.p_GetPortDeviceNode(hubNode, port); }
         __except (EXCEPTION_EXECUTE_HANDLER) { devNode = NULL; }
@@ -3838,11 +3843,14 @@ static void ScanCold24GHzInHub(void* hubNode, u32 ctrlIdx, int depth, Cold24Targ
         }
         const u16 vid = BT_LE16(dd->idVendor);
         const u16 pid = BT_LE16(dd->idProduct);
-        if (!UsbFilter_IsColdBoot24GHzAllowlisted(vid, pid)) continue;
+        const bool is24 = UsbFilter_IsColdBoot24GHzAllowlisted(vid, pid);
+        const bool isWired = !is24 && UsbFilter_IsColdBootHidControllerAllowlisted(vid, pid);
+        if (!is24 && !isWired) continue;
         // Nunca resetear un receptor que ya esta reclamado/funcionando.
         if (HidUsb_IsDevice(devNode) || HidUsb_HasActiveVidPid(vid, pid) ||
             UsbAudio_IsDevice(devNode) || devNode == BtGetActiveDevice()) {
-            LogInfo("[HID-COLD] Dongle 2.4GHz %04X:%04X (c=%u p=%u d=%d) ya activo; reset omitido.",
+            LogInfo("[HID-COLD] %s %04X:%04X (c=%u p=%u d=%d) ya activo; reset omitido.",
+                    isWired ? "Mando HID" : "Dongle 2.4GHz",
                     static_cast<unsigned>(vid), static_cast<unsigned>(pid),
                     static_cast<unsigned>(ctrlIdx), static_cast<unsigned>(port), depth);
             continue;
@@ -3854,7 +3862,9 @@ static void ScanCold24GHzInHub(void* hubNode, u32 ctrlIdx, int depth, Cold24Targ
         t.ctrlIdx = ctrlIdx;
         t.port = port;
         t.depth = depth;
-        LogInfo("[HID-COLD] Dongle 2.4GHz en frio detectado (c=%u p=%u d=%d VID=%04X:%04X) -> candidato a re-enumeracion.",
+        t.wired = isWired;
+        LogInfo("[HID-COLD] %s en frio detectado (c=%u p=%u d=%d VID=%04X:%04X) -> candidato a re-enumeracion.",
+                isWired ? "Mando HID" : "Dongle 2.4GHz",
                 static_cast<unsigned>(ctrlIdx), static_cast<unsigned>(port), depth,
                 static_cast<unsigned>(vid), static_cast<unsigned>(pid));
     }
@@ -3872,12 +3882,12 @@ static void ProbeAndResetColdBoot24GHzDonglesOnce() {
     if (!coldHold.AcquireWait(500u)) return;
 
     InterlockedExchange(&g_cold24GhzProbeDone, 1);
-    Cold24Target targets[2];
+    Cold24Target targets[kColdHidMaxTargets];
     memset(targets, 0, sizeof(targets));
     int count = 0;
     void* seenRoots[4];
     int seenCount = 0;
-    for (u32 c = 0u; c < 4u && count < 2; ++c) {
+    for (u32 c = 0u; c < 4u && count < kColdHidMaxTargets; ++c) {
         void* rh = NULL;
         __try { rh = g_drv.p_GetRootHubDeviceNode(c); }
         __except (EXCEPTION_EXECUTE_HANDLER) { rh = NULL; }
@@ -3894,7 +3904,8 @@ static void ProbeAndResetColdBoot24GHzDonglesOnce() {
         const Cold24Target& t = targets[i];
         if (t.node != NULL && !HidUsb_IsDevice(t.node) && !HidUsb_HasActiveVidPid(t.vid, t.pid)) {
             const bool ok = ResetDeviceSerialized(t.node);
-            LogInfo("[HID-COLD] Reset dongle 2.4GHz VID=0x%04X PID=0x%04X (c=%u p=%u d=%d) -> ok=%d",
+            LogInfo("[HID-COLD] Reset %s VID=0x%04X PID=0x%04X (c=%u p=%u d=%d) -> ok=%d",
+                    t.wired ? "mando HID" : "dongle 2.4GHz",
                     static_cast<unsigned>(t.vid), static_cast<unsigned>(t.pid),
                     static_cast<unsigned>(t.ctrlIdx), static_cast<unsigned>(t.port), t.depth,
                     ok ? 1 : 0);

@@ -4,6 +4,7 @@
 #include "manager_update.h"
 #include "i18n.h"
 #include "../src/anylink_ipc.h"
+#include "../src/build_id.h"
 
 #include <xtl.h>
 #include <winsockx.h>
@@ -1207,10 +1208,16 @@ static DWORD WINAPI StartupUpdateCheckThread(LPVOID /*param*/) {
         char verStr[32];
         verStr[0] = '\0';
         ParseKeyValueLine(manifest, "version", verStr, sizeof(verStr));
+        char buildStr[40];
+        buildStr[0] = '\0';
+        ParseKeyValueLine(manifest, "build", buildStr, sizeof(buildStr));
         const unsigned long remoteVer = LaunchIni_ParseSemVer(verStr);
-        const bool isNewer = LaunchIni_IsNewerVersion(
+        const bool newerVersion = LaunchIni_IsNewerVersion(
             remoteVer, ANYLINK_RELEASE_VERSION,
             g_startupPluginActive, g_startupPluginVersion);
+        const bool sameVersionNewRevision = LaunchIni_IsSameVersionNewRevision(
+            remoteVer, ANYLINK_RELEASE_VERSION, buildStr, ANYLINK_BUILD_ID);
+        const bool isNewer = newerVersion || sameVersionNewRevision;
 
         EnsureLock();
         EnterCriticalSection(&g_lock);
@@ -1218,10 +1225,16 @@ static DWORD WINAPI StartupUpdateCheckThread(LPVOID /*param*/) {
         _snprintf(g_startupUpd.remoteVersionText, sizeof(g_startupUpd.remoteVersionText) - 1u, "%s",
                   verStr[0] ? verStr : "?");
         g_startupUpd.remoteVersionText[sizeof(g_startupUpd.remoteVersionText) - 1u] = '\0';
+        _snprintf(g_startupUpd.remoteBuildText, sizeof(g_startupUpd.remoteBuildText) - 1u, "%s",
+                  buildStr[0] ? buildStr : "?");
+        g_startupUpd.remoteBuildText[sizeof(g_startupUpd.remoteBuildText) - 1u] = '\0';
         g_startupUpd.state = isNewer ? ANYLINK_STARTUP_UPD_AVAILABLE : ANYLINK_STARTUP_UPD_UP_TO_DATE;
         LeaveCriticalSection(&g_lock);
-        ManagerLog("[INSTALLER] Startup update check: local=%s remote=%s newer=%d",
-                   ANYLINK_RELEASE_VERSION_STR, verStr[0] ? verStr : "?", isNewer ? 1 : 0);
+        ManagerLog("[INSTALLER] Startup update check: local=%s build=%s remote=%s build=%s "
+                   "newer=%d sameVersionNewRevision=%d",
+                   ANYLINK_RELEASE_VERSION_STR, ANYLINK_BUILD_ID,
+                   verStr[0] ? verStr : "?", buildStr[0] ? buildStr : "?",
+                   isNewer ? 1 : 0, sameVersionNewRevision ? 1 : 0);
 
         // Auto-reparar portadas Aurora / nxeart en segundo plano si faltan o
         // tienen el formato DXT1 antiguo (v5.1 inicial), y sincronizar GameData.
@@ -1265,6 +1278,9 @@ void AnyLinkInstaller_Init() {
     _snprintf(g_startupUpd.currentVersionText, sizeof(g_startupUpd.currentVersionText) - 1u, "%s",
               ANYLINK_RELEASE_VERSION_STR);
     g_startupUpd.currentVersionText[sizeof(g_startupUpd.currentVersionText) - 1u] = '\0';
+    _snprintf(g_startupUpd.currentBuildText, sizeof(g_startupUpd.currentBuildText) - 1u, "%s",
+              ANYLINK_BUILD_ID);
+    g_startupUpd.currentBuildText[sizeof(g_startupUpd.currentBuildText) - 1u] = '\0';
     LeaveCriticalSection(&g_lock);
 }
 

@@ -6,6 +6,7 @@
 #include "xbox_hooks.h"
 #include "xinput_virtual.h"
 #include "guide_open_policy.h"
+#include "guide_hook_policy.h"
 #include "lang.h"
 
 #include <stdio.h>
@@ -17,8 +18,10 @@ volatile long g_inAnyLinkUi = 0;
 
 #include <xtl.h>
 #include "ampjack/xbox360/hud_360.h"
+#include "ampjack/xbox360/hud_visibility_policy.h"
 
 extern "C" {
+    DWORD __stdcall KeGetCurrentProcessType(VOID);
     VOID __cdecl XapiThreadStartup(VOID (__cdecl *StartRoutine)(VOID*), VOID* StartContext);
     DWORD __stdcall ExCreateThread(
         PHANDLE pHandle,
@@ -116,7 +119,8 @@ typedef DWORD   (*XamHudGetUserIndex_t)(void);
 static const wchar_t* const kReplacedLabel = L"AnyLink 360";
 
 // ---------------------------------------------------------------------------
-// Estado de hooks IAT en hud.xex (9 ordinales, solo IAT, fail-closed).
+// Estado de hooks. La IAT de hud.xex solo puede enganchar 714/745 (ver
+// guide_hook_policy.h); el renombrado usa un trampolin aparte sobre xam@855.
 // ---------------------------------------------------------------------------
 enum HookIdx {
     H_SCENE_CREATE = 0,
@@ -131,15 +135,27 @@ enum HookIdx {
     H_COUNT
 };
 
-static const u32 kHookOrdinals[H_COUNT] = {
-    855u, 857u, 858u, 867u, 863u, 802u, 714u, 745u, 421u
-};
-
 static IatHookRecord g_hooks[H_COUNT];
 static u32            g_origAddr[H_COUNT];
 static bool           g_hooksInstalled = false;
 static bool           g_lastInstallFailedLogged = false;
+static bool           g_iatHooksLogged = false;
 static DWORD          g_lastInstallTryMs = 0u;
+static bool           g_sceneTrampolineTried = false;
+static TrampolineHookRecord g_sceneCreateTrampoline;
+
+// Stub ejecutable .text de 32 words. InstallChainedTrampoline construye aqui el
+// trampolin a xam.xex@855; primer opcode unico para evitar ICF.
+static __declspec(naked) void Stub_GuideXuiSceneCreate() {
+    __emit(0x60000051); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
 
 // Estado UI / control.
 static XamShowMessageBoxUI_t g_pMsgBox = NULL;
@@ -204,7 +220,16 @@ static void PublishGreenVolHud(int row, int btVol, int usbVol, int micVol,
 
 static bool RunGreenVolumeOverlay(int initialRow) {
     if (!hud_is_ready()) {
-        LogInfo("[GUIDE] Overlay HUD verde Xbox no listo (VdSwap/stage); usando dialogo clasico de respaldo.");
+        struct hud_diag hd;
+        memset(&hd, 0, sizeof(hd));
+        hud_get_diag(&hd);
+        LogInfo("[GUIDE] Overlay HUD verde Xbox no listo; usando dialogo clasico de respaldo "
+                "(inited=%u mem=%u stage=%u hooked=%u sig_ok=%u draws=%u vis=%u ens=%u src=%u).",
+                static_cast<unsigned>(hd.inited), static_cast<unsigned>(hd.mem),
+                static_cast<unsigned>(hd.stage), static_cast<unsigned>(hd.hooked),
+                static_cast<unsigned>(hd.sig_ok), static_cast<unsigned>(hd.draws),
+                static_cast<unsigned>(hd.vis_draws), static_cast<unsigned>(hd.ens_draws),
+                static_cast<unsigned>(hd.src_control));
         return false;
     }
 
@@ -229,11 +254,44 @@ static bool RunGreenVolumeOverlay(int initialRow) {
     bool btMuted = (st.muted != 0u);
     bool usbMuted = (ust.muted != 0u);
     bool micMuted = (st.micMuted != 0u);
+    struct hud_diag diagBefore;
+    memset(&diagBefore, 0, sizeof(diagBefore));
+    hud_get_diag(&diagBefore);
 
     Xv_SetOverlayInputCapture(true);
     PublishGreenVolHud(row, btVol, usbVol, micVol, btMuted, usbMuted, micMuted);
-    LogInfo("[GUIDE] Barra verde Xbox abierta (fila=%d, BT=%d%%, USB=%d%%, MIC=%d%%).",
-            row, btVol, usbVol, micVol);
+    LogInfo("[GUIDE] Barra verde Xbox abierta (fila=%d, BT=%d%%, USB=%d%%, MIC=%d%%, draws=%u, "
+            "vis=%u, ens=%u, scan=%u/%u, src=%u).",
+            row, btVol, usbVol, micVol, static_cast<unsigned>(diagBefore.draws),
+            static_cast<unsigned>(diagBefore.vis_draws), static_cast<unsigned>(diagBefore.ens_draws),
+            static_cast<unsigned>(diagBefore.scan_agree), static_cast<unsigned>(diagBefore.scan_differ),
+            static_cast<unsigned>(diagBefore.src_control));
+
+    // No confiar en que "draws" signifique visible: verificar que el HUD haya
+    // pintado o reconocido la superficie de scan-out. Si no lo confirma, el
+    // dialogo nativo de volumen mantiene las opciones de sonido funcionales.
+    Sleep(280);
+    struct hud_diag diagProbe;
+    memset(&diagProbe, 0, sizeof(diagProbe));
+    hud_get_diag(&diagProbe);
+    if (!HudVisibilityPolicy_Confirmed(
+            diagBefore.pres_yes, diagBefore.pres_no, diagBefore.ens_draws, diagBefore.scan_agree,
+            diagProbe.pres_yes, diagProbe.pres_no, diagProbe.ens_draws, diagProbe.scan_agree)) {
+        LogInfo("[GUIDE] Overlay verde no confirmado en scan-out (vis=%u->%u, ens=%u->%u, "
+                "pres=%u/%u, scan=%u/%u, skips=%u, spitch=%u); usando dialogo clasico de respaldo.",
+                static_cast<unsigned>(diagBefore.vis_draws), static_cast<unsigned>(diagProbe.vis_draws),
+                static_cast<unsigned>(diagBefore.ens_draws), static_cast<unsigned>(diagProbe.ens_draws),
+                static_cast<unsigned>(diagProbe.pres_yes), static_cast<unsigned>(diagProbe.pres_no),
+                static_cast<unsigned>(diagProbe.scan_agree), static_cast<unsigned>(diagProbe.scan_differ),
+                static_cast<unsigned>(diagProbe.ens_skips), static_cast<unsigned>(diagProbe.scan_pitch));
+        hud_publish_overlay(NULL);
+        Xv_SetOverlayInputCapture(false);
+        return false;
+    }
+    LogInfo("[GUIDE] Overlay verde confirmado visible (vis=%u, ens=%u, pres=%u/%u, scan=%u/%u).",
+            static_cast<unsigned>(diagProbe.vis_draws), static_cast<unsigned>(diagProbe.ens_draws),
+            static_cast<unsigned>(diagProbe.pres_yes), static_cast<unsigned>(diagProbe.pres_no),
+            static_cast<unsigned>(diagProbe.scan_agree), static_cast<unsigned>(diagProbe.scan_differ));
 
     const DWORD startMs = AnyLink_NowMs();
     DWORD lastActivityMs = startMs;
@@ -391,8 +449,17 @@ static bool RunGreenVolumeOverlay(int initialRow) {
         Xv_SetOverlayInputCapture(false);
     }
 
-    LogInfo("[GUIDE] Barra verde Xbox cerrada (BT=%d%%, USB=%d%%, MIC=%d%%).",
-            btVol, usbVol, micVol);
+    struct hud_diag diagAfter;
+    memset(&diagAfter, 0, sizeof(diagAfter));
+    hud_get_diag(&diagAfter);
+    LogInfo("[GUIDE] Barra verde Xbox cerrada (BT=%d%%, USB=%d%%, MIC=%d%%, draws=%u->%u, delta=%u, "
+            "vis=%u->%u, ens=%u->%u, src=%u).",
+            btVol, usbVol, micVol,
+            static_cast<unsigned>(diagBefore.draws), static_cast<unsigned>(diagAfter.draws),
+            static_cast<unsigned>(diagAfter.draws - diagBefore.draws),
+            static_cast<unsigned>(diagBefore.vis_draws), static_cast<unsigned>(diagAfter.vis_draws),
+            static_cast<unsigned>(diagBefore.ens_draws), static_cast<unsigned>(diagAfter.ens_draws),
+            static_cast<unsigned>(diagAfter.src_control));
     return true;
 }
 
@@ -687,8 +754,9 @@ static void LogClickInterceptOnce(const char* sourceFn) {
 }
 
 static LPCWSTR SafeXuiControlGetText(void* hObj) {
-    if (!hObj || g_origAddr[H_XUI_SEND_MSG] == 0u ||
-        !IsMemoryAddressValid(reinterpret_cast<void*>(g_origAddr[H_XUI_SEND_MSG]))) {
+    XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(
+        ResolveModuleExport("xam.xex", 863u));
+    if (!hObj || !origFn) {
         return NULL;
     }
     XUIMessageSourceText_Min msgExt;
@@ -699,7 +767,6 @@ static LPCWSTR SafeXuiControlGetText(void* hObj) {
     msg.dwMessage = XUI_XM_GET_SOURCE_TEXT;
     msg.cbData = sizeof(msgExt);
     msg.pvData = &msgExt;
-    XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(g_origAddr[H_XUI_SEND_MSG]);
     if (SUCCEEDED(origFn(hObj, &msg)) && msgExt.szText && IsMemoryAddressValid(msgExt.szText)) {
         return msgExt.szText;
     }
@@ -707,8 +774,9 @@ static LPCWSTR SafeXuiControlGetText(void* hObj) {
 }
 
 static void SafeXuiControlSetText(void* hObj, LPCWSTR szText) {
-    if (!hObj || !szText || g_origAddr[H_XUI_SEND_MSG] == 0u ||
-        !IsMemoryAddressValid(reinterpret_cast<void*>(g_origAddr[H_XUI_SEND_MSG]))) {
+    XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(
+        ResolveModuleExport("xam.xex", 863u));
+    if (!hObj || !szText || !origFn) {
         return;
     }
     XUIMessageSourceText_Min msgExt;
@@ -721,7 +789,6 @@ static void SafeXuiControlSetText(void* hObj, LPCWSTR szText) {
     msg.dwMessage = XUI_XM_SET_SOURCE_TEXT;
     msg.cbData = sizeof(msgExt);
     msg.pvData = &msgExt;
-    XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(g_origAddr[H_XUI_SEND_MSG]);
     origFn(hObj, &msg);
 }
 
@@ -739,11 +806,11 @@ static void RenameWmcInSubtree(
     if (matchedCtrl || matchedElem) {
         RememberWmcElement(hNode);
         if (matchedCtrl) SafeXuiControlSetText(hNode, kReplacedLabel);
-        if (matchedElem && g_origAddr[H_XUI_SET_TEXT] != 0u &&
-            IsMemoryAddressValid(reinterpret_cast<void*>(g_origAddr[H_XUI_SET_TEXT]))) {
+        if (matchedElem) {
             XuiTextElementSetText_t origSetText =
-                reinterpret_cast<XuiTextElementSetText_t>(g_origAddr[H_XUI_SET_TEXT]);
-            origSetText(hNode, kReplacedLabel);
+                reinterpret_cast<XuiTextElementSetText_t>(
+                    ResolveModuleExport("xam.xex", 867u));
+            if (origSetText) origSetText(hNode, kReplacedLabel);
         }
         if (!g_loggedTreeRename) {
             g_loggedTreeRename = true;
@@ -786,8 +853,9 @@ static void WalkSceneForWmc(void* hScene) {
 }
 
 static int GetListSelectedItem(void* hListObj) {
-    if (g_origAddr[H_XUI_SEND_MSG] != 0u &&
-        IsMemoryAddressValid(reinterpret_cast<void*>(g_origAddr[H_XUI_SEND_MSG]))) {
+    XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(
+        ResolveModuleExport("xam.xex", 863u));
+    if (origFn) {
         XUIMessageGetCurSel_Min selData;
         memset(&selData, 0, sizeof(selData));
         selData.iItem = -1;
@@ -797,7 +865,6 @@ static int GetListSelectedItem(void* hListObj) {
         msg.dwMessage = XUI_XM_GET_CURSEL;
         msg.cbData = sizeof(selData);
         msg.pvData = &selData;
-        XuiSendMessage_t origFn = reinterpret_cast<XuiSendMessage_t>(g_origAddr[H_XUI_SEND_MSG]);
         if (SUCCEEDED(origFn(hListObj, &msg))) return selData.iItem;
     }
     return g_wmcCurrentSel;
@@ -936,7 +1003,8 @@ static HRESULT Hook_XuiSceneCreate(LPCWSTR szBasePath, LPCWSTR szScenePath, void
         hr = origFn(szBasePath, szScenePath, pvInitData, phScene);
     }
     if (InterlockedCompareExchange(&g_enabled, 0, 0) != 0 &&
-        SUCCEEDED(hr) && phScene && IsMemoryAddressValid(phScene) && *phScene != NULL) {
+        SUCCEEDED(hr) && KeGetCurrentProcessType() != 1u &&
+        phScene && IsMemoryAddressValid(phScene) && *phScene != NULL) {
         WalkSceneForWmc(*phScene);
     }
     return hr;
@@ -1179,33 +1247,28 @@ static void TryInstallHooks() {
         return;
     }
 
-    for (int i = 0; i < H_COUNT; ++i) {
-        if (g_hooks[i].active) continue;
-        void* detour = DetourForIndex(i);
+    for (u32 i = 0; i < kGuideHudIatOrdinalCount; ++i) {
+        const u32 ordinal = kGuideHudIatOrdinals[i];
+        const int idx = (ordinal == 714u) ? H_MSGBOX : H_MSGBOX_XUI;
+        if (g_hooks[idx].active) continue;
+        void* detour = DetourForIndex(idx);
         if (!detour) continue;
-        if (InstallChainedIatHook("hud.xex", "xam.xex", kHookOrdinals[i], detour, g_hooks[i])) {
-            g_origAddr[i] = g_hooks[i].originalTarget;
+        if (InstallChainedIatHook("hud.xex", "xam.xex", ordinal, detour, g_hooks[idx])) {
+            g_origAddr[idx] = g_hooks[idx].originalTarget;
         } else {
-            g_origAddr[i] = 0u;
+            g_origAddr[idx] = 0u;
         }
     }
-    int active = 0;
-    for (int i = 0; i < H_COUNT; ++i) {
-        if (g_hooks[i].active) ++active;
-    }
+    int active = (g_hooks[H_MSGBOX].active ? 1 : 0) + (g_hooks[H_MSGBOX_XUI].active ? 1 : 0);
     if (active > 0) {
         g_hooksInstalled = true;
-        LogInfo("[GUIDE] Hooks IAT hud.xex listos: %d/%d (714=%d 745=%d 421=%d rename=%d).",
-                active, static_cast<int>(H_COUNT),
-                g_hooks[H_MSGBOX].active ? 1 : 0,
-                g_hooks[H_MSGBOX_XUI].active ? 1 : 0,
-                g_hooks[H_LAUNCH_TITLE_EX].active ? 1 : 0,
-                (g_hooks[H_XUI_SET_TEXT].active ? 1 : 0) +
-                (g_hooks[H_XUI_SEND_MSG].active ? 1 : 0) +
-                (g_hooks[H_XUI_BUBBLE].active ? 1 : 0) +
-                (g_hooks[H_SCENE_CREATE].active ? 1 : 0) +
-                (g_hooks[H_SCENE_NAV_FIRST].active ? 1 : 0) +
-                (g_hooks[H_SCENE_NAV_FWD].active ? 1 : 0));
+        if (!g_iatHooksLogged) {
+            g_iatHooksLogged = true;
+            LogInfo("[GUIDE] Hooks IAT hud.xex listos: %d/%d (714=%d 745=%d; 855/857/858/867/863/802/421 intactos).",
+                    active, static_cast<int>(kGuideHudIatOrdinalCount),
+                    g_hooks[H_MSGBOX].active ? 1 : 0,
+                    g_hooks[H_MSGBOX_XUI].active ? 1 : 0);
+        }
         if (!g_hooks[H_MSGBOX].active && !g_hooks[H_MSGBOX_XUI].active) {
             LogInfo("[GUIDE] Aviso: hud.xex no importa 714/745 o su slot ya fue enlazado por otro plugin (fail-closed).");
         }
@@ -1213,9 +1276,36 @@ static void TryInstallHooks() {
         g_lastInstallFailedLogged = true;
         LogInfo("[GUIDE] hud.xex aun no importa los ordinales o hay hooks ajenos (fail-closed).");
     }
+
+    // Renombrado sin tocar la IAT de hud.xex: trampolin encadenado sobre
+    // xam.xex@855, instalado tras el asentamiento para convivir con Nova/FSD.
+    if (now >= GUIDE_TRAMPOLINE_SETTLE_MS && !g_sceneCreateTrampoline.active &&
+        !g_sceneTrampolineTried) {
+        void* target = ResolveModuleExport("xam.xex", GUIDE_SCENE_CREATE_ORDINAL);
+        if (target) {
+            g_sceneTrampolineTried = true;
+            g_origAddr[H_SCENE_CREATE] = reinterpret_cast<u32>(Stub_GuideXuiSceneCreate);
+            if (InstallChainedTrampoline(
+                    target,
+                    reinterpret_cast<void*>(Hook_XuiSceneCreate),
+                    reinterpret_cast<void*>(Stub_GuideXuiSceneCreate),
+                    32u,
+                    g_sceneCreateTrampoline)) {
+                LogInfo("[GUIDE] Trampoline xam.xex@855 instalado encadenado (stub .text=0x%08X); "
+                        "IAT hud.xex intacta para rename.",
+                        reinterpret_cast<u32>(Stub_GuideXuiSceneCreate));
+            } else {
+                g_origAddr[H_SCENE_CREATE] = 0u;
+                LogError("[GUIDE] Trampoline xam.xex@855 no instalado (fail-closed); el panel sigue por 745/714.");
+            }
+        }
+    }
 }
 
 static void UninstallHooks() {
+    if (g_sceneCreateTrampoline.active) RestoreChainedTrampoline(g_sceneCreateTrampoline);
+    memset(&g_sceneCreateTrampoline, 0, sizeof(g_sceneCreateTrampoline));
+    g_sceneTrampolineTried = false;
     for (int i = 0; i < H_COUNT; ++i) {
         if (g_hooks[i].active) RestoreChainedIatHook(g_hooks[i]);
         memset(&g_hooks[i], 0, sizeof(g_hooks[i]));
@@ -1223,6 +1313,7 @@ static void UninstallHooks() {
     }
     g_hooksInstalled = false;
     g_lastInstallFailedLogged = false;
+    g_iatHooksLogged = false;
     g_wmcElementObj = NULL;
     g_wmcParentObj = NULL;
     g_wmcGrandParentObj = NULL;
@@ -1938,7 +2029,10 @@ bool GuidePanel_Initialize() {
         g_enabled = 0;
         g_hooksInstalled = false;
         g_lastInstallFailedLogged = false;
+        g_iatHooksLogged = false;
         g_lastInstallTryMs = 0u;
+        g_sceneTrampolineTried = false;
+        memset(&g_sceneCreateTrampoline, 0, sizeof(g_sceneCreateTrampoline));
         g_cooldownUntilMs = 0u;
         g_lastWmcInterceptMs = 0;
         InterlockedExchange(&g_lastOpenTriggerMs, 0);
@@ -1994,11 +2088,11 @@ void GuidePanel_Shutdown() {
 void GuidePanel_Tick() {
     if (InterlockedCompareExchange(&g_inited, 0, 0) == 0) return;
     if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0) {
-        if (g_hooksInstalled) UninstallHooks();
+        if (g_hooksInstalled || g_sceneCreateTrampoline.active) UninstallHooks();
         return;
     }
     EnsureWorker();
-    if (!g_hooksInstalled) {
+    if (!g_hooksInstalled || !g_sceneCreateTrampoline.active) {
         TryInstallHooks();
     }
 }

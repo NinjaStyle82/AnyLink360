@@ -4772,7 +4772,13 @@ private:
                     break;
                 case CFG_INSTALLER:
                     label = MText(MT_INST_MENU_ITEM);
-                    badge = "v5.1 WIZARD";
+                    {
+                        static char wizardBadge[32];
+                        _snprintf(wizardBadge, sizeof(wizardBadge) - 1u, "v%s WIZARD",
+                                  ANYLINK_RELEASE_VERSION_STR);
+                        wizardBadge[sizeof(wizardBadge) - 1u] = '\0';
+                        badge = wizardBadge;
+                    }
                     break;
                 case CFG_UPDATE: {
                     label = "ACTUALIZAR (GITHUB)";
@@ -7664,8 +7670,18 @@ private:
             m_renderer.DrawTextFitted(W * 0.5f, my + 20.0f * u, mw - 40.0f * u, sc, sc * 0.75f,
                                       g_colLimeTop, MText(MT_INST_UPD_TITLE), TEXT_ALIGN_CENTER);
             char verLine[96];
-            _snprintf(verLine, sizeof(verLine) - 1u, "v%s  ->  v%s",
-                      info.currentVersionText, info.remoteVersionText);
+            const char* localRev = strrchr(info.currentBuildText, '+');
+            const char* remoteRev = strrchr(info.remoteBuildText, '+');
+            localRev = localRev ? (localRev + 1) : info.currentBuildText;
+            remoteRev = remoteRev ? (remoteRev + 1) : info.remoteBuildText;
+            if (info.currentBuildText[0] && info.remoteBuildText[0] && info.remoteBuildText[0] != '?') {
+                _snprintf(verLine, sizeof(verLine) - 1u, "v%s (%s)  ->  v%s (%s)",
+                          info.currentVersionText, localRev,
+                          info.remoteVersionText, remoteRev);
+            } else {
+                _snprintf(verLine, sizeof(verLine) - 1u, "v%s  ->  v%s",
+                          info.currentVersionText, info.remoteVersionText);
+            }
             verLine[sizeof(verLine) - 1u] = '\0';
             m_renderer.DrawTextFitted(W * 0.5f, my + 62.0f * u, mw - 40.0f * u, sc * 0.95f, sc * 0.75f,
                                       D3DCOLOR_ARGB(255, 255, 240, 140), verLine, TEXT_ALIGN_CENTER);

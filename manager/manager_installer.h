@@ -68,6 +68,8 @@ struct AnyLinkStartupUpdateInfo {
     unsigned long remoteVersion;
     char          remoteVersionText[32];
     char          currentVersionText[32];
+    char          remoteBuildText[32];
+    char          currentBuildText[32];
 };
 
 struct AnyLinkInstallerSnapshot {

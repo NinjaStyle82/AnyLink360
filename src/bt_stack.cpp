@@ -1340,15 +1340,27 @@ void BtStack::OnHciEvent(const u8* evt, u16 len) {
                 const bool canAccept = (m_aclHandle == 0u) ||
                                        ((inPeripheral || inCod == 0u) && BtHid_HasFreeSlot());
                 if (canAccept) {
-                    // Si estabamos paginando JUSTO a este dispositivo (audio o
-                    // HID), cancelar el page saliente: ya esta iniciando la
-                    // conexion. Evita el bucle "Page Timeout 0x04".
-                    const bool samePending =
-                        (m_hidPendingConnect && memcmp(&evt[2], m_hidPendingTarget.bdAddr, 6) == 0) ||
-                        (m_state == BT_CONN_ACL_PENDING && memcmp(&evt[2], m_target.bdAddr, 6) == 0);
-                    if (samePending) {
-                        m_transport.sendHciCmd(HCI_OP_CREATE_CONNECTION_CANCEL, &evt[2], 6);
-                        LogInfo("[BT-ACL] Conexion entrante: page saliente cancelado.");
+                    // Si el mismo dispositivo intenta reconectarse, debe poder
+                    // entrar aunque haya un page saliente pendiente. Cancelar
+                    // cualquier page en curso (aunque sea a otro equipo): la
+                    // conexion que inicia el dispositivo tiene prioridad.
+                    bool outgoingPage = false;
+                    if (m_hidPendingConnect) {
+                        m_transport.sendHciCmd(HCI_OP_CREATE_CONNECTION_CANCEL,
+                                               m_hidPendingTarget.bdAddr, 6);
+                        m_hidPendingConnect = false;
+                        m_hidPendingMs = 0u;
+                        outgoingPage = true;
+                    }
+                    if (m_state == BT_CONN_ACL_PENDING) {
+                        m_transport.sendHciCmd(HCI_OP_CREATE_CONNECTION_CANCEL,
+                                               m_target.bdAddr, 6);
+                        m_state = BT_CONN_IDLE;
+                        outgoingPage = true;
+                    }
+                    if (outgoingPage) {
+                        LogInfo("[BT-ACL] Conexion entrante: page saliente cancelado; "
+                                "se acepta la conexion iniciada por el dispositivo.");
                     }
                     memcpy(m_pendingInAddr, &evt[2], 6);
                     m_pendingInCod = inCod;

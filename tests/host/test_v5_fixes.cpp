@@ -18,6 +18,14 @@
 #include "src/launch_ini_editor.h"
 #include "src/logger.h"
 #include "src/config_store.h"
+#include "src/guide_hook_policy.h"
+#include "src/config_save_policy.h"
+#include "src/ampjack/xbox360/hud_fetch_policy.h"
+#include "src/ampjack/xbox360/hud_visibility_policy.h"
+#include "src/ampjack/xbox360/hud_scanout_policy.h"
+#include "src/enet_nic_policy.h"
+#include "src/xbox_hook_policy.h"
+#include "src/bt_audio_reconnect_policy.h"
 #include "src/ampjack/core/gip_rsa.h"
 #include "rsa_v1_vector.h"
 #include <ctype.h>
@@ -409,6 +417,19 @@ static void TestColdBootAllowlistAndAicSemi() {
     ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x2357u, 0x0604u), "Allowlist rejects BT dongle 2357:0604");
     ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x054Cu, 0x09CCu), "Allowlist rejects Sony DS4 054C:09CC");
     ck(!UsbFilter_IsColdBoot24GHzAllowlisted(0x1234u, 0x5678u), "Allowlist rejects unknown VID:PID");
+    // #56: mandos HID ya conectados al arrancar (cable/dongle PS3) tambien
+    // pueden re-enumerarse en frio; nunca Microsoft ni dispositivos ajenos.
+    ck(UsbFilter_IsColdBootHidControllerAllowlisted(0x0F0Du, 0x000Au) &&
+       UsbFilter_IsColdBootHidControllerAllowlisted(0x054Cu, 0x05C4u) &&
+       UsbFilter_IsColdBootHidControllerAllowlisted(0x054Cu, 0x09CCu) &&
+       UsbFilter_IsColdBootHidControllerAllowlisted(0x057Eu, 0x2009u) &&
+       UsbFilter_IsColdBootHidControllerAllowlisted(0x20D6u, 0x576Du),
+       "#56 cold HID allowlist accepts Hori, DS4, Switch Pro and PowerA PS3 dongle");
+    ck(!UsbFilter_IsColdBootHidControllerAllowlisted(0x045Eu, 0x028Eu) &&
+       !UsbFilter_IsColdBootHidControllerAllowlisted(0x045Eu, 0x02D1u) &&
+       !UsbFilter_IsColdBootHidControllerAllowlisted(0x2357u, 0x0604u) &&
+       !UsbFilter_IsColdBootHidControllerAllowlisted(0x1234u, 0x5678u),
+       "#56 cold HID allowlist rejects Microsoft, BT dongle and unknown devices");
 
     ck(UsbFilter_IsAicSemiStorage(0x368Bu, 0x8D81u, 0x08u), "#38 AICSemi 368B:8D81 storage detected");
     ck(UsbFilter_IsAicSemiStorage(0xA69Cu, 0x5721u, 0x08u), "#38 AICSemi A69C:5721 storage detected");
@@ -1173,6 +1194,129 @@ static void TestLaunchIniEditorAndSmartHackDetection() {
        "IsNewerVersion detecta versiones nuevas de Manager o plugin sin falsos positivos");
 }
 
+static void TestV51GuideHudDebounceEnetFixes() {
+    // #58: la IAT de hud.xex solo puede contener 714/745. Los ordinales que
+    // usa Nova/Aurora/FSD para el HUD deben quedar intactos.
+    ck(kGuideHudIatOrdinalCount == 2u && kGuideHudIatOrdinals[0] == 714u &&
+       kGuideHudIatOrdinals[1] == 745u,
+       "#58 lista IAT hud.xex contiene exactamente {714,745}");
+    const uint32_t forbidden[] = { 855u, 857u, 858u, 867u, 863u, 802u, 421u };
+    for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
+        ck(!GuideHookPolicy_IsHudIatOrdinal(forbidden[i]),
+           "#58 ordinal de hud.xex prohibido en la IAT");
+    }
+    ck(GUIDE_SCENE_CREATE_ORDINAL == 855u && GUIDE_TRAMPOLINE_SETTLE_MS >= 15000u,
+       "#58 rename usa trampolin xam@855 tras el asentamiento");
+    ck(XboxIatHookPolicy::IsIndirectThunk(reinterpret_cast<const void*>(1)) &&
+       !XboxIatHookPolicy::IsIndirectThunk(0) &&
+       XboxIatHookPolicy::ShouldPatchIndirectSlot(true, false) &&
+       !XboxIatHookPolicy::ShouldPatchIndirectSlot(true, true) &&
+       !XboxIatHookPolicy::ShouldPatchThunk(true, false) &&
+       XboxIatHookPolicy::ShouldPatchThunk(false, false) &&
+       !XboxIatHookPolicy::ShouldPatchThunk(false, true),
+       "#58 thunk indirecto lwz solo parchea su slot, nunca WriteJump16");
+
+    // Panel verde: debounce de 800 ms de cambios interactivos de config.ini.
+    uint32_t last = 0u;
+    ck(ConfigSaveDebouncePolicy::Observe(true, 1000u, last) && last == 1000u,
+       "debounce config: primer cambio registra 1000 ms");
+    ck(!ConfigSaveDebouncePolicy::Due(false, last, 1799u) &&
+       ConfigSaveDebouncePolicy::Due(false, last, 1800u),
+       "debounce config: guarda exactamente a los 800 ms del ultimo cambio");
+    ck(ConfigSaveDebouncePolicy::Observe(true, 1500u, last) && last == 1500u &&
+       !ConfigSaveDebouncePolicy::Due(false, last, 2200u) &&
+       ConfigSaveDebouncePolicy::Due(false, last, 2300u),
+       "debounce config: cada cambio reinicia la espera");
+    ck(ConfigSaveDebouncePolicy::Due(true, 0u, 9999u),
+       "debounce config: needSaveNow guarda inmediato");
+    ck(ConfigSaveDebouncePolicy::HasPending(true, 0u) &&
+       ConfigSaveDebouncePolicy::HasPending(false, 500u) &&
+       !ConfigSaveDebouncePolicy::HasPending(false, 0u),
+       "debounce config: detecta peticion pendiente al apagar");
+
+    // #58 HUD: no envenenar g_pic con fetch sin decodificacion valida.
+    ck(HudFetchPolicy_CanTakeOwn(1u, 2u, 1),
+       "HUD g_pic acepta fetch propio con decode_fetch SK_NONE");
+    ck(!HudFetchPolicy_CanTakeOwn(1u, 2u, 0),
+       "HUD g_pic rechaza fetch con base 0 / decode fallido");
+    ck(!HudFetchPolicy_CanTakeOwn(0u, 2u, 1) &&
+       !HudFetchPolicy_CanTakeOwn(1u, 3u, 1),
+       "HUD g_pic exige info[0]!=0 y tipo/fetch 2");
+    {
+        ck(!HudVisibilityPolicy_Confirmed(0, 0, 0, 0, 0, 0, 0, 0),
+           "HUD overlay: draws sin scan-out no confirma visibilidad");
+        ck(HudVisibilityPolicy_Confirmed(0, 0, 0, 0, 1, 0, 0, 0),
+           "HUD overlay: pres_yes confirma panel en scan-out");
+        ck(HudVisibilityPolicy_Confirmed(0, 0, 0, 0, 0, 0, 1, 0),
+           "HUD overlay: ens_draw confirma redibujo en scan-out");
+        ck(HudVisibilityPolicy_Confirmed(0, 0, 0, 0, 0, 0, 0, 1),
+           "HUD overlay: swap que coincide con scan-out confirma");
+    }
+    ck(HudScanoutPolicy_GpuBase(0x1E308000u, 1280u, 1280u) == 0xFE308000u &&
+       HudScanoutPolicy_GpuBase(0x1F913000u, 640u, 640u) == 0xFF913000u,
+       "HUD scan-out usa alias GPU 0xE0000000+phys con pitch coincidente");
+    ck(HudScanoutPolicy_GpuBase(0x1E308000u, 1280u, 640u) == 0u &&
+       HudScanoutPolicy_GpuBase(0u, 640u, 640u) == 0u &&
+       HudScanoutPolicy_GpuBase(0x1E308001u, 640u, 640u) == 0u &&
+       HudScanoutPolicy_GpuBase(0x20000000u, 640u, 640u) == 0u,
+       "HUD scan-out rechaza pitch, direccion o alineacion invalidos");
+
+    // #59 NIC: longitud de XNET_OPT_NODE_ID y escaneo de todos los usuarios.
+    ck(EnetNicPolicy::kNodeIdOption == 0x2F00u && EnetNicPolicy::kNodeIdLength == 6u,
+       "#59 NicDoGetOpt 0x2F00 devuelve longitud 6 de CEnetAddr");
+    ck(EnetNicPolicy::IsStandardRetailUser(true, true) &&
+       !EnetNicPolicy::IsStandardRetailUser(true, false) &&
+       !EnetNicPolicy::IsStandardRetailUser(false, true),
+       "#59 solo usuarios retail validos con filtro estandar");
+    ck(EnetNicPolicy::ShouldContinueExistingUserScan(0u, 16u) &&
+       EnetNicPolicy::ShouldContinueExistingUserScan(1u, 16u) &&
+       !EnetNicPolicy::ShouldContinueExistingUserScan(16u, 16u),
+       "#59 AttachExistingRetailTitleUser no se corta en el primer usuario");
+}
+
+static void TestV51PowerAAndManagerRevision() {
+    // #60: el dongle RF PS3 PowerA (20D6:576D) mantiene el decoder generico
+    // pero usa el output report PS3 para LEDs/motores.
+    ck(Hid_UsesPs3OutputProtocol(0x20D6u, 0x576Du, HID_FAMILY_GENERIC),
+       "#60 PowerA 20D6:576D usa salida PS3 sin cambiar su decoder de entrada");
+    ck(Hid_UsesPs3OutputProtocol(0x054Cu, 0x0268u, HID_FAMILY_PS3) &&
+       !Hid_UsesPs3OutputProtocol(0x20D6u, 0x576Eu, HID_FAMILY_GENERIC),
+       "#60 salida PS3 se conserva para familia PS3 y no se generaliza a otros VID/PID");
+    ck(Hid_DetectFamily(0x20D6u, 0x576Du) == HID_FAMILY_GENERIC,
+       "#60 perfil de entrada PowerA 20D6:576D sigue siendo generico");
+
+    // Manager: una revision nueva de la misma version tambien avisa.
+    ck(LaunchIni_IsSameVersionNewRevision(
+           0x00050100u, 0x00050100u,
+           "20261222-1200+aaaaaaaa", "20261222-1155+05bd9fff"),
+       "Manager avisa por build distinto de la misma version 5.1.0");
+    ck(!LaunchIni_IsSameVersionNewRevision(
+           0x00050100u, 0x00050100u,
+           "20261222-1155+05bd9fff", "20261222-1155+05bd9fff"),
+       "Manager no avisa si version y build remotos son iguales");
+    ck(!LaunchIni_IsSameVersionNewRevision(
+           0x00050101u, 0x00050100u,
+           "20261222-1200+aaaaaaaa", "20261222-1155+05bd9fff") &&
+       !LaunchIni_IsSameVersionNewRevision(
+           0x00050100u, 0x00050100u, "", "20261222-1155+05bd9fff") &&
+         !LaunchIni_IsSameVersionNewRevision(
+             0x00050100u, 0x00050100u, "20261222-1200+aaaaaaaa", ""),
+       "Manager revision no avisa por version distinta ni builds ausentes");
+    // Audio BT: si lastDeviceAddress apunta a un altavoz apagado, rotar a los
+    // demas dispositivos de audio guardados en vez de quedarse en el primero.
+    const bool audioMix[] = { true, false, true, true };
+    ck(BtAudioReconnectPolicy_NextIndex(audioMix, 4, -1) == 0,
+       "BT audio auto-reconnect empieza por indice 0 si no hay preferido");
+    ck(BtAudioReconnectPolicy_NextIndex(audioMix, 4, 0) == 2 &&
+       BtAudioReconnectPolicy_NextIndex(audioMix, 4, 2) == 3 &&
+       BtAudioReconnectPolicy_NextIndex(audioMix, 4, 3) == 0,
+       "BT audio auto-reconnect rota entre todos los audios guardados");
+    ck(BtAudioReconnectPolicy_NextIndex(audioMix, 4, 1) == 2 &&
+       BtAudioReconnectPolicy_NextIndex(audioMix, 4, 99) == 0 &&
+       BtAudioReconnectPolicy_NextIndex(audioMix, 0, 0) == -1,
+       "BT audio auto-reconnect salta HID y soporta cursor inicial/invalido");
+}
+
 int main() {
     TestShanWan0575VsDs3();
     TestDs4OgXboxStartAndGuide();
@@ -1187,6 +1331,8 @@ int main() {
     TestEasySmxFlydigiSwapAndSwitchPro();
     TestGuidePanelTranslations();
     TestLaunchIniEditorAndSmartHackDetection();
+    TestV51GuideHudDebounceEnetFixes();
+    TestV51PowerAAndManagerRevision();
     printf("test_v5_fixes: checks=%d fails=%d\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

@@ -67,6 +67,8 @@ typedef void *HANDLE; /* tests/test_panel.c: no kernel; pExeModule stays NULL (t
 #include "detour.h"
 #include "hud_360.h"
 #include "hud_panel.h"
+#include "hud_fetch_policy.h"
+#include "hud_scanout_policy.h"
 
 #ifndef HUD_HOST_TEST
 #define BARRIER() __lwsync()
@@ -409,6 +411,7 @@ static volatile u32 g_thr_active;   /* the draw thread is working (not waiting) 
 static volatile u32 g_poll_active;  /* hud_poll is working */
 #define D1GRPH_CONTROL 0x7FC86104
 #define D1GRPH_PRIMARY_SURFACE_ADDRESS 0x7FC86110
+#define D1GRPH_PITCH 0x7FC86120
 #define KTHREAD_PRIORITY 0x70
 #define KTHREAD_BASE 0xb9          /* the thread's base priority */
 #define KTHREAD_PRIORITY_BASE 0xc9 /* the process's (KeSetBasePriorityThread adds to it) */
@@ -1475,6 +1478,15 @@ static u32 scan_now(void)
 #endif
 }
 
+static u32 scan_pitch_now(void)
+{
+#ifndef HUD_HOST_TEST
+	return *(volatile u32 *)D1GRPH_PITCH & 0x3fffu;
+#else
+	return 0u;
+#endif
+}
+
 /* the title's recent front buffers (distinct bases), with their layouts: ensure draws into
  * the scan-out only when it is one of these */
 struct front {
@@ -1508,7 +1520,9 @@ static void front_of(struct pending *p)
 	u32 f[6], src = g_xh.src, sva;
 
 	p->src = FS_NONE;
-	if (p->r.info[0] && (p->r.fetch[0] & 3) == 2) {
+	if (p->r.info[0] && (p->r.fetch[0] & 3) == 2 &&
+	    HudFetchPolicy_CanTakeOwn(p->r.info[0], p->r.fetch[0],
+				      decode_fetch(p->r.fetch, &fb, 0) == SK_NONE)) {
 		p->src = FS_OWN;
 		for (int i = 0; i < 6; i++)
 			g_pic[i] = p->r.fetch[i];
@@ -1859,6 +1873,11 @@ void hud_publish_overlay(const struct hud_state *s)
 		return;
 	}
 	g_overlay_active = 1;
+	/* Forzar un canvas/blit limpio al reabrir, aunque los valores sean los
+	 * mismos que la ultima vez. Sin esto, una reapertura tras cambiar de
+	 * titulo podia reutilizar drawn_pa con un genero que ya no correspondia. */
+	g_canvas_valid = 0;
+	for (int i = 0; i < 4; i++) g_drawn_pa[i] = 0;
 	BARRIER();
 	g_pub.seq++;
 	BARRIER();
@@ -1876,6 +1895,35 @@ void hud_publish_overlay(const struct hud_state *s)
 int hud_is_ready(void)
 {
 	return (g_inited && g_mem && g_stage >= 3 && g_xh.hooked == HK_INSTALLED && g_xh.sig_ok == 1) ? 1 : 0;
+}
+
+void hud_get_diag(struct hud_diag *out)
+{
+	if (!out) return;
+	memset(out, 0, sizeof(*out));
+	out->inited = g_inited ? 1u : 0u;
+	out->mem = g_mem ? 1u : 0u;
+	out->stage = g_stage;
+	out->hooked = g_xh.hooked;
+	out->sig_ok = g_xh.sig_ok;
+	out->draws = g_xh.draws;
+	out->vis_draws = g_xh.vis_draws;
+	out->ens_draws = g_xh.ens_draws;
+	out->ens_checks = g_xh.ens_checks;
+	out->ens_skips = g_xh.ens_skips;
+	out->skip_title = g_xh.skip_title;
+	out->skip_format = g_xh.skip_format;
+	out->skip_alias = g_xh.skip_alias;
+	out->skip_canvas = g_xh.skip_canvas;
+	out->scan_agree = g_xh.scan_agree;
+	out->scan_differ = g_xh.scan_differ;
+	out->d_base = g_xh.d_base;
+	out->d_width = g_xh.d_width;
+	out->d_height = g_xh.d_height;
+	out->src_control = g_xh.src;
+	out->pres_yes = g_xh.pres_yes;
+	out->pres_no = g_xh.pres_no;
+	out->scan_pitch = scan_pitch_now();
 }
 
 void hud_init(void)
@@ -1971,6 +2019,49 @@ static void ensure_scanout(const struct hud_state *s)
 			}
 			return;
 		}
+	/* Camino seguro solo para el overlay verde: si el scan-out actual no es
+	 * uno de los front buffers conocidos (Aurora con info[0]=0), construir un
+	 * fetch con la geometria valida de g_pic y la base GPU del scan-out. El
+	 * alias es el mismo 0xE0000000+phys de los fetch normales, no el CPU VA
+	 * de xbdm; el pitch debe coincidir o no se toca nada. */
+	if (g_overlay_active && g_pic_valid && g_pic_title == cur_title()) {
+		struct fb gf;
+
+		if (decode_fetch(g_pic, &gf, 0) == SK_NONE) {
+			const u32 gpuBase = HudScanoutPolicy_GpuBase(pa, gf.pitch, scan_pitch_now());
+
+			if (gpuBase) {
+				u32 t = ticks();
+				int r;
+
+				memset(&e, 0, sizeof(e));
+				e.r.title = g_pic_title;
+				for (int j = 0; j < 6; j++)
+					e.r.fetch[j] = g_pic[j];
+				e.r.fetch[1] = (g_pic[1] & 0xfff) | gpuBase;
+				r = draw(&e, s, true);
+				if (r == DR_INTACT) {
+					g_xh.pres_yes++;
+					g_win_py++;
+					g_present_tb = t;
+				} else if (r == DR_DREW) {
+					u32 gap = (ticks() - g_present_tb) / TB_PER_US;
+
+					g_xh.pres_no++;
+					g_win_pn++;
+					trace_ev(TK_ENSURE, gap, pa);
+					if (g_present_tb && gap < 1000000) {
+						g_xh.gap_last_us = gap;
+						if (gap > g_xh.gap_max_us)
+							g_xh.gap_max_us = gap;
+					}
+					g_present_tb = ticks();
+				}
+				if (r == DR_INTACT || r == DR_DREW)
+					return;
+			}
+		}
+	}
 	g_xh.ens_skips++;
 }
 

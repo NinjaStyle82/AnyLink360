@@ -301,6 +301,14 @@ u8 Hid_DetectFamily(u16 vid, u16 pid) {
     return p.family;
 }
 
+bool Hid_UsesPs3OutputProtocol(u16 vid, u16 pid, u8 family) {
+    if (family == HID_FAMILY_PS3) return true;
+    // PowerA 1427441-01 Wireless Controller for PlayStation 3: el dongle RF
+    // 2.4GHz (20D6:576D) se enumera como HID generico y sus botones funcionan,
+    // pero el motor solo responde al output report PS3 0x01.
+    return vid == 0x20D6u && pid == 0x576Du;
+}
+
 const char* Hid_FamilyName(u8 family) {
     switch (family) {
         case HID_FAMILY_PS3:        return "PS3";

@@ -244,6 +244,12 @@ bool Hid_IsKnownGipController(u16 vid, u16 pid);
 // Solo se usa para interfaces HID; el mando 360 real sigue siendo nativo.
 bool Hid_IsXbox360HidPad(u16 vid, u16 pid);
 u8 Hid_DetectFamily(u16 vid, u16 pid);
+
+// Salida LED/rumble compatible PS3 (SET_REPORT 0x01, 48 bytes). Ademas de la
+// familia PS3, el dongle RF PowerA 1427441-01 (20D6:576D) responde a ese
+// protocolo aunque su entrada se decodifique con el perfil generico.
+bool Hid_UsesPs3OutputProtocol(u16 vid, u16 pid, u8 family);
+
 const char* Hid_FamilyName(u8 family);
 const char* Hid_BrandName(u8 brand);
 const char* Hid_ModelName(u8 model);

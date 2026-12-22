@@ -1,4 +1,5 @@
 #include "xbox_hooks.h"
+#include "xbox_hook_policy.h"
 #include "config_store.h"
 #include "logger.h"
 #include "compat.h"
@@ -631,14 +632,22 @@ bool InstallChainedIatHook(
                     u32 decoded = 0;
                     u32* indirectSlot = NULL;
                     if (DecodePowerPCThunkTarget(recAddr, decoded, &indirectSlot) && decoded == targetAddr) {
-                        if (indirectSlot != NULL && !outRecord.hasIatSlot) {
-                            outRecord.iatSlot = indirectSlot;
-                            outRecord.originalIatValue = *indirectSlot;
-                            outRecord.hasIatSlot = true;
+                        if (XboxIatHookPolicy::IsIndirectThunk(indirectSlot)) {
+                            // Thunk indirecto lwz: el slot es la unica fuente de
+                            // verdad. Nunca reescribir las instrucciones del
+                            // thunk con WriteJump16; si el slot ya se parcheo,
+                            // no hay nada mas que hacer con esta entrada.
+                            if (XboxIatHookPolicy::ShouldPatchIndirectSlot(true, outRecord.hasIatSlot)) {
+                                outRecord.iatSlot = indirectSlot;
+                                outRecord.originalIatValue = *indirectSlot;
+                                outRecord.hasIatSlot = true;
 
-                            *indirectSlot = detourAddr;
-                            FlushPowerPCCache(indirectSlot, sizeof(u32));
-                        } else if (!outRecord.hasThunkPatch) {
+                                *indirectSlot = detourAddr;
+                                FlushPowerPCCache(indirectSlot, sizeof(u32));
+                            }
+                            continue;
+                        }
+                        if (XboxIatHookPolicy::ShouldPatchThunk(false, outRecord.hasThunkPatch)) {
                             outRecord.thunkAddress = recAddr;
                             for (int i = 0; i < 4; ++i) {
                                 outRecord.originalThunkBytes[i] = recAddr[i];

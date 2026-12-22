@@ -1104,7 +1104,7 @@ static bool RunInitSequence(HidUsbSlot& s) {
         s.switchHsState = SW_HS_WAIT_INIT;
         const DWORD hsNow = AnyLink_NowMs();
         s.switchHsMs = hsNow ? hsNow : 1u;
-    } else if (s.info.family == HID_FAMILY_PS3) {
+    } else if (Hid_UsesPs3OutputProtocol(s.vid, s.pid, s.info.family)) {
         static const u8 kDs3Handshake[4] = { 0x42u, 0x0Cu, 0x00u, 0x00u };
         memcpy(s.ctrlData, kDs3Handshake, sizeof(kDs3Handshake));
         bool ok = CtrlTransfer(s, 0x21u, 0x09u, 0x03F4u, s.ifNum, 4u, s.ctrlData, 900);

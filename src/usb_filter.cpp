@@ -55,6 +55,41 @@ bool UsbFilter_IsColdBoot24GHzAllowlisted(u16 vid, u16 pid) {
     return false;
 }
 
+bool UsbFilter_IsColdBootHidControllerAllowlisted(u16 vid, u16 pid) {
+    if (vid == 0x045Eu) return false; // Microsoft: nativo XInput/GIP, nunca resetear
+    if (vid == 0x2357u) return false; // dongle Bluetooth
+    switch (vid) {
+        case 0x054Cu: // Sony PS3/DS4/DualSense por cable
+            return pid == 0x0268u || pid == 0x05C4u || pid == 0x09CCu ||
+                   pid == 0x0CE6u || pid == 0x0DF2u;
+        case 0x057Eu: // Nintendo Switch Pro / Joy-Con por cable
+            return pid == 0x2009u || pid == 0x2006u || pid == 0x2007u ||
+                   pid == 0x0330u || pid == 0x0337u;
+        case 0x28DEu: // Valve Steam Controller por cable
+            return pid == 0x1102u;
+        case 0x0F0Du: // Hori (incluye HORI PAD 3 TURBO)
+        case 0x20D6u: // PowerA (incluye dongle RF PS3 20D6:576D, #60)
+        case 0x24C6u: // PowerA alternativo
+        case 0x2DC8u: // 8BitDo
+        case 0x2563u: // Brook / ShanWan
+        case 0x0E6Fu: // PDP
+        case 0x0738u: // Mad Catz
+        case 0x1532u: // Razer
+        case 0x20BCu: // EasySMX / BETOP
+        case 0x11C1u: // EasySMX
+        case 0x2F24u: // EasySMX / terceros
+        case 0x37D7u: // Flydigi V2
+        case 0x0C12u: // ZeroPlus / Brook
+        case 0x0925u: // adaptadores PS1/PS2
+        case 0x0810u: // adaptadores PS1/PS2
+        case 0x0E8Fu: // GreenAsia PS1/PS2
+        case 0x1BADu: // mandos Xbox de terceros
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool UsbFilter_IsAicSemiStorage(u16 vid, u16 pid, u8 devClass) {
     // AIC8800D80 / AICSemi combos que enumeran como unidad CD-ROM/Mass Storage
     // antes de un mode-switch de PC (issue #38).

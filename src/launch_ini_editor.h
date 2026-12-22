@@ -190,13 +190,26 @@ inline unsigned long LaunchIni_ParseSemVer(const char* str) {
 }
 
 inline bool LaunchIni_IsNewerVersion(unsigned long remoteVer,
-                                     unsigned long localMgrVer,
-                                     bool pluginActive,
-                                     unsigned long localPluginVer) {
+                                        unsigned long localMgrVer,
+                                        bool pluginActive,
+                                        unsigned long localPluginVer) {
     if (remoteVer == 0u) return false;
     if (remoteVer > localMgrVer) return true;
     if (pluginActive && localPluginVer != 0u && remoteVer > localPluginVer) return true;
     return false;
+}
+
+// Nueva revision de la MISMA version (5.2.0 -> 5.2.0 con otro build=).
+// update.txt publica el build exacto (YYYYMMDD-HHMM+hash8); si difiere del
+// build del Manager actual, hay una actualizacion pendiente aunque la version
+// numerica sea identica.
+inline bool LaunchIni_IsSameVersionNewRevision(unsigned long remoteVer,
+                                               unsigned long localMgrVer,
+                                               const char* remoteBuild,
+                                               const char* localBuild) {
+    if (remoteVer == 0u || remoteVer != localMgrVer) return false;
+    if (!remoteBuild || !remoteBuild[0] || !localBuild || !localBuild[0]) return false;
+    return strcmp(remoteBuild, localBuild) != 0;
 }
 
 inline int LaunchIni_ParsePluginSlotKey(const char* key) {

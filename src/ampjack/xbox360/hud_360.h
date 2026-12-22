@@ -132,6 +132,18 @@ void hud_publish(const struct hud_state *s);
 void hud_publish_overlay(const struct hud_state *s);
 int  hud_is_ready(void);
 
+/* Diagnostico de solo lectura para los logs del panel raso (GUIDE). */
+struct hud_diag {
+	u32 inited, mem, stage, hooked, sig_ok, draws;
+	u32 vis_draws, ens_draws, ens_checks, ens_skips;
+	u32 skip_title, skip_format, skip_alias, skip_canvas;
+	u32 scan_agree, scan_differ, d_base, d_width, d_height;
+	u32 src_control;
+	u32 pres_yes, pres_no;
+	u32 scan_pitch;
+};
+void hud_get_diag(struct hud_diag *out);
+
 /* driver thread, once at start-up (installs nothing by itself; gated and delayed like the
  * other hooks) */
 void hud_init(void);

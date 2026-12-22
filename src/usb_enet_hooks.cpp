@@ -5,6 +5,7 @@
 #include "usb_enet/UsbEnetChipset.h"
 #include "usb_enet_hooks.h"
 #include "usb_enet_logic.h"
+#include "enet_nic_policy.h"
 #include "../xbox_hooks.h"
 #include "../logger.h"
 
@@ -117,22 +118,36 @@ static void AttachExistingRetailTitleUser() {
     if (!MmIsAddressValid(reinterpret_cast<PVOID>(kKernelNicEmac17559))) return;
     PLIST_ENTRY Head = reinterpret_cast<PLIST_ENTRY>(kKernelNicEmac17559);
     if (!MmIsAddressValid(reinterpret_cast<PBYTE>(Head) + sizeof(LIST_ENTRY) - 1)) return;
-    PLIST_ENTRY Link = Head->Flink;
-    for (DWORD Index = 0; Link != Head && Index < 16; ++Index) {
-        if (Link == NULL || !MmIsAddressValid(Link) ||
-            !MmIsAddressValid(reinterpret_cast<PBYTE>(Link) + sizeof(LIST_ENTRY) - 1))
-            return;
-        PLIST_ENTRY Next = Link->Flink;
-        CNicUser* User = CONTAINING_RECORD(Link, CNicUser, NicBaseListEntry);
-        if (!IsPlausibleNicUser(User)) { Link = Next; continue; }
-        DWORD ReceiveFilter = User->OriginalAttachInfo.ReceiveFilterMask;
-        if (ReceiveFilter != XNET_STANDARD_RECEIVE_FILTER)
-            ReceiveFilter = User->AttachInfo.ReceiveFilterMask;
-        if (ReceiveFilter == XNET_STANDARD_RECEIVE_FILTER) {
-            EnsureUsbEnetUser(User, "retail-existing-title");
-            return;
+    // Re-escanear desde la cabeza despues de cada attach: adjuntar un usuario
+    // dispara NotifyLinkStateChanged() y ese callback de XNet puede crear o
+    // retirar CNicUsers. Guardar "Next" durante el callback dejaba un puntero
+    // obsoleto en la lista y era un posible UAF/RROD al crear el segundo user
+    // (netiso/cloud). Seguimos atendiendo a TODOS los usuarios retail, pero sin
+    // conservar enlaces de la lista entre iteraciones.
+    for (DWORD Pass = 0; Pass < 16; ++Pass) {
+        PLIST_ENTRY Link = Head->Flink;
+        CNicUser* Candidate = NULL;
+        for (DWORD Index = 0; Link != Head && Index < 32; ++Index) {
+            if (Link == NULL || !MmIsAddressValid(Link) ||
+                !MmIsAddressValid(reinterpret_cast<PBYTE>(Link) + sizeof(LIST_ENTRY) - 1))
+                return;
+            PLIST_ENTRY Next = Link->Flink;
+            CNicUser* User = CONTAINING_RECORD(Link, CNicUser, NicBaseListEntry);
+            if (IsPlausibleNicUser(User)) {
+                DWORD ReceiveFilter = User->OriginalAttachInfo.ReceiveFilterMask;
+                if (ReceiveFilter != XNET_STANDARD_RECEIVE_FILTER)
+                    ReceiveFilter = User->AttachInfo.ReceiveFilterMask;
+                if (EnetNicPolicy::IsStandardRetailUser(
+                        g_UsbEnet.IsUserAttached(User) == FALSE,
+                        ReceiveFilter == XNET_STANDARD_RECEIVE_FILTER)) {
+                    Candidate = User;
+                    break;
+                }
+            }
+            Link = Next;
         }
-        Link = Next;
+        if (Candidate == NULL) break;
+        if (!EnsureUsbEnetUser(Candidate, "retail-existing-title")) break;
     }
 }
 

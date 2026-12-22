@@ -15,6 +15,8 @@
 #include "remap.h"
 #include "usb_bt_driver.h"
 #include "config_store.h"
+#include "config_save_policy.h"
+#include "bt_audio_reconnect_policy.h"
 #include "compat.h"
 #include "audio_capture.h"
 #include "audio_pipeline.h"
@@ -187,6 +189,7 @@ volatile bool   g_running = true;
 volatile LONG   g_shuttingDown = 0;
 volatile LONG   g_ipcReady = 0;
 volatile LONG   g_saveConfigRequested = 0;
+volatile LONG   g_cfgSaveLastChangeMs = 0;
 volatile LONG   g_saveRemapRequested = 0;
 volatile LONG   g_manualAudioDisconnect = 0;
 volatile LONG   g_autoConnectReset = 0;
@@ -535,7 +538,16 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 _snprintf(lp, sizeof(lp), "%s\\AnyLink360.log", g_appsDir);
                 LogInit(lp);
             }
-            if (InterlockedExchange(&g_saveConfigRequested, 0) != 0 && g_cfgLockInit && g_appsDir[0] != '\0') {
+            const DWORD safeNow = AnyLink_NowMs();
+            const bool newSaveRequest = InterlockedExchange(&g_saveConfigRequested, 0) != 0;
+            uint32_t lastChange = static_cast<uint32_t>(
+                InterlockedCompareExchange(&g_cfgSaveLastChangeMs, 0, 0));
+            if (ConfigSaveDebouncePolicy::Observe(newSaveRequest, static_cast<uint32_t>(safeNow), lastChange)) {
+                InterlockedExchange(&g_cfgSaveLastChangeMs, static_cast<LONG>(lastChange));
+            }
+            if (g_cfgLockInit && g_appsDir[0] != '\0' &&
+                ConfigSaveDebouncePolicy::Due(false, lastChange, static_cast<uint32_t>(safeNow))) {
+                InterlockedExchange(&g_cfgSaveLastChangeMs, 0);
                 EnterCriticalSection(&g_cfgLock);
                 AnyLinkConfig snap = g_cfg;
                 LeaveCriticalSection(&g_cfgLock);
@@ -837,8 +849,18 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             }
         }
 
-        if ((needSaveNow || InterlockedExchange(&g_saveConfigRequested, 0) != 0) && g_cfgLockInit) {
-            InterlockedExchange(&g_saveConfigRequested, 0);
+        const bool newSaveRequest = InterlockedExchange(&g_saveConfigRequested, 0) != 0;
+        uint32_t lastSaveChange = static_cast<uint32_t>(
+            InterlockedCompareExchange(&g_cfgSaveLastChangeMs, 0, 0));
+        if (ConfigSaveDebouncePolicy::Observe(newSaveRequest,
+                                              static_cast<uint32_t>(loopNowTick),
+                                              lastSaveChange)) {
+            InterlockedExchange(&g_cfgSaveLastChangeMs, static_cast<LONG>(lastSaveChange));
+        }
+        if (g_cfgLockInit &&
+            ConfigSaveDebouncePolicy::Due(needSaveNow, lastSaveChange,
+                                          static_cast<uint32_t>(loopNowTick))) {
+            InterlockedExchange(&g_cfgSaveLastChangeMs, 0);
             EnterCriticalSection(&g_cfgLock);
             AnyLinkConfig snap = g_cfg;
             LeaveCriticalSection(&g_cfgLock);
@@ -857,6 +879,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         static int   s_autoFailCount = 0;
         static bool  s_autoInit = false;
         static bool  s_prevUsbAudioAttached = false;
+        static int   s_autoAudioCursor = -1;
 
         DetectedBtDevice dev;
         if (btDriver.ConsumeAdapterStateChanged(dev)) {
@@ -867,6 +890,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 s_autoFailCount = 0;
                 s_autoAttempts = 0;
                 s_nextAutoConnectMs = AnyLink_NowMs() + 5000u;
+                s_autoAudioCursor = -1;
             }
         }
 
@@ -894,6 +918,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 s_autoFailCount = 0;
                 InterlockedExchange(&g_manualAudioDisconnect, 0);
                 s_nextAutoConnectMs = AnyLink_NowMs() + 2000u;
+                s_autoAudioCursor = -1;
             }
             s_prevUsbAudioAttached = ust.attached;
 
@@ -901,10 +926,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 s_autoFailCount = 0;
                 s_autoAttempts = 0;
                 s_nextAutoConnectMs = AnyLink_NowMs() + 15000u;
+                s_autoAudioCursor = -1;
             }
             const int connState = btDriver.GetConnectionState();
             if (connState == BT_CONN_A2DP_STREAMING) {
                 s_autoFailCount = 0;
+                s_autoAudioCursor = -1;
                 InterlockedExchange(&g_manualAudioDisconnect, 0);
             } else if (connState == BT_CONN_L2CAP_READY ||
                        connState == BT_CONN_AVDTP_SIGNALING ||
@@ -913,6 +940,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                 // No reiniciar en ACL_PENDING (cada intento fallido de page
                 // pasaba por ahi y hacia que el backoff nunca creciera).
                 s_autoFailCount = 0;
+                s_autoAudioCursor = -1;
             }
             // Con un mando BT activo se espacia el paging saliente para no bloquear
             // la radio. Tras varios fallos se usa un backoff largo, pero NUNCA se
@@ -962,28 +990,38 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                         if (cfgSnap.savedDeviceCount > 0) {
                             int pick = -1;
                             bool pickHid = false;
-                            if (allowAudioAuto && cfgSnap.lastDeviceAddress[0] != '\0') {
-                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
-                                    if (_stricmp(cfgSnap.savedDevices[si].macStr, cfgSnap.lastDeviceAddress) == 0) {
-                                        const u8 k = (cfgSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
-                                            ? cfgSnap.savedDevices[si].kind
-                                            : ClassifyBtDeviceKind(cfgSnap.savedDevices[si].classOfDevice);
-                                        if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) {
-                                            pick = si;
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                            if (allowAudioAuto && pick < 0) {
-                                for (int si = 0; si < cfgSnap.savedDeviceCount; ++si) {
+                            if (allowAudioAuto) {
+                                const int totalSaved = (cfgSnap.savedDeviceCount > kMaxSavedBtDevices)
+                                    ? kMaxSavedBtDevices : cfgSnap.savedDeviceCount;
+                                bool audioCand[kMaxSavedBtDevices];
+                                memset(audioCand, 0, sizeof(audioCand));
+                                for (int si = 0; si < totalSaved; ++si) {
                                     const u8 k = (cfgSnap.savedDevices[si].kind != BT_KIND_UNKNOWN)
                                         ? cfgSnap.savedDevices[si].kind
                                         : ClassifyBtDeviceKind(cfgSnap.savedDevices[si].classOfDevice);
-                                    if (k != BT_KIND_GAMEPAD && k != BT_KIND_KEYBOARD && k != BT_KIND_MOUSE) {
-                                        pick = si;
-                                        break;
+                                    audioCand[si] = (k != BT_KIND_GAMEPAD &&
+                                                     k != BT_KIND_KEYBOARD &&
+                                                     k != BT_KIND_MOUSE);
+                                }
+                                // Primera pasada: respetar lastDeviceAddress. Si
+                                // falla, el siguiente intento rota al siguiente
+                                // audio guardado (evita quedarse con GM-12 apagado).
+                                if (s_autoAudioCursor < 0 && cfgSnap.lastDeviceAddress[0] != '\0') {
+                                    for (int si = 0; si < totalSaved; ++si) {
+                                        if (audioCand[si] &&
+                                            _stricmp(cfgSnap.savedDevices[si].macStr,
+                                                     cfgSnap.lastDeviceAddress) == 0 &&
+                                            totalSaved > 0) {
+                                            s_autoAudioCursor = (si + totalSaved - 1) % totalSaved;
+                                            break;
+                                        }
                                     }
+                                }
+                                const int nextAudio = BtAudioReconnectPolicy_NextIndex(
+                                    audioCand, totalSaved, s_autoAudioCursor);
+                                if (nextAudio >= 0) {
+                                    pick = nextAudio;
+                                    s_autoAudioCursor = nextAudio;
                                 }
                             }
                             if (pick < 0) {
@@ -2316,6 +2354,7 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SaveConfig() {
         snap = g_cfg;
         LeaveCriticalSection(&g_cfgLock);
         InterlockedExchange(&g_saveConfigRequested, 0);
+        InterlockedExchange(&g_cfgSaveLastChangeMs, 0);
         if (g_appsDir[0] == '\0') {
             ResolveAppsConfigDir(NULL, g_appsDir, sizeof(g_appsDir));
         }

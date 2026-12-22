@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "UsbEnetChipset.h"
 #include "EnetInitDiag.h"
+#include "../enet_nic_policy.h"
+
+C_ASSERT(sizeof(CEnetAddr) == EnetNicPolicy::kNodeIdLength);
 
 #if USBENET_DEBUG
 #define USBENET_LOG(_fmt, ...) DbgPrint("[CUsbEnet] " _fmt "\n", __VA_ARGS__)
@@ -2625,11 +2628,11 @@ NTSTATUS __fastcall CUsbEnet::NicDoGetOpt(CNicUser* User, DWORD Option, PBYTE Op
 		*reinterpret_cast<DWORD*>(OptionValue) = CurrentPhyValue;
 		*Result = 0;
 		*OptionLength = sizeof(DWORD);
-	} else if (Option == 0x2F00) {
+	} else if (Option == EnetNicPolicy::kNodeIdOption) {
 		if (*OptionLength < sizeof(CEnetAddr)) {
 			Status = STATUS_BUFFER_TOO_SMALL;
 			*Result = 0;
-			*OptionLength = sizeof(DWORD);
+			*OptionLength = static_cast<DWORD>(sizeof(CEnetAddr));
 			goto ReleaseLock;
 		}
 
@@ -2648,7 +2651,7 @@ NTSTATUS __fastcall CUsbEnet::NicDoGetOpt(CNicUser* User, DWORD Option, PBYTE Op
 		}
 
 		*Result = 0;
-		*OptionLength = sizeof(DWORD);
+		*OptionLength = static_cast<DWORD>(sizeof(CEnetAddr));
 	} else {
 		*Result = 1;
 		Status = STATUS_NOT_IMPLEMENTED;
