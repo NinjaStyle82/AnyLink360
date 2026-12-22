@@ -103,6 +103,7 @@ static void EnsureAllDriveLinks() {
 }
 
 static bool FileExists(const char* path);
+static bool VerifyXex2Magic(const char* path);
 static bool CopyFileBinary(const char* src, const char* dst);
 static bool ReplaceFileAtomic(const char* tmpPath, const char* dstPath);
 static bool ParseKeyValueLine(const char* text, const char* key, char* out, size_t outCap);
@@ -381,6 +382,115 @@ static void EnsureAndInstallManagerAssets(const char* driveRoot, const char* app
 
     // 4) Actualizar tambien Aurora\Data\GameData\FFFF3601_* si Aurora ya indexo el Manager.
     SyncAuroraGameDataCovers(driveRoot, mgrDir);
+}
+
+static void NormalizeXexPathForCmp(const char* in, char* out, size_t outCap) {
+    if (!out || outCap == 0u) return;
+    out[0] = '\0';
+    if (!in || !in[0]) return;
+    char tmp[300];
+    _snprintf(tmp, sizeof(tmp) - 1u, "%s", in);
+    tmp[sizeof(tmp) - 1u] = '\0';
+    for (char* p = tmp; *p; ++p) {
+        if (*p == '/') *p = '\\';
+    }
+    const char* p = tmp;
+    if (_strnicmp(p, "\\??\\", 4u) == 0) p += 4;
+    if (_strnicmp(p, "Hdd:\\", 5u) == 0) {
+        _snprintf(out, outCap - 1u, "Hdd1:\\%s", p + 5);
+    } else if (_strnicmp(p, "Usb:\\", 5u) == 0) {
+        _snprintf(out, outCap - 1u, "Usb0:\\%s", p + 5);
+    } else {
+        _snprintf(out, outCap - 1u, "%s", p);
+    }
+    out[outCap - 1u] = '\0';
+}
+
+static bool IsSafeStandaloneXexToAutoDelete(const char* candPath, const char* keepPath) {
+    if (!candPath || !candPath[0]) return false;
+    char normCand[300], normKeep[300];
+    NormalizeXexPathForCmp(candPath, normCand, sizeof(normCand));
+    NormalizeXexPathForCmp(keepPath, normKeep, sizeof(normKeep));
+    if (normCand[0] == '\0') return false;
+    // Nunca borrar la copia instalada, ni rutas relativas/sistema (game:/d:/flash:).
+    if (_strnicmp(normCand, "game:", 5u) == 0 ||
+        _strnicmp(normCand, "d:", 2u) == 0 ||
+        _strnicmp(normCand, "flash:", 6u) == 0) {
+        return false;
+    }
+    if (normKeep[0] != '\0' && _stricmp(normCand, normKeep) == 0) {
+        return false;
+    }
+    const size_t len = strlen(normCand);
+    if (len < 5u || _stricmp(normCand + len - 4u, ".xex") != 0) {
+        return false;
+    }
+    // Nunca borrar un default.xex ya ubicado en la carpeta definitiva del Manager.
+    const char* mgrTail = "\\Apps\\AnyLink 360 Manager\\default.xex";
+    const size_t tailLen = strlen(mgrTail);
+    if (len >= tailLen && _stricmp(normCand + len - tailLen, mgrTail) == 0) {
+        return false;
+    }
+    return true;
+}
+
+static void CleanupDeferredStandaloneInstallerXex() {
+    static const char* const kMarkers[2] = {
+        "Hdd1:\\Apps\\AnyLink 360\\cleanup_xex.txt",
+        "Usb0:\\Apps\\AnyLink 360\\cleanup_xex.txt"
+    };
+    char runningPath[260];
+    runningPath[0] = '\0';
+    AnyLinkUpdate_GetManagerPath(runningPath, sizeof(runningPath));
+
+    for (int i = 0; i < 2; ++i) {
+        char savedPath[300];
+        savedPath[0] = '\0';
+        FILE* f = fopen(kMarkers[i], "rb");
+        if (!f) continue;
+        const size_t n = fread(savedPath, 1u, sizeof(savedPath) - 1u, f);
+        fclose(f);
+        savedPath[n] = '\0';
+        while (n > 0u) {
+            const size_t cur = strlen(savedPath);
+            if (cur == 0u) break;
+            const char c = savedPath[cur - 1u];
+            if (c == '\r' || c == '\n' || c == ' ' || c == '\t') savedPath[cur - 1u] = '\0';
+            else break;
+        }
+        if (IsSafeStandaloneXexToAutoDelete(savedPath, runningPath)) {
+            if (!FileExists(savedPath) || DeleteFileA(savedPath)) {
+                ManagerLog("[INSTALLER] Deferred cleanup removed standalone XEX: %s", savedPath);
+                DeleteFileA(kMarkers[i]);
+            }
+        } else if (savedPath[0] == '\0' || !FileExists(savedPath)) {
+            DeleteFileA(kMarkers[i]);
+        }
+    }
+}
+
+static void AutoDeleteStandaloneInstallerXex(const char* curMgrPath,
+                                             const char* dstMgrPath,
+                                             const char* appsDir) {
+    if (!IsSafeStandaloneXexToAutoDelete(curMgrPath, dstMgrPath)) return;
+    if (!FileExists(dstMgrPath) || !VerifyXex2Magic(dstMgrPath)) return;
+
+    if (DeleteFileA(curMgrPath)) {
+        ManagerLog("[INSTALLER] Auto-deleted standalone installer XEX: %s", curMgrPath);
+        return;
+    }
+    // Fallback: si el kernel retuvo el handle del XEX en ejecucion, dejar marcador
+    // para que el nuevo Manager instalado lo elimine automaticamente al abrirse.
+    char marker[300];
+    _snprintf(marker, sizeof(marker) - 1u, "%s\\cleanup_xex.txt", appsDir);
+    marker[sizeof(marker) - 1u] = '\0';
+    FILE* f = fopen(marker, "wb");
+    if (f) {
+        fwrite(curMgrPath, 1u, strlen(curMgrPath), f);
+        fflush(f);
+        fclose(f);
+        ManagerLog("[INSTALLER] Scheduled deferred cleanup of standalone XEX: %s", curMgrPath);
+    }
 }
 
 static bool FileExists(const char* path) {
@@ -897,16 +1007,18 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
         }
         char curMgrPath[260];
         curMgrPath[0] = '\0';
+        char dstMgrPath[260];
+        _snprintf(dstMgrPath, sizeof(dstMgrPath) - 1u, "%s\\default.xex", mgrDir);
+        dstMgrPath[sizeof(dstMgrPath) - 1u] = '\0';
         if (AnyLinkUpdate_GetManagerPath(curMgrPath, sizeof(curMgrPath)) && curMgrPath[0] != '\0') {
-            char dstMgrPath[260];
-            _snprintf(dstMgrPath, sizeof(dstMgrPath) - 1u, "%s\\default.xex", mgrDir);
-            dstMgrPath[sizeof(dstMgrPath) - 1u] = '\0';
-            if (_stricmp(curMgrPath, dstMgrPath) != 0 && FileExists(curMgrPath)) {
+            if (IsSafeStandaloneXexToAutoDelete(curMgrPath, dstMgrPath) && FileExists(curMgrPath)) {
                 char tmpMgr[280];
                 _snprintf(tmpMgr, sizeof(tmpMgr) - 1u, "%s.tmp", dstMgrPath);
                 tmpMgr[sizeof(tmpMgr) - 1u] = '\0';
-                if (CopyFileBinary(curMgrPath, tmpMgr)) {
+                if (CopyFileBinary(curMgrPath, tmpMgr) && VerifyXex2Magic(tmpMgr)) {
                     ReplaceFileAtomic(tmpMgr, dstMgrPath);
+                } else {
+                    DeleteFileA(tmpMgr);
                 }
             }
         }
@@ -917,6 +1029,11 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
         EnsureAndInstallManagerAssets(driveRoot, appsDir, mgrDir, curMgrPath, s_manifest,
                                       opts.sourceMode != ANYLINK_SRC_LOCAL ||
                                       XNetGetEthernetLinkStatus() != 0);
+
+        // Si el usuario abrio un AnyLink360_Manager.xex suelto (fuera de Apps\AnyLink 360 Manager\),
+        // eliminarlo automaticamente al terminar (con respaldo al abrir el Manager definitivo)
+        // para que no queden dos copias y evitar confusiones.
+        AutoDeleteStandaloneInstallerXex(curMgrPath, dstMgrPath, appsDir);
 
         AnyLinkInstaller_SaveConfigPrefs(opts.lang, true, opts.enableUsbEth ? 1 : 0, driveRoot);
 
@@ -1039,6 +1156,7 @@ void AnyLinkInstaller_GetSnapshot(AnyLinkInstallerSnapshot& out) {
 bool AnyLinkInstaller_CheckFirstRunNeeded(bool pluginActive, int* outSavedLang) {
     if (outSavedLang) *outSavedLang = -1;
     EnsureAllDriveLinks();
+    CleanupDeferredStandaloneInstallerXex();
 
     static const char* const kCfgPaths[] = {
         "Hdd1:\\Apps\\AnyLink 360\\config.ini",

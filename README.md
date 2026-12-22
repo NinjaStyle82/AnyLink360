@@ -63,8 +63,7 @@ Best if your Xbox 360 is connected to the internet:
 1. Download **`AnyLink360_Manager.xex`** from the [v5.1.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.1.0) and copy it anywhere on your Xbox 360 (hard drive or USB).
 2. Open **`AnyLink360_Manager.xex`** on your Xbox 360 (from Aurora, Omni360, FSD3, or XeXMenu).
 3. Follow the simple on-screen wizard: pick your language, let it detect your hack, clean any red conflicting plugins, choose a slot, and select **Install**.
-4. Wait for it to finish and **restart your Xbox 360**.
-5. **Clean up:** After the installation finishes, **you can safely delete the `AnyLink360_Manager.xex` file you originally copied** — the installer automatically creates a brand-new copy in the right place (`Apps\AnyLink 360 Manager\default.xex`) along with all covers and files.
+4. Wait for it to finish and **restart your Xbox 360**. The installer automatically creates the final Manager inside `Apps\AnyLink 360 Manager\` (along with all covers and files) and cleans up the standalone `AnyLink360_Manager.xex` file for you.
 
 *(Already have v4.1 or v5.0 installed? Just open your Manager → **Settings → Update** and restart!)*
 
