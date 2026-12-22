@@ -9,6 +9,7 @@
 #include "ampjack_bridge.h"
 #include "config_store.h"
 #include "remap.h"
+#include "hid_stability_policy.h"
 
 #include <string.h>
 
@@ -113,12 +114,26 @@ struct XvSlot {
     DWORD ctx;
     DWORD uid;
     DWORD lastGuideMs;
+    DWORD unbindAtMs;
     volatile LONG prevGuide;
     u8    lastPushedUser;
 };
 
 static XvSlot g_vslots[kMaxXvSlots];
 static volatile LONG g_available = 0;
+static CRITICAL_SECTION g_xamBindLock;
+static volatile LONG g_xamBindLockState = 0; // 0=uninit, 1=initing, 2=ready
+
+static void EnsureXamBindLock() {
+    if (InterlockedCompareExchange(&g_xamBindLockState, 1, 0) == 0) {
+        InitializeCriticalSection(&g_xamBindLock);
+        InterlockedExchange(&g_xamBindLockState, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_xamBindLockState, 0, 0) == 1) {
+            Sleep(1);
+        }
+    }
+}
 
 // Per-hook lock-free thread reentrancy guard (max 8 concurrent threads per hook).
 // Separate tables per hook prevent nested XAM -> kernel calls (e.g. XamInputGetState
@@ -880,7 +895,7 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
     bool bindAccepted = false;
     if (g_bind) {
         BYTE assigned = 0xFF;
-        const DWORD st = g_bind(vs.uid, vs.ctx, 0, FALSE, &assigned);
+        const int st = Xv_CallXamBind(vs.uid, vs.ctx, 0u, 0u, &assigned);
         // Como hiddriver360: si XAM deja un indice de usuario valido en
         // `assigned`, el bind es util aunque el valor de retorno no sea 0
         // (algunas revisiones de XAM devuelven otro valor en exito). Si no
@@ -900,7 +915,7 @@ static bool BindSlot(int v, u8 srcType, u8 srcSlot) {
                     static_cast<unsigned>(user) + 1u);
             if (assigned < 4u) {
                 BYTE dummy = 0xFF;
-                g_bind(vs.uid, vs.ctx, 0, TRUE, &dummy);
+                Xv_CallXamBind(vs.uid, vs.ctx, 0u, 1u, &dummy);
             }
         }
     }
@@ -967,8 +982,10 @@ static void UnbindSlot(int v) {
     const LONG wasBound = InterlockedExchange(&vs.bound, 0);
     if (g_bind && wasBound != 0 && u >= 0 && BindFunctionStillValid()) {
         BYTE dummy = 0xFF; // XAM escribe aqui: NUNCA pasar NULL
-        g_bind(vs.uid, vs.ctx, 0, TRUE, &dummy);
+        Xv_CallXamBind(vs.uid, vs.ctx, 0u, 1u, &dummy);
     }
+    const DWORD nowMs = AnyLink_NowMs();
+    vs.unbindAtMs = (nowMs != 0u) ? nowMs : 1u;
     LogInfo("[XV] Slot %d desvinculado (P%d).", v, static_cast<int>(u) + 1);
 }
 
@@ -1248,11 +1265,15 @@ void Xv_Tick() {
     }
 
     // 2a) Vincular nuevos mandos AmpJack (GIP cable + adaptador MT76) en slots libres.
+    // Respetar el enfriamiento tras UnbindSlot para no reutilizar el mismo
+    // (uid, ctx) antes de que XAM complete la desconexion del mando saliente.
+    const DWORD bindNow = AnyLink_NowMs();
     for (int ai = 0; ai < 4; ++ai) {
         if (!AmpJack_IsSlotReady(ai)) continue;
         if (FindSlotBySource(XV_SRC_AMPJACK, static_cast<u8>(ai)) >= 0) continue;
         for (int v = 0; v < kMaxXvSlots; ++v) {
-            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0 &&
+                XvSlotRebindPolicy::CanReuseSlot(g_vslots[v].unbindAtMs, bindNow)) {
                 BindSlot(v, XV_SRC_AMPJACK, static_cast<u8>(ai));
                 break;
             }
@@ -1264,7 +1285,8 @@ void Xv_Tick() {
         if (!HidUsb_IsSlotGamepadReady(ui)) continue;
         if (FindSlotBySource(XV_SRC_USB, static_cast<u8>(ui)) >= 0) continue;
         for (int v = 0; v < kMaxXvSlots; ++v) {
-            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0 &&
+                XvSlotRebindPolicy::CanReuseSlot(g_vslots[v].unbindAtMs, bindNow)) {
                 BindSlot(v, XV_SRC_USB, static_cast<u8>(ui));
                 break;
             }
@@ -1276,7 +1298,8 @@ void Xv_Tick() {
         if (!BtHid_IsSlotReadyWithData(bi)) continue;
         if (FindSlotBySource(XV_SRC_BT, static_cast<u8>(bi)) >= 0) continue;
         for (int v = 0; v < kMaxXvSlots; ++v) {
-            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0 &&
+                XvSlotRebindPolicy::CanReuseSlot(g_vslots[v].unbindAtMs, bindNow)) {
                 BindSlot(v, XV_SRC_BT, static_cast<u8>(bi));
                 break;
             }
@@ -1286,7 +1309,8 @@ void Xv_Tick() {
     // 3b) Mando BLE HOGP (Xbox Series X|S) con reportes reales.
     if (BleHogp_IsPadReady() && FindSlotBySource(XV_SRC_BLE, 0u) < 0) {
         for (int v = 0; v < kMaxXvSlots; ++v) {
-            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0 &&
+                XvSlotRebindPolicy::CanReuseSlot(g_vslots[v].unbindAtMs, bindNow)) {
                 BindSlot(v, XV_SRC_BLE, 0u);
                 break;
             }
@@ -1296,7 +1320,8 @@ void Xv_Tick() {
     // 3c) Teclado/raton mapeados: una sola fuente virtual si esta activa.
     if (Kbm_IsEnabled() && Kbm_IsReady() && FindSlotBySource(XV_SRC_KBM, 0u) < 0) {
         for (int v = 0; v < kMaxXvSlots; ++v) {
-            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0) {
+            if (InterlockedCompareExchange(&g_vslots[v].active, 0, 0) == 0 &&
+                XvSlotRebindPolicy::CanReuseSlot(g_vslots[v].unbindAtMs, bindNow)) {
                 BindSlot(v, XV_SRC_KBM, 0u);
                 break;
             }
@@ -1480,6 +1505,31 @@ bool Xv_GetSlotUidAndCtx(u8 sourceType, u8 sourceSlot, u32* outUid, u32* outCtx)
     return true;
 }
 
+int Xv_CallXamBind(u32 uid, u32 ctx, u8 category, u8 disconnect, u8* outUser) {
+    if (outUser) *outUser = 0xFFu;
+    EnsureXamBindLock();
+    int st = -1;
+    EnterCriticalSection(&g_xamBindLock);
+    __try {
+        XamUserBindDeviceCallback_t fn = g_bind;
+        if (!fn) {
+            const DWORD addr = FindBindCallback();
+            if (addr != 0u) fn = reinterpret_cast<XamUserBindDeviceCallback_t>(addr);
+        }
+        if (fn && ValidateBindSignature(reinterpret_cast<DWORD>(fn))) {
+            BYTE dummy = 0xFFu;
+            BYTE* userPtr = outUser ? reinterpret_cast<BYTE*>(outUser) : &dummy;
+            st = fn(static_cast<DWORD>(uid), static_cast<DWORD>(ctx),
+                    static_cast<BYTE>(category), disconnect ? TRUE : FALSE, userPtr);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        st = static_cast<int>(GetExceptionCode());
+        if (outUser) *outUser = 0xFFu;
+    }
+    LeaveCriticalSection(&g_xamBindLock);
+    return st;
+}
+
 u8 Xv_GetActiveMask() {
     u8 mask = 0u;
     for (int i = 0; i < kMaxXvSlots; ++i) {
@@ -1540,6 +1590,7 @@ void Xv_OnTitleChanged() {}
 u8 Xv_GetUserIndex() { return 0xFF; }
 u8 Xv_GetPlayerForSource(u8, u8) { return 0xFF; }
 bool Xv_GetSlotUidAndCtx(u8, u8, u32*, u32*) { return false; }
+int Xv_CallXamBind(u32, u32, u8, u8, u8* outUser) { if (outUser) *outUser = 0xFFu; return -1; }
 u8 Xv_GetActiveMask() { return 0; }
 u32 Xv_GetActiveCount() { return 0; }
 u16 Xv_GetLeftMotor() { return 0; }

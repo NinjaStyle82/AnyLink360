@@ -374,6 +374,8 @@ struct DriverGlobalState {
     volatile LONG        coldDirectAttachCount;
     volatile LONG        coldDirectAttachPending; // forzar Direct attach tras reset 0/fallido
     volatile LONG        coldPortKey;       // ctrl/puerto/depth actual
+    volatile LONG        coldReportTriedKey; // portKey ya reofertado via UsbdReportDeviceConnect
+    volatile LONG        reconfiguringEp0;  // suprime rearme EP 0x81 / 0xC0051004 durante SET_CONFIG(0->1)
     DWORD                coldLastResetMs;
     volatile LONG        coldCooldownUntilMs;
     volatile LONG        hciRecoverAttempts;
@@ -583,10 +585,27 @@ static volatile LONG g_btRecoverExhaustedNotified = 0;
 static volatile LONG g_btRecoverStoppedLogged = 0;
 static volatile LONG g_btActivityEndMs = 0;
 static volatile LONG g_btUsbResetCount = 0;
+static volatile LONG g_btColdReenumCount = 0;
 static BtNotifyPolicy g_btNotifyPolicy;
 // Propietario atomico unico para operaciones frias/reset USB BT <-> ENET.
 static volatile LONG g_coldUsbOwner = USB_COLD_OWNER_NONE;
 static volatile LONG g_coldUsbPauseUntilMs = 0;
+
+// Reoferta de puertos en UnrecognizedPort (0x801A7FA0, retail 17559):
+// permite acoplar el dongle BT en frio/reinicio tibio mediante
+// UsbdReportDeviceConnect(hub, port) SIN reset de bus USB (mismo mecanismo
+// probado en ENET-COLD). Falla cerrado (NULL) en cualquier otro kernel.
+typedef void (__fastcall *BtUsbdReportConnectFn)(void* hubNode, u32 portIndex);
+struct BtUnrecPortEntry17559 {
+    void* hubDeviceNode;
+    u8    portMask;
+    u8    pad[3];
+};
+static const u32 kBtUnrecPortTable17559 = 0x801A7FA0u;
+static const u32 kBtUnrecPortCount      = 8u;
+static BtUsbdReportConnectFn g_pBtReportDeviceConnect = NULL;
+static bool g_btReportConnectChecked = false;
+static bool g_btColdUnrecLogged = false;
 
 // AddDevice en DPC jamas acopla ni llama a USBD: encola el nodo para el worker
 // pasivo. Los rechazos (nodo distinto con dongle activo operativo o pendiente
@@ -973,7 +992,10 @@ enum BtUsbdCallOp {
     BT_USBD_OP_REMOVE_COMPLETE_RAW,
     BT_USBD_OP_RESET_DEV,
     BT_USBD_OP_RESET_EP,
-    BT_USBD_OP_ADD_DEVICE_COMPLETE
+    BT_USBD_OP_ADD_DEVICE_COMPLETE,
+    BT_USBD_OP_OPEN_DEFAULT_RAW,
+    BT_USBD_OP_OPEN_EP_RAW,
+    BT_USBD_OP_REPORT_CONNECT
 };
 
 enum BtUsbdTag {
@@ -994,6 +1016,11 @@ struct BtUsbdRequest {
     volatile LONG refs;
     volatile LONG state;
     NTSTATUS      result;
+    u32           epHandleOut;
+    u8            epType;
+    u8            epAddr;
+    u8            epInterval;
+    u16           epMaxPkt;
 };
 
 struct BtUsbdCallEntry {
@@ -1179,6 +1206,33 @@ static void ExecuteBtUsbdEntryOnDpc(const BtUsbdCallEntry& c) {
                         g_drv.p_QueueAsyncTransfer(c.node, c.trb);
                         result = STATUS_SUCCESS;
                     }
+                }
+                break;
+            }
+            case BT_USBD_OP_OPEN_DEFAULT_RAW: {
+                if (c.node && request && g_drv.p_OpenDefaultEndpoint && IsMemoryAddressValid(c.node)) {
+                    u32 ep = 0u;
+                    result = g_drv.p_OpenDefaultEndpoint(c.node, &ep);
+                    request->epHandleOut = NT_SUCCESS(result) ? ep : 0u;
+                }
+                break;
+            }
+            case BT_USBD_OP_OPEN_EP_RAW: {
+                if (c.node && request && g_drv.p_OpenEndpoint && IsMemoryAddressValid(c.node)) {
+                    u32 ep = 0u;
+                    result = g_drv.p_OpenEndpoint(c.node, request->epType, request->epAddr,
+                                                  request->epMaxPkt, request->epInterval, &ep);
+                    request->epHandleOut = NT_SUCCESS(result) ? ep : 0u;
+                }
+                break;
+            }
+            case BT_USBD_OP_REPORT_CONNECT: {
+                if (c.node && g_pBtReportDeviceConnect && IsMemoryAddressValid(c.node) &&
+                    InterlockedCompareExchange(&g_drv.removing, 0, 0) == 0 &&
+                    InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) == 0) {
+                    InterlockedIncrement(&g_btColdReenumCount);
+                    g_pBtReportDeviceConnect(c.node, c.tag);
+                    result = STATUS_SUCCESS;
                 }
                 break;
             }
@@ -1399,6 +1453,120 @@ static bool ResetEndpointSerialized(void* devNode, u32 epHandle) {
     bool posted = false;
     const NTSTATUS result = WaitBtUsbdCall(BT_USBD_OP_RESET_EP, devNode, NULL, epHandle, posted);
     return result == STATUS_SUCCESS;
+}
+
+static BtUsbdReportConnectFn ResolveBtReportDeviceConnect() {
+    if (g_btReportConnectChecked) return g_pBtReportDeviceConnect;
+    g_btReportConnectChecked = true;
+    g_pBtReportDeviceConnect = NULL;
+    if (InterlockedCompareExchange(&g_btUsbdDpcReady, 0, 0) == 0) {
+        return NULL;
+    }
+    const u32 reportAddr = 0x800D7D20u;
+    __try {
+        if (!IsMemoryAddressValid(reinterpret_cast<const void*>(reportAddr)) ||
+            !IsMemoryAddressValid(reinterpret_cast<const void*>(reportAddr + 12u)) ||
+            !IsMemoryAddressValid(reinterpret_cast<const void*>(0x800D6184u)) ||
+            !IsMemoryAddressValid(reinterpret_cast<const void*>(0x800D618Cu)) ||
+            !IsMemoryAddressValid(reinterpret_cast<const void*>(0x801721D0u))) {
+            return NULL;
+        }
+        const volatile u32* code = reinterpret_cast<const volatile u32*>(reportAddr);
+        if (code[0] == 0x7D8802A6u && code[1] == 0x9181FFF8u &&
+            code[2] == 0xFBE1FFF0u && code[3] == 0x9421FFA0u &&
+            *reinterpret_cast<const volatile u32*>(0x800D6184u) == 0x3D60801Bu &&
+            *reinterpret_cast<const volatile u32*>(0x800D618Cu) == 0x3BCB8048u &&
+            *reinterpret_cast<const volatile u16*>(0x801721D0u) == 0x0013u) {
+            g_pBtReportDeviceConnect = reinterpret_cast<BtUsbdReportConnectFn>(reportAddr);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_pBtReportDeviceConnect = NULL;
+    }
+    return g_pBtReportDeviceConnect;
+}
+
+static bool ReportDeviceConnectSerialized(void* hubNode, u32 portIndex) {
+    if (!hubNode || portIndex >= 8u || ResolveBtReportDeviceConnect() == NULL) return false;
+    bool posted = false;
+    const NTSTATUS result = WaitBtUsbdCall(BT_USBD_OP_REPORT_CONNECT, hubNode, NULL, portIndex, posted);
+    if (result != STATUS_SUCCESS) {
+        LogInfo("[BT-COLD] UsbdReportDeviceConnect no confirmado (hub=%p p=%u encolado=%d).",
+                hubNode, static_cast<unsigned>(portIndex), posted ? 1 : 0);
+    }
+    return result == STATUS_SUCCESS;
+}
+
+static void BtColdLogUnrecognizedTableOnce() {
+    if (g_btColdUnrecLogged) return;
+    g_btColdUnrecLogged = true;
+    if (ResolveBtReportDeviceConnect() == NULL) return;
+    const u32 tableEnd = kBtUnrecPortTable17559 +
+        sizeof(BtUnrecPortEntry17559) * kBtUnrecPortCount - 1u;
+    if (!IsMemoryAddressValid(reinterpret_cast<const void*>(kBtUnrecPortTable17559)) ||
+        !IsMemoryAddressValid(reinterpret_cast<const void*>(tableEnd))) {
+        return;
+    }
+    const volatile BtUnrecPortEntry17559* entries =
+        reinterpret_cast<const volatile BtUnrecPortEntry17559*>(kBtUnrecPortTable17559);
+    unsigned count = 0u;
+    __try {
+        for (u32 i = 0u; i < kBtUnrecPortCount; ++i) {
+            void* hub = entries[i].hubDeviceNode;
+            const u8 mask = entries[i].portMask;
+            if (hub != NULL && mask != 0u) {
+                LogInfo("[BT-COLD] Tabla UnrecognizedPort[%u]: hub=%p mask=0x%02X.",
+                        static_cast<unsigned>(i), hub, static_cast<unsigned>(mask));
+                ++count;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (count == 0u) {
+        LogInfo("[BT-COLD] Tabla UnrecognizedPort (0x801A7FA0): 0 entradas activas.");
+    }
+}
+
+static bool BtColdNodeIsListedHub(void* node) {
+    if (!node || ResolveBtReportDeviceConnect() == NULL) return false;
+    const u32 tableEnd = kBtUnrecPortTable17559 +
+        sizeof(BtUnrecPortEntry17559) * kBtUnrecPortCount - 1u;
+    if (!IsMemoryAddressValid(reinterpret_cast<const void*>(kBtUnrecPortTable17559)) ||
+        !IsMemoryAddressValid(reinterpret_cast<const void*>(tableEnd))) {
+        return false;
+    }
+    const volatile BtUnrecPortEntry17559* entries =
+        reinterpret_cast<const volatile BtUnrecPortEntry17559*>(kBtUnrecPortTable17559);
+    __try {
+        for (u32 i = 0u; i < kBtUnrecPortCount; ++i) {
+            if (entries[i].hubDeviceNode == node && entries[i].portMask != 0u) {
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
+static bool BtColdPortIsUnrecognized(void* hubNode, u32 port) {
+    if (!hubNode || port >= 8u || ResolveBtReportDeviceConnect() == NULL) return false;
+    const u32 tableEnd = kBtUnrecPortTable17559 +
+        sizeof(BtUnrecPortEntry17559) * kBtUnrecPortCount - 1u;
+    if (!IsMemoryAddressValid(reinterpret_cast<const void*>(kBtUnrecPortTable17559)) ||
+        !IsMemoryAddressValid(reinterpret_cast<const void*>(tableEnd))) {
+        return false;
+    }
+    const volatile BtUnrecPortEntry17559* entries =
+        reinterpret_cast<const volatile BtUnrecPortEntry17559*>(kBtUnrecPortTable17559);
+    const u8 bit = static_cast<u8>(1u << port);
+    __try {
+        for (u32 i = 0u; i < kBtUnrecPortCount; ++i) {
+            if (entries[i].hubDeviceNode == hubNode && (entries[i].portMask & bit) != 0u) {
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
 }
 
 static const void* BtResolveInterfaceLevelDriverObject() {
@@ -2138,6 +2306,7 @@ static LONG OnInterruptCompleteCb(void* trb, LONG status) {
     __try {
         if (InterlockedCompareExchange(&g_drv.removing, 0, 0) != 0 ||
             InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_drv.reconfiguringEp0, 0, 0) != 0 ||
             g_drv.device == NULL) {
             DrainBtUsbdCallsFromDpc();
             return 0;
@@ -3131,7 +3300,7 @@ static bool ColdBootReadDescriptorEp0(void* devNode, u16 wValue, u8* out, u16 ca
     }
 
     u32 ep = 0;
-    const NTSTATUS st = g_drv.p_OpenDefaultEndpoint(devNode, &ep);
+    const NTSTATUS st = static_cast<NTSTATUS>(UsbdDpc_OpenDefaultEndpoint(devNode, &ep));
     if (!NT_SUCCESS(st) || ep == 0) {
         return false;
     }
@@ -3279,8 +3448,9 @@ static bool IsColdBootBtCandidate(void* devNode, const UsbDeviceDescriptor* dd,
 }
 
 static void* FindColdBootBtNodeInHub(void* hubNode, u32 ctrlIdx, int depth,
-                                     u32& outPort, int& outDepth,
-                                     UsbDeviceDescriptor& outDd, bool& outHasDd) {
+                                     void*& outHub, u32& outPort, int& outDepth,
+                                     UsbDeviceDescriptor& outDd, bool& outHasDd,
+                                     bool& outInUnrec) {
     if (!hubNode || !g_drv.p_GetPortDeviceNode || !g_drv.p_GetDeviceDescriptor) {
         return NULL;
     }
@@ -3304,11 +3474,14 @@ static void* FindColdBootBtNodeInHub(void* hubNode, u32 ctrlIdx, int depth,
                                   cachedDd->bLength >= sizeof(UsbDeviceDescriptor) &&
                                   cachedDd->bDescriptorType == 1u);
 
-        // Recorrer hubs USB (0x09) hasta profundidad 3 usando UsbdGetPortDeviceNode(hubNode, port),
-        // sin resetear hubs ni tocar dispositivos 0x045E o clase 0x08 (Mass Storage).
-        if (cachedValid && cachedDd->bDeviceClass == 0x09u && depth < 3) {
+        // Recorrer hubs USB (0x09 o listados en UnrecognizedPort) hasta
+        // profundidad 3 usando UsbdGetPortDeviceNode(hubNode, port), sin
+        // resetear hubs ni tocar dispositivos 0x045E o clase 0x08 (Mass Storage).
+        if (depth < 3 && ((cachedValid && cachedDd->bDeviceClass == 0x09u) ||
+                          BtColdNodeIsListedHub(devNode))) {
             void* sub = FindColdBootBtNodeInHub(devNode, ctrlIdx, depth + 1,
-                                                outPort, outDepth, outDd, outHasDd);
+                                                outHub, outPort, outDepth,
+                                                outDd, outHasDd, outInUnrec);
             if (sub != NULL) {
                 return sub;
             }
@@ -3334,6 +3507,58 @@ static void* FindColdBootBtNodeInHub(void* hubNode, u32 ctrlIdx, int depth,
                         depth, reinterpret_cast<unsigned>(devNode));
             }
             continue;
+        }
+
+        const bool inUnrec = BtColdPortIsUnrecognized(hubNode, port);
+        // Si el nodo esta listado por USBD en UnrecognizedPort (EP0 cerrado) y
+        // su descriptor cacheado ya lo identifica inequivocamente como dongle BT
+        // estandar (0xE0/0x01/0x01) o allowlist (excluyendo siempre 0x045E/0x08/
+        // 0x09/0x01/Ethernet/HID), evitar sondeos EP0 redundantes antes de
+        // reofertarlo limpiamente via UsbdReportDeviceConnect.
+        if (cachedValid && inUnrec) {
+            const u16 cVid = BT_LE16(cachedDd->idVendor);
+            const u16 cPid = BT_LE16(cachedDd->idProduct);
+            const u16 cBcd = BT_LE16(cachedDd->bcdDevice);
+            const bool excluded =
+                (cVid == 0x045Eu) ||
+                (cachedDd->bDeviceClass == USB_CLASS_MASS_STORAGE) ||
+                (cachedDd->bDeviceClass == 0x09u) ||
+                (cachedDd->bDeviceClass == 0x01u) ||
+                UsbFilter_IsAicSemiStorage(cVid, cPid, cachedDd->bDeviceClass) ||
+                UsbEnetLogic_IsAllowedId(cVid, cPid, cBcd) ||
+                UsbFilter_IsKnownGamepadVid(cVid);
+            const bool directHci =
+                (cachedDd->bDeviceClass == 0xE0u &&
+                 cachedDd->bDeviceSubClass == 0x01u &&
+                 cachedDd->bDeviceProtocol == 0x01u);
+            const bool allowlisted = HciUsb_IsAllowlistedAdapter(cVid, cPid);
+            if (!excluded &&
+                BtColdReenumPolicy::ShouldSkipEp0ProbeOnUnrecognized(
+                    inUnrec, cachedValid, directHci || allowlisted)) {
+                if (InterlockedCompareExchange(&g_drv.coldProbeAttempts, 0, 0) <= 1) {
+                    LogInfo("[BT-COLD] Nodo c=%u p=%u d=%d (unrec-cache, EP0 omitido): VID=0x%04X PID=0x%04X cls=0x%02X/%02X/%02X",
+                            static_cast<unsigned>(ctrlIdx), static_cast<unsigned>(port), depth,
+                            static_cast<unsigned>(cVid), static_cast<unsigned>(cPid),
+                            static_cast<unsigned>(cachedDd->bDeviceClass),
+                            static_cast<unsigned>(cachedDd->bDeviceSubClass),
+                            static_cast<unsigned>(cachedDd->bDeviceProtocol));
+                }
+                InterlockedExchange(&g_drv.matchedVidPid, (static_cast<u32>(cVid) << 16) | cPid);
+                g_drv.matchedInterface = 0u;
+                g_drv.matchedAltSetting = 0u;
+                g_drv.matchedBy = directHci ? static_cast<u8>(BT_DETECT_CLASS)
+                                            : static_cast<u8>(BT_DETECT_ALLOWLIST);
+                g_drv.matchedIfClass = cachedDd->bDeviceClass;
+                g_drv.matchedIfSubClass = cachedDd->bDeviceSubClass;
+                g_drv.matchedIfProtocol = cachedDd->bDeviceProtocol;
+                outHub     = hubNode;
+                outPort    = port;
+                outDepth   = depth;
+                outDd      = *cachedDd;
+                outHasDd   = true;
+                outInUnrec = true;
+                return devNode;
+            }
         }
 
         // Leer descriptor DEVICE HW real por EP0 (evita cache compartido de
@@ -3368,7 +3593,8 @@ static void* FindColdBootBtNodeInHub(void* hubNode, u32 ctrlIdx, int depth,
 
         if (dd->bDeviceClass == 0x09u && depth < 3) {
             void* sub = FindColdBootBtNodeInHub(devNode, ctrlIdx, depth + 1,
-                                                outPort, outDepth, outDd, outHasDd);
+                                                outHub, outPort, outDepth,
+                                                outDd, outHasDd, outInUnrec);
             if (sub != NULL) {
                 return sub;
             }
@@ -3398,10 +3624,12 @@ static void* FindColdBootBtNodeInHub(void* hubNode, u32 ctrlIdx, int depth,
             g_drv.matchedIfClass = dd->bDeviceClass;
             g_drv.matchedIfSubClass = dd->bDeviceSubClass;
             g_drv.matchedIfProtocol = dd->bDeviceProtocol;
-            outPort  = port;
-            outDepth = depth;
-            outDd    = *dd;
-            outHasDd = true;
+            outHub     = hubNode;
+            outPort    = port;
+            outDepth   = depth;
+            outDd      = *dd;
+            outHasDd   = true;
+            outInUnrec = inUnrec;
             return devNode;
         }
     }
@@ -3472,6 +3700,7 @@ static void ColdState_ResetOnHotplug() {
     // coldDirectAttachPending NO se limpia aqui: se consume al completar el
     // siguiente AttachUsbDeviceInternal (Direct attach validado o AddDevice).
     InterlockedExchange(&g_drv.coldPortKey, 0);
+    InterlockedExchange(&g_drv.coldReportTriedKey, 0);
     InterlockedExchange(&g_drv.nextColdProbeMs, 0);
     InterlockedExchange(&g_drv.coldCooldownUntilMs, 0);
     InterlockedExchange(&g_drv.hciRecoverAttempts, 0);
@@ -3690,13 +3919,17 @@ static bool ProbeAndAttachColdBootDongleInner() {
         return false;
     }
 
+    BtColdLogUnrecognizedTableOnce();
+
     void* btNode = NULL;
+    void* foundHub = NULL;
     u32 foundCtrl = 0u;
     u32 foundPort = 0u;
     int foundDepth = 0;
     UsbDeviceDescriptor nodeDd;
     memset(&nodeDd, 0, sizeof(nodeDd));
     bool hasNodeDd = false;
+    bool foundInUnrec = false;
 
     void* seenRoots[4];
     int seenRootCount = 0;
@@ -3723,7 +3956,8 @@ static bool ProbeAndAttachColdBootDongleInner() {
             LogInfo("[BT-COLD] RootHub c=%u -> 0x%08X",
                     static_cast<unsigned>(ctrlIdx), reinterpret_cast<unsigned>(rootHub));
         }
-        btNode = FindColdBootBtNodeInHub(rootHub, ctrlIdx, 0, foundPort, foundDepth, nodeDd, hasNodeDd);
+        btNode = FindColdBootBtNodeInHub(rootHub, ctrlIdx, 0, foundHub, foundPort, foundDepth,
+                                         nodeDd, hasNodeDd, foundInUnrec);
         if (btNode != NULL) {
             foundCtrl = ctrlIdx;
             break;
@@ -3751,13 +3985,15 @@ static bool ProbeAndAttachColdBootDongleInner() {
         }
     }
 
-    LogInfo("[BT-COLD] BT dongle found at (c=%u, p=%u, d=%d) VID=%04X:%04X.",
+    LogInfo("[BT-COLD] BT dongle found at (c=%u, p=%u, d=%d, inUnrec=%d) VID=%04X:%04X.",
             static_cast<unsigned>(foundCtrl), static_cast<unsigned>(foundPort),
-            foundDepth, static_cast<unsigned>(nodeVid), static_cast<unsigned>(nodePid));
+            foundDepth, foundInUnrec ? 1 : 0,
+            static_cast<unsigned>(nodeVid), static_cast<unsigned>(nodePid));
 
     const u32 portKey = (foundCtrl << 16) | (foundPort << 8) | static_cast<u32>(foundDepth & 0xFF);
     if (static_cast<u32>(InterlockedCompareExchange(&g_drv.coldPortKey, 0, 0)) != portKey) {
         InterlockedExchange(&g_drv.coldPortKey, static_cast<LONG>(portKey));
+        InterlockedExchange(&g_drv.coldReportTriedKey, 0);
         InterlockedExchange(&g_drv.coldResetCount, 0);
         InterlockedExchange(&g_drv.coldDirectAttachCount, 0);
         g_drv.coldLastResetMs = 0u;
@@ -3770,13 +4006,58 @@ static bool ProbeAndAttachColdBootDongleInner() {
 
     const u16 initDelayMs = ResolveInitDelayMs(nodeVid, nodePid);
 
-    // Step 1 (surgical): reset ONLY the verified BT dongle node via UsbdResetDevice.
+    // Step 1a (preferido en UnrecognizedPort): reofertar el puerto verificado
+    // via UsbdReportDeviceConnect(hub, port) en el DPC de USBD SIN emitir
+    // UsbdResetDevice ni consumir ciclos de recuperacion (evita bloquear MCUs
+    // Realtek en reinicios en caliente y preserva 3/3 ciclos si hacen falta).
+    const bool directOnly =
+        (InterlockedCompareExchange(&g_drv.coldDirectAttachPending, 0, 0) != 0);
+    const bool reportAlreadyTried =
+        (static_cast<u32>(InterlockedCompareExchange(&g_drv.coldReportTriedKey, 0, 0)) == portKey);
+    const int coldOp = BtColdReenumPolicy::ChooseColdReenumOp(
+        foundInUnrec, ResolveBtReportDeviceConnect() != NULL,
+        reportAlreadyTried, g_drv.p_ResetDevice != NULL);
+    if (!directOnly && BtGetActiveDevice() == NULL &&
+        coldOp == BT_COLD_OP_REPORT_CONNECT && foundHub != NULL) {
+        InterlockedExchange(&g_drv.coldReportTriedKey, static_cast<LONG>(portKey));
+        InterlockedExchange(&g_drv.coldState, static_cast<LONG>(COLD_SURGICAL_RESET));
+        const uint32_t genBeforeReport = static_cast<uint32_t>(BtCurrentAttachGen());
+        const bool reportOk = ReportDeviceConnectSerialized(foundHub, foundPort);
+        const uint32_t waitLimit = reportOk ? BT_RECOVER_REENUM_WAIT_MS : 600u;
+        LogInfo("[BT-COLD] UsbdReportDeviceConnect(hub=%p, p=%u) ejecutado=%d (sin reset USB, ciclos=0/3); "
+                "esperando AddDevice hasta %u ms...",
+                foundHub, static_cast<unsigned>(foundPort), reportOk ? 1 : 0,
+                static_cast<unsigned>(waitLimit));
+        uint32_t waited = 0u;
+        while (waited < waitLimit &&
+               InterlockedCompareExchange(&g_drv.shuttingDown, 0, 0) == 0) {
+            DrainDeferredAddRejects();
+            if (InterlockedCompareExchange(&g_drv.pendingAttachFlag, 0, 0) != 0) {
+                ServicePendingBtAddDevice();
+            }
+            const uint32_t genNow = static_cast<uint32_t>(BtCurrentAttachGen());
+            if (BtRecover_ReenumDetected(genBeforeReport, genNow) && BtGetActiveDevice() != NULL) break;
+            Sleep(BT_RECOVER_REENUM_POLL_MS);
+            waited += BT_RECOVER_REENUM_POLL_MS;
+        }
+        if (BtGetActiveDevice() != NULL) {
+            LogInfo("[BT-COLD] Nodo BT recibido por AddDevice tras UsbdReportDeviceConnect "
+                    "(espera=%u ms, gen=%u).",
+                    static_cast<unsigned>(waited), static_cast<unsigned>(BtCurrentAttachGen()));
+            InterlockedExchange(&g_drv.coldState, static_cast<LONG>(COLD_ATTACHED));
+            InterlockedExchange(&g_drv.coldBootProbeActive, 0);
+            return true;
+        }
+        LogInfo("[BT-COLD] UsbdReportDeviceConnect sin AddDevice tras %u ms; pasando a respaldo quirurgico.",
+                static_cast<unsigned>(waited));
+        InterlockedExchange(&g_drv.coldState, static_cast<LONG>(COLD_FAST_PROBE));
+    }
+
+    // Step 1b (surgical fallback): reset ONLY the verified BT dongle node via UsbdResetDevice.
     // Maximo 3 resets quirurgicos por instancia de puerto/dispositivo; nunca
     // VID 0x045E, Mass Storage (0x08), hubs ni registros OHCI.
     // Si se omitio el reset y se cerro limpiamente el nodo obsoleto,
     // coldDirectAttachPending salta directamente al Direct attach validado.
-    const bool directOnly =
-        (InterlockedCompareExchange(&g_drv.coldDirectAttachPending, 0, 0) != 0);
     const DWORD nowResetMs = AnyLink_NowMs();
     const LONG resetCount = InterlockedCompareExchange(&g_drv.coldResetCount, 0, 0);
     if (!directOnly && BtGetActiveDevice() == NULL && g_drv.p_ResetDevice != NULL &&
@@ -3860,6 +4141,7 @@ static bool ProbeAndAttachColdBootDongle() {
         return false;
     }
     const LONG resetBefore = InterlockedCompareExchange(&g_btUsbResetCount, 0, 0);
+    const LONG reenumBefore = InterlockedCompareExchange(&g_btColdReenumCount, 0, 0);
     InterlockedIncrement(&g_drv.btActivityDepth);
     bool result = false;
     __try {
@@ -3870,7 +4152,9 @@ static bool ProbeAndAttachColdBootDongle() {
     if (InterlockedDecrement(&g_drv.btActivityDepth) == 0) {
         InterlockedExchange(&g_btActivityEndMs, static_cast<LONG>(AnyLink_NowMs()));
     }
-    const bool didReset = (InterlockedCompareExchange(&g_btUsbResetCount, 0, 0) != resetBefore);
+    const bool didReset =
+        (InterlockedCompareExchange(&g_btUsbResetCount, 0, 0) != resetBefore) ||
+        (InterlockedCompareExchange(&g_btColdReenumCount, 0, 0) != reenumBefore);
     UsbCold_Release(USB_COLD_OWNER_BT, didReset);
     return result;
 }
@@ -4219,31 +4503,53 @@ static bool SubmitSetConfigurationValue(u16 configValue, DWORD timeoutMs) {
 }
 
 // Recuperacion de EP0 tras STATUS_CANCELLED (0xC0000120) o STALL (0xC0051004):
-// ejecuta desconfiguracion/reconfiguracion real USB 2.0 (SET_CONFIGURATION 0 -> 1)
-// y reinicia los toggles DATA0/DATA1 en el host via UsbdResetEndpoint@892.
+// desarma primero Interrupt IN y Bulk IN (evita la tormenta de STALL 0xC0051004
+// al desconfigurar el dispositivo), ejecuta desconfiguracion/reconfiguracion
+// real USB 2.0 (SET_CONFIGURATION 0 -> 1), reinicia toggles DATA0/DATA1 via
+// UsbdResetEndpoint@892 y vuelve a armar EP Interrupt IN limpiamente.
 static bool ReissueSetConfigurationEp0() {
 #ifdef _XBOX
     if (!g_drv.device || g_drv.ctrlTrb.trb.endpoint == 0 || !g_drv.p_QueueAsyncTransfer) {
         return false;
     }
+    InterlockedExchange(&g_drv.reconfiguringEp0, 1);
+    if (g_drv.p_CancelAsyncTransfer) {
+        if (InterlockedCompareExchange(&g_drv.intrArmed, 0, 0) != 0 && g_drv.intrTrb.endpoint != 0u) {
+            PostBtUsbdCall(BT_USBD_OP_CANCEL_BT, g_drv.device, &g_drv.intrTrb, BT_USBD_TAG_NONE);
+        }
+        if (InterlockedCompareExchange(&g_drv.bulkInArmed, 0, 0) != 0 && g_drv.bulkInHandle != 0u) {
+            PostBtUsbdCall(BT_USBD_OP_CANCEL_BT, g_drv.device, &g_drv.bulkInTrb, BT_USBD_TAG_NONE);
+        }
+        for (DWORD cw = 0u; cw < 300u &&
+             (InterlockedCompareExchange(&g_drv.intrArmed, 0, 0) != 0 ||
+              InterlockedCompareExchange(&g_drv.bulkInArmed, 0, 0) != 0); cw += 10u) {
+            Sleep(10u);
+        }
+    }
     ResetEndpointSerialized(g_drv.device, g_drv.ctrlTrb.trb.endpoint);
     if (SubmitSetConfigurationValue(0u, 800u)) {
         Sleep(120u);
     }
-    if (!SubmitSetConfigurationValue(1u, 1200u)) {
-        return false;
+    const bool cfg1Ok = SubmitSetConfigurationValue(1u, 1200u);
+    if (cfg1Ok) {
+        Sleep(120u);
+        if (g_drv.intrTrb.endpoint != 0u) {
+            ResetEndpointSerialized(g_drv.device, g_drv.intrTrb.endpoint);
+        }
+        if (g_drv.bulkInHandle != 0u) {
+            ResetEndpointSerialized(g_drv.device, g_drv.bulkInHandle);
+        }
+        if (g_drv.bulkOutHandle != 0u) {
+            ResetEndpointSerialized(g_drv.device, g_drv.bulkOutHandle);
+        }
     }
-    Sleep(120u);
-    if (g_drv.intrTrb.endpoint != 0u) {
-        ResetEndpointSerialized(g_drv.device, g_drv.intrTrb.endpoint);
+    InterlockedExchange(&g_drv.consecutiveIntrErrors, 0);
+    InterlockedExchange(&g_drv.reconfiguringEp0, 0);
+    if (cfg1Ok && g_drv.intrTrb.endpoint != 0u &&
+        InterlockedCompareExchange(&g_drv.intrArmed, 0, 0) == 0) {
+        RequestArmInterruptInFromWorker();
     }
-    if (g_drv.bulkInHandle != 0u) {
-        ResetEndpointSerialized(g_drv.device, g_drv.bulkInHandle);
-    }
-    if (g_drv.bulkOutHandle != 0u) {
-        ResetEndpointSerialized(g_drv.device, g_drv.bulkOutHandle);
-    }
-    return true;
+    return cfg1Ok;
 #else
     return false;
 #endif
@@ -6210,6 +6516,8 @@ static void RunBluetoothDiscoveryScan() {
             const bool interesting = a->hasHidService ||
                 (a->hasName && (strstr(a->name, "Xbox") != NULL || strstr(a->name, "xbox") != NULL ||
                                 strstr(a->name, "Vader") != NULL || strstr(a->name, "Flydigi") != NULL ||
+                                strstr(a->name, "Direwolf") != NULL || strstr(a->name, "EasySMX") != NULL ||
+                                strstr(a->name, "X05") != NULL ||
                                 strstr(a->name, "Apex") != NULL || strstr(a->name, "Steam") != NULL ||
                                 strstr(a->name, "Controller") != NULL || strstr(a->name, "Gamepad") != NULL));
             if (!interesting) continue;
@@ -6705,14 +7013,30 @@ unsigned int UsbBt_BootGuardRemainingMs() {
 #endif
 }
 
-// BT-COLD / BT-RECOVER en curso (usado por ENET-COLD y AmpJack xw para no
-// coincidir nunca con resets/sondeos USB de BT).
+// BT-COLD / BT-RECOVER en curso (usado por AmpJack xw para no coincidir nunca
+// con resets/sondeos USB ni inicializacion HCI de BT).
 bool UsbBt_IsColdOrRecoverActive() {
 #ifdef _XBOX
     if (InterlockedCompareExchange(&g_drv.btActivityDepth, 0, 0) > 0) return true;
     if (InterlockedCompareExchange(&g_drv.coldBootProbeActive, 0, 0) != 0) return true;
     if (g_drv.forceDetachDevice != NULL) return true;
     if (InterlockedCompareExchange(&g_drv.pendingAttachFlag, 0, 0) != 0) return true;
+    return false;
+#else
+    return false;
+#endif
+}
+
+// Fase corta de enumeracion/reset USB de BT (excluye la subida de firmware HCI
+// de ~4-10 s sobre EP0 para que ENET-COLD en otro controlador raiz no tenga que
+// esperar 12-48 s tras el boot guard).
+bool UsbBt_IsColdUsbReenumBusy() {
+#ifdef _XBOX
+    if (InterlockedCompareExchange(&g_drv.coldBootProbeActive, 0, 0) != 0) return true;
+    if (InterlockedCompareExchange(&g_drv.pendingAttachFlag, 0, 0) != 0) return true;
+    if (InterlockedCompareExchange(&g_drv.resetReenumPending, 0, 0) != 0) return true;
+    if (g_drv.forceDetachDevice != NULL) return true;
+    if (UsbCold_IsBlocked(USB_COLD_OWNER_ENET)) return true;
     return false;
 #else
     return false;
@@ -7197,14 +7521,17 @@ void UsbBtDriver::WorkerThreadLoop() {
             }
 
             LONG curStage = InterlockedCompareExchange(&g_drv.stage, 0, 0);
-            if ((curStage == USB_STAGE_HCI_INIT || curStage == USB_STAGE_READY) &&
+            const bool reconfigBusy = (InterlockedCompareExchange(&g_drv.reconfiguringEp0, 0, 0) != 0);
+            if (!reconfigBusy &&
+                (curStage == USB_STAGE_HCI_INIT || curStage == USB_STAGE_READY) &&
                 InterlockedCompareExchange(&g_drv.intrArmed, 0, 0) == 0 &&
                 InterlockedCompareExchange(&g_drv.removing, 0, 0) == 0 &&
                 g_drv.device != NULL && g_drv.intrTrb.endpoint != 0) {
                 InterlockedExchange(&g_drv.consecutiveIntrErrors, 0);
                 RequestArmInterruptInFromWorker();
             }
-            if ((curStage == USB_STAGE_READY) &&
+            if (!reconfigBusy &&
+                (curStage == USB_STAGE_READY) &&
                 g_drv.bulkInHandle != 0 &&
                 InterlockedCompareExchange(&g_drv.bulkInArmed, 0, 0) == 0 &&
                 InterlockedCompareExchange(&g_drv.aclBackpressure, 0, 0) == 0 &&
@@ -8016,6 +8343,10 @@ bool UsbBtDriver::Initialize() {
         InterlockedExchange(&g_cold24GhzProbeDone, 0);
         InterlockedExchange(&g_btActivityEndMs, 0);
         InterlockedExchange(&g_btUsbResetCount, 0);
+        InterlockedExchange(&g_btColdReenumCount, 0);
+        g_pBtReportDeviceConnect = NULL;
+        g_btReportConnectChecked = false;
+        g_btColdUnrecLogged = false;
         InterlockedExchange(&g_coldUsbOwner, USB_COLD_OWNER_NONE);
         InterlockedExchange(&g_coldUsbPauseUntilMs, 0);
         InterlockedExchange(&g_btAddRejectProd, 0);
@@ -8747,6 +9078,8 @@ int UsbBtDriver::GetDiscoveredDevices(BtDiscoveredDevice* outList, int maxCount)
             const bool interesting = a->hasHidService ||
                 (a->hasName && (strstr(a->name, "Xbox") != NULL || strstr(a->name, "xbox") != NULL ||
                                 strstr(a->name, "Vader") != NULL || strstr(a->name, "Flydigi") != NULL ||
+                                strstr(a->name, "Direwolf") != NULL || strstr(a->name, "EasySMX") != NULL ||
+                                strstr(a->name, "X05") != NULL ||
                                 strstr(a->name, "Apex") != NULL || strstr(a->name, "Steam") != NULL ||
                                 strstr(a->name, "Controller") != NULL || strstr(a->name, "Gamepad") != NULL));
             if (!interesting) continue;
@@ -8842,6 +9175,96 @@ void UsbdDpc_RemoveComplete(void* dev) {
     PostBtUsbdCall(BT_USBD_OP_REMOVE_COMPLETE_RAW, dev, NULL, BT_USBD_TAG_NONE);
 #else
     (void)dev;
+#endif
+}
+
+long UsbdDpc_OpenDefaultEndpoint(void* dev, u32* outEp) {
+    if (outEp) *outEp = 0u;
+#ifdef _XBOX
+    if (!dev || !outEp) return static_cast<long>(STATUS_UNSUCCESSFUL);
+    BtUsbdRequest* request = NULL;
+    for (u32 i = 0; i < ARRAYSIZE(g_btUsbdRequests); ++i) {
+        if (InterlockedCompareExchange(&g_btUsbdRequests[i].refs, 2, 0) == 0) {
+            request = &g_btUsbdRequests[i];
+            break;
+        }
+    }
+    if (!request) return static_cast<long>(STATUS_UNSUCCESSFUL);
+    request->epHandleOut = 0u;
+    request->result = STATUS_UNSUCCESSFUL;
+    InterlockedExchange(&request->state, BT_USBD_REQUEST_QUEUED);
+    if (!PostBtUsbdCall(BT_USBD_OP_OPEN_DEFAULT_RAW, dev, NULL, BT_USBD_TAG_NONE, request)) {
+        InterlockedExchange(&request->refs, 0);
+        return static_cast<long>(STATUS_UNSUCCESSFUL);
+    }
+    const DWORD start = AnyLink_NowMs();
+    LONG state;
+    while ((state = InterlockedCompareExchange(&request->state, 0, 0)) != BT_USBD_REQUEST_DONE) {
+        if (AnyLink_NowMs() - start >= 1000u) {
+            state = InterlockedCompareExchange(&request->state, BT_USBD_REQUEST_DISCARDED,
+                                               BT_USBD_REQUEST_QUEUED);
+            if (state != BT_USBD_REQUEST_RUNNING) break;
+        }
+        Sleep(5);
+    }
+    NTSTATUS res = STATUS_UNSUCCESSFUL;
+    if (state == BT_USBD_REQUEST_DONE) {
+        __lwsync();
+        res = request->result;
+        *outEp = request->epHandleOut;
+    }
+    InterlockedDecrement(&request->refs);
+    return static_cast<long>(res);
+#else
+    (void)dev;
+    return -1;
+#endif
+}
+
+long UsbdDpc_OpenEndpoint(void* dev, u8 epType, u8 epAddr, u16 maxPkt, u8 interval, u32* outEp) {
+    if (outEp) *outEp = 0u;
+#ifdef _XBOX
+    if (!dev || !outEp) return static_cast<long>(STATUS_UNSUCCESSFUL);
+    BtUsbdRequest* request = NULL;
+    for (u32 i = 0; i < ARRAYSIZE(g_btUsbdRequests); ++i) {
+        if (InterlockedCompareExchange(&g_btUsbdRequests[i].refs, 2, 0) == 0) {
+            request = &g_btUsbdRequests[i];
+            break;
+        }
+    }
+    if (!request) return static_cast<long>(STATUS_UNSUCCESSFUL);
+    request->epHandleOut = 0u;
+    request->epType      = epType;
+    request->epAddr      = epAddr;
+    request->epMaxPkt    = maxPkt;
+    request->epInterval  = interval;
+    request->result      = STATUS_UNSUCCESSFUL;
+    InterlockedExchange(&request->state, BT_USBD_REQUEST_QUEUED);
+    if (!PostBtUsbdCall(BT_USBD_OP_OPEN_EP_RAW, dev, NULL, BT_USBD_TAG_NONE, request)) {
+        InterlockedExchange(&request->refs, 0);
+        return static_cast<long>(STATUS_UNSUCCESSFUL);
+    }
+    const DWORD start = AnyLink_NowMs();
+    LONG state;
+    while ((state = InterlockedCompareExchange(&request->state, 0, 0)) != BT_USBD_REQUEST_DONE) {
+        if (AnyLink_NowMs() - start >= 1000u) {
+            state = InterlockedCompareExchange(&request->state, BT_USBD_REQUEST_DISCARDED,
+                                               BT_USBD_REQUEST_QUEUED);
+            if (state != BT_USBD_REQUEST_RUNNING) break;
+        }
+        Sleep(5);
+    }
+    NTSTATUS res = STATUS_UNSUCCESSFUL;
+    if (state == BT_USBD_REQUEST_DONE) {
+        __lwsync();
+        res = request->result;
+        *outEp = request->epHandleOut;
+    }
+    InterlockedDecrement(&request->refs);
+    return static_cast<long>(res);
+#else
+    (void)dev; (void)epType; (void)epAddr; (void)maxPkt; (void)interval;
+    return -1;
 #endif
 }
 

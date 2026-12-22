@@ -59,7 +59,8 @@ DWORD __fastcall UsbEnetGetReceiveInFlightCount() {
 }
 
 NTSTATUS UsbEnetAddDevice(PUSBD_DEVICE_NODE DeviceNode, CUsbEnetChipset* Chipset,
-                          NTSTATUS RejectStatus, volatile LONG* RemoveRequest) {
+                          NTSTATUS RejectStatus, volatile LONG* RemoveRequest,
+                          const USBENET_CUSTOM_ENDPOINTS* CustomEndpoints) {
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || DeviceNode == NULL)
         return STATUS_UNSUCCESSFUL;
 
@@ -73,31 +74,49 @@ NTSTATUS UsbEnetAddDevice(PUSBD_DEVICE_NODE DeviceNode, CUsbEnetChipset* Chipset
     g_enetDiagInitStep = 0;
     g_enetDiagInitResult = 0;
 
-    USB_ENDPOINT_DESCRIPTOR InterruptEndpoint = {0}, ReceiveEndpoint, TransmitEndpoint;
+    USB_ENDPOINT_DESCRIPTOR InterruptEndpoint = {0}, ReceiveEndpoint = {0}, TransmitEndpoint = {0};
     PVOID Buffer = NULL;
     NTSTATUS Status = RejectStatus;
     if (NT_SUCCESS(Status)) {
         __try {
-            const PUSB_ENDPOINT_DESCRIPTOR Interrupt = UsbdGetEndpointDescriptor(DeviceNode, 0, 3, 1);
-            const PUSB_ENDPOINT_DESCRIPTOR Receive = UsbdGetEndpointDescriptor(DeviceNode, 0, 2, 1);
-            const PUSB_ENDPOINT_DESCRIPTOR Transmit = UsbdGetEndpointDescriptor(DeviceNode, 0, 2, 0);
-            if (Chipset == NULL || (Chipset->UsesInterruptLinkStatus() && Interrupt == NULL)) {
-                g_enetDiagAddStage = 2;
-                Status = STATUS_UNSUCCESSFUL;
-            } else if (Receive == NULL || Transmit == NULL) {
-                g_enetDiagAddStage = Receive == NULL ? 3 : 4;
-                Status = STATUS_UNSUCCESSFUL;
+            if (CustomEndpoints != NULL) {
+                if (Chipset == NULL || (Chipset->UsesInterruptLinkStatus() && !CustomEndpoints->HasInterrupt)) {
+                    g_enetDiagAddStage = 2;
+                    Status = STATUS_UNSUCCESSFUL;
+                } else {
+                    if (CustomEndpoints->HasInterrupt) InterruptEndpoint = CustomEndpoints->Interrupt;
+                    ReceiveEndpoint = CustomEndpoints->Receive;
+                    TransmitEndpoint = CustomEndpoints->Transmit;
+                    Buffer = MmAllocatePhysicalMemory(2, PhysicalBufferSize, 4);
+                    if (Buffer != NULL)
+                        ZeroMemory(Buffer, PhysicalBufferSize);
+                    else {
+                        g_enetDiagAddStage = 5;
+                        Status = STATUS_INSUFFICIENT_RESOURCES;
+                    }
+                }
             } else {
-                if (Interrupt != NULL) InterruptEndpoint = *Interrupt;
-                ReceiveEndpoint = *Receive;
-                TransmitEndpoint = *Transmit;
-                // Init toma NicLock y eleva IRQL. Preparar el buffer DMA antes.
-                Buffer = MmAllocatePhysicalMemory(2, PhysicalBufferSize, 4);
-                if (Buffer != NULL)
-                    ZeroMemory(Buffer, PhysicalBufferSize);
-                else {
-                    g_enetDiagAddStage = 5;
-                    Status = STATUS_INSUFFICIENT_RESOURCES;
+                const PUSB_ENDPOINT_DESCRIPTOR Interrupt = UsbdGetEndpointDescriptor(DeviceNode, 0, 3, 1);
+                const PUSB_ENDPOINT_DESCRIPTOR Receive = UsbdGetEndpointDescriptor(DeviceNode, 0, 2, 1);
+                const PUSB_ENDPOINT_DESCRIPTOR Transmit = UsbdGetEndpointDescriptor(DeviceNode, 0, 2, 0);
+                if (Chipset == NULL || (Chipset->UsesInterruptLinkStatus() && Interrupt == NULL)) {
+                    g_enetDiagAddStage = 2;
+                    Status = STATUS_UNSUCCESSFUL;
+                } else if (Receive == NULL || Transmit == NULL) {
+                    g_enetDiagAddStage = Receive == NULL ? 3 : 4;
+                    Status = STATUS_UNSUCCESSFUL;
+                } else {
+                    if (Interrupt != NULL) InterruptEndpoint = *Interrupt;
+                    ReceiveEndpoint = *Receive;
+                    TransmitEndpoint = *Transmit;
+                    // Init toma NicLock y eleva IRQL. Preparar el buffer DMA antes.
+                    Buffer = MmAllocatePhysicalMemory(2, PhysicalBufferSize, 4);
+                    if (Buffer != NULL)
+                        ZeroMemory(Buffer, PhysicalBufferSize);
+                    else {
+                        g_enetDiagAddStage = 5;
+                        Status = STATUS_INSUFFICIENT_RESOURCES;
+                    }
                 }
             }
         } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -126,6 +145,13 @@ NTSTATUS UsbEnetAddDevice(PUSBD_DEVICE_NODE DeviceNode, CUsbEnetChipset* Chipset
     g_enetDiagAddCompleteReturned = 1;
     if (!NT_SUCCESS(Status)) return Status;
     g_enetDiagAddStage = 7;
+
+    if (CustomEndpoints != NULL && CustomEndpoints->BeforeInit != NULL) {
+        if (!CustomEndpoints->BeforeInit(DeviceNode, CustomEndpoints->BeforeInitContext)) {
+            g_enetDiagInitResult = 5;
+            return STATUS_UNSUCCESSFUL;
+        }
+    }
 
     CUsbEnet::InitDeviceExtension(&g_UsbEnet, DeviceNode, &InterruptEndpoint, &ReceiveEndpoint, &TransmitEndpoint);
     g_enetDiagAddStage = 8;

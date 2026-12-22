@@ -3,6 +3,7 @@
 #include "Ax88178.h"
 #include "Ax88179x_178A_772D.h"
 #include "Rtl8153.h"
+#include "../usb_enet_logic.h"
 
 CUsbEnetChipset* g_UsbEnetChipset = &g_Ax88178Chipset;
 
@@ -35,33 +36,29 @@ BOOL CUsbEnetChipset::ProcessInterruptLinkStatus(CUsbEnet* Device, const BYTE* D
 }
 
 CUsbEnetChipset* UsbEnetFindChipset(USHORT VendorIdRaw, USHORT ProductIdRaw, USHORT DeviceRevision) {
-    if (VendorIdRaw == g_Rtl8153Chipset.GetVendorIdRaw() && ProductIdRaw == g_Rtl8153Chipset.GetProductIdRaw())
+    // Raw values are little-endian USB IDs stored as PPC big-endian USHORT.
+    const uint16_t vid = _byteswap_ushort(VendorIdRaw);
+    const uint16_t pid = _byteswap_ushort(ProductIdRaw);
+    if (vid == 0x045Eu) return NULL; // Exclusion estricta Microsoft
+
+    if (UsbEnetLogic_IsRtl8153FamilyId(vid, pid))
         return &g_Rtl8153Chipset;
 
-    // TP-Link UE300 (2357:0601) is an RTL8153 under TP-Link's IDs, as listed
-    // in Linux r8152. Raw values are byte-swapped as read on PPC.
-    if (VendorIdRaw == 0x5723 && ProductIdRaw == 0x0106)
-        return &g_Rtl8153Chipset;
-
-    if (VendorIdRaw == 0x950B && ProductIdRaw == 0x9017) {
-        switch (DeviceRevision) {
-            case 0x0100: return &g_Ax88179Chipset;
-            case 0x0200: return &g_Ax88179ABChipset;
-            case 0x0300: return &g_Ax88772DChipset;
-            case 0x0400: return &g_Ax88279Chipset;
+    if (UsbEnetLogic_IsAx88179FamilyId(vid, pid)) {
+        switch (UsbEnetLogic_Ax179MajorRevision(vid, DeviceRevision)) {
+            case 0x0100u: return &g_Ax88179Chipset;
+            case 0x0200u: return &g_Ax88179ABChipset;
+            case 0x0300u: return &g_Ax88772DChipset;
+            case 0x0400u: return &g_Ax88279Chipset;
             default: return NULL;
         }
     }
 
-    CUsbEnetChipset* Chipsets[] = {
-        &g_Ax88178Chipset,
-        &g_Ax88178AChipset
-    };
+    if (vid == 0x0B95u && pid == 0x178Au)
+        return &g_Ax88178AChipset;
 
-    for (DWORD Index = 0; Index < ARRAYSIZE(Chipsets); Index++) {
-        if (Chipsets[Index]->GetVendorIdRaw() == VendorIdRaw && Chipsets[Index]->GetProductIdRaw() == ProductIdRaw)
-            return Chipsets[Index];
-    }
+    if (UsbEnetLogic_IsAx88178Id(vid, pid))
+        return &g_Ax88178Chipset;
 
     return NULL;
 }

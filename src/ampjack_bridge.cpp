@@ -246,7 +246,7 @@ static DWORD __stdcall AjXamThread(LPVOID param) {
                     BARRIER();
                 }
                 BYTE dummy = 0xFF;
-                int st = pBind(uid, ctx, 1 /* category 1: headset */, connect ? FALSE : TRUE, &dummy);
+                int st = Xv_CallXamBind(uid, ctx, 1u /* category 1: headset */, connect ? 0u : 1u, &dummy);
                 if (!connect) {
                     g_ajSlots[i].boundUid = 0;
                     g_ajSlots[i].boundCtx = 0;

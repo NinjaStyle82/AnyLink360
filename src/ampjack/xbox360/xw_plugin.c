@@ -287,15 +287,23 @@ static void find_audio_endpoints(struct xw_port *p, void *node, const u8 *known_
 	p->aud_desc = 2;
 	p->gep_in = (u32)pUsbdGetEndpointDescriptor(node, 0, USBD_TYPE_ISOCH, EP_DIR_IN);
 	p->gep_out = (u32)pUsbdGetEndpointDescriptor(node, 0, USBD_TYPE_ISOCH, EP_DIR_OUT);
-	if (!g_audio_kernel_ok || !known_ed)
+	if (!g_audio_kernel_ok || !known_ed || !node || !MmIsAddressValid(node))
 		goto done;
-	d = *(const u8 *const *)(K_USBD_CONFIG_TABLE + ((n[11] >> 1) & 0xC));
+	{
+		const u8 *const *slot_ptr =
+			(const u8 *const *)(K_USBD_CONFIG_TABLE + ((n[11] >> 1) & 0xC));
+		if (!MmIsAddressValid((PVOID)slot_ptr))
+			goto done;
+		d = *slot_ptr;
+	}
 	if ((u32)d < 0x80000000u)
 		goto done;
 	d += 96;
+	if (!MmIsAddressValid((PVOID)d) || !MmIsAddressValid((PVOID)(d + 3)))
+		goto done;
 	total = (u32)(d[2] | d[3] << 8);
 	if (d[0] != 9 || d[1] != 2 || total < 9 || total > 1024 || known_ed < d ||
-	    known_ed >= d + total)
+	    known_ed >= d + total || !MmIsAddressValid((PVOID)(d + total - 1)))
 		goto done;
 	for (end = d + total; d + 2 <= end && d[0] >= 2 && d + d[0] <= end; d += d[0]) {
 		if (d[1] == 4 && d[0] >= 9) {

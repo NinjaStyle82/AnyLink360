@@ -91,3 +91,42 @@ static inline bool BtRecover_ShouldTryRealtekDropFw(bool isRealtek,
                                                     bool dropFwUsed) {
     return isRealtek && kickRecoveryUsed && !dropFwUsed;
 }
+
+// Operacion permitida en arranque en frio BT sobre un nodo BT verificado sin
+// reclamar (excluye siempre 0x045E, Mass Storage 0x08, hubs 0x09, audio 0x01,
+// Ethernet allowlist y dispositivos con driver ajeno):
+//  - Si el puerto esta en UnrecognizedPort (0x801A7FA0) y UsbdReportDeviceConnect
+//    esta validado (kernel 17559) y aun no se probo para este puerto: reofertar
+//    el puerto via UsbdReportDeviceConnect SIN reset de bus USB y SIN quemar
+//    ningun ciclo de recuperacion (evita bloquear MCUs Realtek en warm reboot).
+//  - En caso contrario (o si ReportDeviceConnect ya se probo sin AddDevice):
+//    caer a UsbdResetDevice quirurgico si esta disponible.
+enum BtColdReenumOp {
+    BT_COLD_OP_NONE = 0,
+    BT_COLD_OP_REPORT_CONNECT = 1,
+    BT_COLD_OP_RESET_DEVICE = 2
+};
+
+struct BtColdReenumPolicy {
+    static int ChooseColdReenumOp(bool inUnrecognizedTable,
+                                  bool reportConnectAvailable,
+                                  bool reportAlreadyTriedForPort,
+                                  bool resetAvailable) {
+        if (inUnrecognizedTable && reportConnectAvailable && !reportAlreadyTriedForPort) {
+            return BT_COLD_OP_REPORT_CONNECT;
+        }
+        if (resetAvailable) {
+            return BT_COLD_OP_RESET_DEVICE;
+        }
+        return BT_COLD_OP_NONE;
+    }
+
+    // Cuando un dongle BT estandar (0xE0/0x01/0x01) o allowlist esta en
+    // UnrecognizedPort con descriptor cacheado valido y sin driver ajeno,
+    // evitar sondeos EP0 redundantes sobre su EP0 cerrado antes de reofertarlo.
+    static bool ShouldSkipEp0ProbeOnUnrecognized(bool inUnrecognizedTable,
+                                                 bool cachedDescValid,
+                                                 bool isDirectHciOrAllowlist) {
+        return inUnrecognizedTable && cachedDescValid && isDirectHciOrAllowlist;
+    }
+};

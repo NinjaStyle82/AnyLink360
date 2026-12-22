@@ -377,6 +377,7 @@ private:
     bool               m_incomingWaitAvdtp;
     u32                m_incomingAvdtpWaitMs;
     u32                m_bleRetryMs;
+    u32                m_bleScanActiveMs;
     bool               m_brInquiryActive;
     u32                m_lastDiagBadAcl;
 

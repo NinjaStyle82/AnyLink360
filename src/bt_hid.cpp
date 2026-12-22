@@ -256,6 +256,9 @@ static void ApplyCodKind(BtHidSlot& s) {
         ContainsNoCaseAscii(s.remoteName, "ipega") ||
         ContainsNoCaseAscii(s.remoteName, "PG-") ||
         ContainsNoCaseAscii(s.remoteName, "gamesir") ||
+        ContainsNoCaseAscii(s.remoteName, "easysmx") ||
+        ContainsNoCaseAscii(s.remoteName, "x05") ||
+        ContainsNoCaseAscii(s.remoteName, "direwolf") ||
         ContainsNoCaseAscii(s.remoteName, "8bitdo") ||
         ContainsNoCaseAscii(s.remoteName, "dualshock") ||
         ContainsNoCaseAscii(s.remoteName, "dualsense") ||
@@ -360,6 +363,7 @@ static void InferProfileFromName(const char* name, HidDeviceInfo& info) {
         info.hasReportIds = 1u;
     } else if (ContainsNoCaseAscii(name, "Vader") ||
                ContainsNoCaseAscii(name, "Flydigi") ||
+               ContainsNoCaseAscii(name, "Direwolf") ||
                ContainsNoCaseAscii(name, "APEX")) {
         // Vader 4 Pro por Bluetooth (D7D7:0041): DInput de 15 bytes. El
         // reporte BLE/HOGP se decodifica ademas con su Report Map; aqui se
@@ -405,6 +409,13 @@ static void InferProfileFromName(const char* name, HidDeviceInfo& info) {
         info.family   = HID_FAMILY_PS3;
         info.vid      = 0x054Cu;
         info.pid      = 0x0268u;
+        info.hasReportIds = 1u;
+    } else if (ContainsNoCaseAscii(name, "EasySMX") ||
+               ContainsNoCaseAscii(name, "X05")) {
+        info.brand    = HID_BRAND_GENERIC;
+        info.model    = HID_MODEL_ANDROID;
+        info.protocol = HID_PROTO_ANDROID;
+        info.vid      = 0x20BCu;
         info.hasReportIds = 1u;
     } else if (ContainsNoCaseAscii(name, "8BitDo")) {
         info.brand    = HID_BRAND_8BITDO;

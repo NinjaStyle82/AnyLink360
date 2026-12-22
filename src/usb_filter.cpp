@@ -13,8 +13,16 @@ static bool UsbFilter_Is24GHzDongle(u16 vid, u16 pid, u8 devClass) {
          pid == 0x1034u || pid == 0x1035u || pid == 0x103Eu || pid == 0x10B8u)) {
         return true; // GameSir Cyclone 2 (issue #25/#29), Super Nova y G7 Pro 2.4 GHz
     }
-    if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi Vader / Apex 2.4 GHz
-    if (vid == 0x2F24u) return true;                    // Flydigi 2.4 GHz / receptores
+    if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi Vader / Apex / Direwolf 2.4 GHz
+    if (vid == 0x37D7u &&
+        (pid == 0x2401u || pid == 0x2501u || pid == 0x2502u)) {
+        return true; // Flydigi V2 (Vader 5 / Apex 5 / Apex 6 / Direwolf 4 V2)
+    }
+    if (vid == 0x20BCu &&
+        (pid == 0x5134u || pid == 0x514Au || pid == 0x5500u || pid == 0x9100u)) {
+        return true; // EasySMX / BETOP 2.4 GHz XInput receivers
+    }
+    if (vid == 0x2F24u) return true;                    // Flydigi / EasySMX 2.4 GHz / receptores
     if (vid == 0x2DC8u &&
         (pid == 0x3106u || pid == 0x3107u || pid == 0x3109u || pid == 0x310Au)) {
         return true; // 8BitDo 2.4 GHz receivers
@@ -32,6 +40,14 @@ bool UsbFilter_IsColdBoot24GHzAllowlisted(u16 vid, u16 pid) {
         return true; // GameSir 2.4 GHz (#25/#29)
     }
     if (vid == 0x04B4u && pid == 0x2412u) return true; // Flydigi 2.4 GHz (#38/#40)
+    if (vid == 0x37D7u &&
+        (pid == 0x2401u || pid == 0x2501u || pid == 0x2502u)) {
+        return true; // Flydigi V2 2.4 GHz
+    }
+    if (vid == 0x20BCu &&
+        (pid == 0x5134u || pid == 0x514Au || pid == 0x5500u || pid == 0x9100u)) {
+        return true; // EasySMX / BETOP 2.4 GHz
+    }
     if (vid == 0x2DC8u &&
         (pid == 0x3106u || pid == 0x3107u || pid == 0x3109u || pid == 0x310Au)) {
         return true; // 8BitDo 2.4 GHz
@@ -73,7 +89,10 @@ bool UsbFilter_IsKnownGamepadVid(u16 vid) {
         case 0x0079u: // DragonRise / Generico USB
         case 0x0810u: // Twin USB / Personal Communication
         case 0x1532u: // Razer
-        case 0x2F24u: // Flydigi / terceros
+        case 0x2F24u: // Flydigi / EasySMX / terceros
+        case 0x37D7u: // Flydigi V2 (Apex 5/6, Vader 5, Direwolf 4 V2)
+        case 0x20BCu: // EasySMX / BETOP (X05 Pro / X10 / X15 / etc.)
+        case 0x11C1u: // EasySMX (11C1:9101)
         case 0x044Fu: // Thrustmaster
         case 0x046Du: // Logitech
         case 0x11C0u: // Betop / generico
@@ -132,6 +151,10 @@ bool UsbFilter_ShouldClaim(
     // driver nativo y solo se captura la interfaz 2.
     if (vid == 0x04B4u && pid == 0x2412u && ifClass == 0x03u) {
         return (ifNumber == 2u);
+    }
+    // Flydigi V2 (37D7:*): expone su protocolo HID propietario en if=1 o if=2.
+    if (vid == 0x37D7u && ifClass == 0x03u) {
+        return (ifNumber == 1u || ifNumber == 2u);
     }
 
     if (devClass == 0x08u || ifClass == 0x08u) return false; // almacenamiento

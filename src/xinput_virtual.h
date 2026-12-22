@@ -59,6 +59,10 @@ static const u8 XV_SRC_BLE     = 4;
 static const u8 XV_SRC_AMPJACK = 5;
 u8   Xv_GetPlayerForSource(u8 sourceType, u8 sourceSlot);
 bool Xv_GetSlotUidAndCtx(u8 sourceType, u8 sourceSlot, u32* outUid, u32* outCtx);
+// Llamada serializada y protegida (CRITICAL_SECTION + SEH) a XamUserBindDeviceCallback.
+// Compartida por xinput_virtual y ampjack_bridge (AjXamThread) para impedir
+// carreras concurrentes dentro de XAM al cambiar mandos o auriculares.
+int  Xv_CallXamBind(u32 uid, u32 ctx, u8 category, u8 disconnect, u8* outUser);
 u8   Xv_GetActiveMask();
 u32  Xv_GetActiveCount();
 

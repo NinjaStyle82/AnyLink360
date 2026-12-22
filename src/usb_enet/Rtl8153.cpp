@@ -3,6 +3,7 @@
 #include "Rtl8153.h"
 #include "CUsbEnet.h"
 #include "Main.h"
+#include "../usb_enet_logic.h"
 
 #if USBENET_DEBUG
 #define USBENET_LOG(_fmt, ...) DbgPrint("[RTL8153] " _fmt "\n", __VA_ARGS__)
@@ -135,6 +136,10 @@ VOID CRtl8153::ResetState(CUsbEnet* Device) {
     m_FilterUpdatePending = FALSE;
     m_MacUpdatePending = FALSE;
     m_RuntimeMacStep = 0;
+    m_PipeResetMask = 0;
+    m_LastPipeResetTick[0] = 0;
+    m_LastPipeResetTick[1] = 0;
+    m_LastPipeResetTick[2] = 0;
 }
 
 NTSTATUS CRtl8153::QueueRead(CUsbEnet* Device, RTL8153_REGISTER_SPACE Space, USHORT Register) {
@@ -917,6 +922,23 @@ NTSTATUS CRtl8153::RequestFullReinitialize(CUsbEnet* Device, DWORD Reason) {
     return STATUS_NOT_SUPPORTED;
 }
 
+VOID CRtl8153::HandleTransportCompletion(CUsbEnet* Device, USBENET_TRANSPORT_PIPE Pipe, NTSTATUS Status) {
+    const DWORD Index = static_cast<DWORD>(Pipe);
+    if (Device == NULL || Index >= 3)
+        return;
+
+    const BOOL Stopping = (Device->Flags & (USBENET_STATE_RESETTING | USBENET_STATE_STOPPING)) != 0;
+    const DWORD CurrentTick = AnyLink_NowMs();
+    if (UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(
+            Stopping != FALSE,
+            static_cast<uint32_t>(Status),
+            static_cast<uint32_t>(CurrentTick),
+            static_cast<uint32_t>(m_LastPipeResetTick[Index]),
+            1000u)) {
+        m_PipeResetMask |= (1u << Index);
+    }
+}
+
 BOOL CRtl8153::UsesInterruptLinkStatus() const {
     return TRUE;
 }
@@ -964,6 +986,25 @@ VOID CRtl8153::RunTimer(CUsbEnet* Device) {
         }
     } else if (Device->InitStage == Rtl8153InitComplete) {
         Device->PrintThroughputStats(CurrentTick);
+
+        if (m_PipeResetMask != 0) {
+            const DWORD PendingMask = m_PipeResetMask;
+            m_PipeResetMask = 0;
+            for (DWORD Index = 0; Index < 3; ++Index) {
+                if ((PendingMask & (1u << Index)) == 0)
+                    continue;
+                m_LastPipeResetTick[Index] = CurrentTick;
+                Device->ResetTransportEndpoint(static_cast<USBENET_TRANSPORT_PIPE>(Index));
+                UsbEnetNotePipeReset();
+                if (Index == static_cast<DWORD>(UsbEnetTransportReceive) &&
+                    (Device->Flags & ReceiveRunning) != 0) {
+                    Device->SubmitReceive();
+                }
+            }
+        } else if ((Device->Flags & ReceiveRunning) != 0 &&
+                   Device->GetReceiveInFlightCount() < RECV_PACKET_COUNT) {
+            Device->SubmitReceive();
+        }
 
         if (CurrentTick - m_LastLinkPollTick >= 1000) {
             m_LinkPollPending = TRUE;
@@ -1090,7 +1131,12 @@ BOOL CRtl8153::AppendTransmitFrame(CUsbEnet* Device, PBYTE Buffer, DWORD Capacit
     Descriptor->Options2 = 0;
     memcpy(reinterpret_cast<PBYTE>(Descriptor) + sizeof(RTL8153_TX_DESCRIPTOR), Frame, Length);
 
-    *FramedLength = Length;
+    /* FramedLength must account for the entire TX record (alignment padding +
+     * 8-byte RTL8153 descriptor + Ethernet frame) because CountXmitTrackerFrames
+     * subtracts each packet's Length from Transfer.BufferLength. Reporting only
+     * Length left 8+ bytes unconsumed, walked all 80 packet slots, underflowed
+     * TxPacketInUseCount, and wiped other trackers' metadata under burst load. */
+    *FramedLength = Required;
     *BytesWritten = Required;
     *HasTerminator = FALSE;
     return TRUE;

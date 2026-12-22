@@ -43,21 +43,96 @@ static inline uint16_t UsbEnetLogic_ReadU16LE(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
 }
 
+// Helpers puros de identificacion de chipsets USB Ethernet (Linux r8152.c,
+// ax88179_178a.c, asix_devices.c y NetUsb360).
+// Regla de seguridad absoluta: VID 0x045E (Microsoft) queda SIEMPRE excluido.
+static inline bool UsbEnetLogic_IsAx88179FamilyId(uint16_t vid, uint16_t pid) {
+    if (vid == 0x0B95u && pid == 0x1790u) return true; // ASIX AX88179 / 179A / 179B / 772D / 279
+    if (vid == 0x04B4u && pid == 0x3610u) return true; // Cypress GX3 SuperSpeed Gigabit
+    if (vid == 0x2001u && pid == 0x4A00u) return true; // D-Link DUB-1312
+    if (vid == 0x0DF6u && pid == 0x0072u) return true; // Sitecom LN-032
+    if (vid == 0x04E8u && pid == 0xA100u) return true; // Samsung USB 3.0 Ethernet
+    if (vid == 0x17EFu && pid == 0x304Bu) return true; // Lenovo OneLinkDock Gigabit
+    if (vid == 0x050Du && pid == 0x0128u) return true; // Belkin B2B128
+    if (vid == 0x0930u && pid == 0x0A13u) return true; // Toshiba USB 3.0 GBit
+    if (vid == 0x0711u && pid == 0x0179u) return true; // MCT U3-A9003
+    if (vid == 0x07C9u && (pid == 0x000Eu || pid == 0x000Fu || pid == 0x0010u)) return true; // Allied Telesis AT-UMC2000/200/SP
+    return false;
+}
+
+// Normaliza la revision mayor (0x0100=AX88179, 0x0200=AX88179A/B,
+// 0x0300=AX88772D, 0x0400=AX88279). Cubre sub-revisiones como 0x0201 sin
+// rechazarlas y falla cerrado (>= 0x0500 -> 0).
+static inline uint16_t UsbEnetLogic_Ax179MajorRevision(uint16_t vid, uint16_t bcdDevice) {
+    const uint16_t major = static_cast<uint16_t>(bcdDevice & 0xFF00u);
+    if (vid == 0x0B95u) {
+        if (major == 0x0100u || major == 0x0200u || major == 0x0300u || major == 0x0400u) {
+            return major;
+        }
+        return 0u;
+    }
+    if (major == 0x0200u || major == 0x0300u || major == 0x0400u) return major;
+    if (major < 0x0200u) return 0x0100u; // OEMs AX88179 con bcdDevice 0x0001 / 0x0100
+    return 0u;
+}
+
+static inline bool UsbEnetLogic_IsAx88178Id(uint16_t vid, uint16_t pid) {
+    if (vid == 0x0B95u && pid == 0x1780u) return true; // ASIX AX88178 (original devkit)
+    if (vid == 0x08DDu && pid == 0x0114u) return true; // Billionton GUSB2AM-1G-B
+    if (vid == 0x0411u && pid == 0x006Eu) return true; // Buffalo LUA-U2-GT
+    if (vid == 0x0DF6u && (pid == 0x0056u || pid == 0x061Cu)) return true; // Sitecom LN-031 / LN-028
+    if (vid == 0x0789u && pid == 0x0160u) return true; // Logitec LAN-GTJ/U2A
+    if (vid == 0x1737u && pid == 0x0039u) return true; // Linksys USB1000
+    if (vid == 0x04BBu && pid == 0x0930u) return true; // IO-DATA ETG-US2
+    if (vid == 0x050Du && pid == 0x5055u) return true; // Belkin F5D5055
+    if (vid == 0x14EAu && pid == 0xAB11u) return true; // Abocom Gigabit
+    return false;
+}
+
+static inline bool UsbEnetLogic_IsRtl8153FamilyId(uint16_t vid, uint16_t pid) {
+    if (vid == 0x0BDAu && pid == 0x8153u) return true; // Realtek RTL8153 / RTL8153B
+    if (vid == 0x2357u && (pid == 0x0601u || pid == 0x0602u)) return true; // TP-Link UE300 / UE300C / UE306 / UE330
+    if (vid == 0x04E8u && pid == 0xA101u) return true; // Samsung USB Ethernet
+    if (vid == 0x13B1u && pid == 0x0041u) return true; // Linksys USB3GIGV1
+    if (vid == 0x0955u && pid == 0x09FFu) return true; // NVIDIA SHIELD Ethernet
+    if (vid == 0x2001u && pid == 0xB301u) return true; // D-Link DUB-E100/1312 RTL8153
+    if (vid == 0x413Cu && pid == 0xB097u) return true; // Dell USB-C Ethernet
+    if (vid == 0x0B05u && pid == 0x1976u) return true; // ASUS USB Ethernet
+    if (vid == 0x20F4u && (pid == 0xE02Bu || pid == 0xE02Cu)) return true; // TRENDnet TU3-ETG / TUC-ETG
+    if (vid == 0x17EFu) {
+        switch (pid) {
+            case 0x304Fu: case 0x3054u: case 0x3062u: case 0x3069u:
+            case 0x3082u: case 0x3098u: case 0x7205u: case 0x720Cu:
+            case 0x7214u: case 0x721Eu: case 0xA359u: case 0xA387u:
+                return true; // Lenovo USB 3.0 / USB-C Ethernet (RTL8153/B; verificado por PlaTcr0)
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
 // Allowlist estricta de adaptadores USB Ethernet soportados.
 // bcdDevice se expresa como valor USB normal (0x0100 = rev 1.00).
 static inline bool UsbEnetLogic_IsAllowedId(uint16_t vid, uint16_t pid, uint16_t bcdDevice) {
-    // Exclusions de seguridad de AnyLink 360: Microsoft no gestionado y clases prohibidas.
+    // Exclusiones de seguridad de AnyLink 360: Microsoft no gestionado y clases prohibidas.
     if (vid == 0x045Eu) return false;
-    if (vid == 0x0B95u) {
-        if (pid == 0x1790u) {
-            return bcdDevice >= 0x0100u && bcdDevice <= 0x0400u;
-        }
-        if (pid == 0x178Au) return true; // AX88178A
-        if (pid == 0x1780u) return true; // AX88178 (original devkit)
-        return false;
+    if (UsbEnetLogic_IsAx88179FamilyId(vid, pid)) {
+        return UsbEnetLogic_Ax179MajorRevision(vid, bcdDevice) != 0u;
     }
-    if (vid == 0x0BDAu && pid == 0x8153u) return true; // RTL8153 / RTL8153B
-    if (vid == 0x2357u && pid == 0x0601u) return true; // TP-Link UE300 (RTL8153)
+    if (vid == 0x0B95u && pid == 0x178Au) return true; // AX88178A
+    if (UsbEnetLogic_IsAx88178Id(vid, pid)) return true;
+    if (UsbEnetLogic_IsRtl8153FamilyId(vid, pid)) return true;
+    return false;
+}
+
+static inline bool UsbEnetLogic_SupportsDualConfigSwitch(uint16_t vid, uint16_t pid, uint16_t bcdDevice) {
+    if (vid == 0x045Eu) return false;
+    if (UsbEnetLogic_IsRtl8153FamilyId(vid, pid)) return true;
+    if (UsbEnetLogic_IsAx88179FamilyId(vid, pid)) {
+        const uint16_t major = UsbEnetLogic_Ax179MajorRevision(vid, bcdDevice);
+        return major >= 0x0200u && major <= 0x0400u; // AX88179A/B (0200), AX88772D (0300), AX88279 (0400)
+    }
     return false;
 }
 
@@ -71,22 +146,104 @@ static inline bool UsbEnetLogic_ShouldClaim(uint16_t vid, uint16_t pid, uint16_t
     return true;
 }
 
-static inline const char* UsbEnetLogic_ChipsetName(uint16_t vid, uint16_t pid, uint16_t bcdDevice) {
-    if (vid == 0x0B95u) {
-        if (pid == 0x1790u) {
-            switch (bcdDevice) {
-                case 0x0100u: return "AX88179";
-                case 0x0200u: return "AX88179A/B";
-                case 0x0300u: return "AX88772D";
-                case 0x0400u: return "AX88279";
-                default: return "ASIX 1790?";
+// Reclamo extendido para adaptadores multi-configuracion (AX88179A rev 0200 y
+// RTL8153B) cuya Configuracion 1 es CDC-NCM (02/0D) o CDC-ECM (02/06) y la
+// Configuracion 2 es Vendor (FF/FF). Nunca acepta almacenamiento/hubs/BT/HID/audio.
+static inline bool UsbEnetLogic_ShouldClaimEx(uint16_t vid, uint16_t pid, uint16_t bcdDevice,
+                                              uint8_t devClass, uint8_t numConfigs,
+                                              uint8_t ifNumber, uint8_t ifClass, uint8_t ifSubClass,
+                                              bool* outNeedsCfgSwitch) {
+    if (outNeedsCfgSwitch) *outNeedsCfgSwitch = false;
+    if (UsbEnetLogic_ShouldClaim(vid, pid, bcdDevice, devClass, ifClass, ifSubClass)) {
+        return true;
+    }
+    if (!UsbEnetLogic_SupportsDualConfigSwitch(vid, pid, bcdDevice)) return false;
+    if (devClass == 0x08u || devClass == 0x09u || devClass == 0xE0u ||
+        devClass == 0x01u || devClass == 0x03u) return false;
+    if (numConfigs < 2u || ifNumber != 0u) return false;
+    if (ifClass == 0x02u && (ifSubClass == 0x0Du || ifSubClass == 0x06u)) {
+        if (outNeedsCfgSwitch) *outNeedsCfgSwitch = true;
+        return true;
+    }
+    return false;
+}
+
+struct UsbEnetVendorConfigInfo {
+    uint8_t configValue;
+    uint8_t hasIntEp;
+    uint8_t hasRxEp;
+    uint8_t hasTxEp;
+    uint8_t intEpDesc[7];
+    uint8_t rxEpDesc[7];
+    uint8_t txEpDesc[7];
+};
+
+// Analiza un Configuration Descriptor crudo buscando una interfaz Vendor FF/FF
+// (alt 0) con endpoints Interrupt IN + Bulk IN + Bulk OUT, rechazando cualquier
+// configuracion que exponga clases prohibidas (08/09/E0/01/03).
+static inline bool UsbEnetLogic_ParseVendorConfig(const uint8_t* cfg, uint16_t len,
+                                                  UsbEnetVendorConfigInfo* out) {
+    if (!cfg || len < 9u || !out) return false;
+    out->configValue = 0u;
+    out->hasIntEp = 0u;
+    out->hasRxEp = 0u;
+    out->hasTxEp = 0u;
+    if (cfg[0] < 9u || cfg[1] != 0x02u) return false;
+    const uint16_t totalLen = static_cast<uint16_t>(cfg[2] | (static_cast<uint16_t>(cfg[3]) << 8));
+    if (totalLen < 9u) return false;
+    const uint16_t limit = (totalLen <= len) ? totalLen : len;
+    const uint8_t cfgVal = cfg[5];
+    if (cfgVal == 0u) return false;
+
+    bool inVendorIf = false;
+    uint16_t off = 0u;
+    while (off + 2u <= limit) {
+        const uint8_t dLen = cfg[off];
+        const uint8_t dType = cfg[off + 1u];
+        if (dLen < 2u || static_cast<uint32_t>(off) + dLen > limit) break;
+        if (dType == 0x04u && dLen >= 9u) {
+            const uint8_t ifAlt = cfg[off + 3u];
+            const uint8_t ifCls = cfg[off + 5u];
+            const uint8_t ifSub = cfg[off + 6u];
+            if (ifCls == 0x08u || ifCls == 0x09u || ifCls == 0xE0u ||
+                ifCls == 0x01u || ifCls == 0x03u) {
+                return false;
+            }
+            inVendorIf = (ifAlt == 0u && ifCls == 0xFFu && ifSub == 0xFFu);
+        } else if (dType == 0x05u && dLen >= 7u && inVendorIf) {
+            const uint8_t addr = cfg[off + 2u];
+            const uint8_t attr = static_cast<uint8_t>(cfg[off + 3u] & 0x03u);
+            if (attr == 0x03u && (addr & 0x80u) != 0u && !out->hasIntEp) {
+                for (int k = 0; k < 7; ++k) out->intEpDesc[k] = cfg[off + k];
+                out->hasIntEp = 1u;
+            } else if (attr == 0x02u && (addr & 0x80u) != 0u && !out->hasRxEp) {
+                for (int k = 0; k < 7; ++k) out->rxEpDesc[k] = cfg[off + k];
+                out->hasRxEp = 1u;
+            } else if (attr == 0x02u && (addr & 0x80u) == 0u && !out->hasTxEp) {
+                for (int k = 0; k < 7; ++k) out->txEpDesc[k] = cfg[off + k];
+                out->hasTxEp = 1u;
             }
         }
-        if (pid == 0x178Au) return "AX88178A";
-        if (pid == 0x1780u) return "AX88178";
+        off = static_cast<uint16_t>(off + dLen);
     }
-    if ((vid == 0x0BDAu && pid == 0x8153u) || (vid == 0x2357u && pid == 0x0601u))
-        return "RTL8153/B";
+    if (!out->hasRxEp || !out->hasTxEp) return false;
+    out->configValue = cfgVal;
+    return true;
+}
+
+static inline const char* UsbEnetLogic_ChipsetName(uint16_t vid, uint16_t pid, uint16_t bcdDevice) {
+    if (UsbEnetLogic_IsAx88179FamilyId(vid, pid)) {
+        switch (UsbEnetLogic_Ax179MajorRevision(vid, bcdDevice)) {
+            case 0x0100u: return "AX88179";
+            case 0x0200u: return "AX88179A/B";
+            case 0x0300u: return "AX88772D";
+            case 0x0400u: return "AX88279";
+            default: return "ASIX 1790?";
+        }
+    }
+    if (vid == 0x0B95u && pid == 0x178Au) return "AX88178A";
+    if (UsbEnetLogic_IsAx88178Id(vid, pid)) return "AX88178";
+    if (UsbEnetLogic_IsRtl8153FamilyId(vid, pid)) return "RTL8153/B";
     return "";
 }
 
@@ -414,11 +571,20 @@ static inline bool UsbEnetLogic_CanActivateInterface(bool bootGuardReleased,
 static const uint32_t USB_ENET_COLD_MAX_ATTEMPTS = 3u; // intento inicial + 2 reintentos
 static const uint32_t USB_ENET_COLD_RETRY_MS = 2500u;
 static const uint32_t USB_ENET_STAGE0_DIAG_MS = 2000u;
+static const uint32_t USB_ENET_COLD_BT_DEFER_MAX_MS = 4000u;
+static const uint32_t USB_ENET_COLD_LATE_RECHECK_MAX = 2u;
+static const uint32_t USB_ENET_COLD_LATE_RECHECK_MS = 5000u;
 
 enum UsbEnetColdRetryAction {
     USB_ENET_COLD_RETRY_WAIT = 0,
     USB_ENET_COLD_RETRY_NOW = 1,
     USB_ENET_COLD_RETRY_DONE = 2
+};
+
+enum UsbEnetColdReenumOp {
+    USB_ENET_COLD_OP_NONE = 0,
+    USB_ENET_COLD_OP_REPORT_CONNECT = 1,
+    USB_ENET_COLD_OP_RESET_DEVICE = 2
 };
 
 struct UsbEnetColdRetryPolicy {
@@ -493,7 +659,94 @@ struct UsbEnetColdRetryPolicy {
         return UsbEnetLogic_IsColdScanCandidate(true, vid, pid, bcdDevice,
                                                 devClass, devSubClass, devProtocol);
     }
+    // Fallback acotado cuando EP0 falla sobre un puerto en arranque en frio
+    // que USBD ya listo en UnrecognizedPort (0x801A7FA0): exige propiedad
+    // verificada sin reclamar, pertenencia real a UnrecognizedPort y
+    // coincidencia estricta del descriptor cacheado con la allowlist Ethernet.
+    // Solo habilita UsbdReportDeviceConnect; jamas habilita UsbdResetDevice.
+    static bool CanUseUnrecognizedCacheFallback(bool ownEligible,
+                                                bool inUnrecognizedTable,
+                                                bool cachedValid,
+                                                uint16_t vid, uint16_t pid,
+                                                uint16_t bcdDevice, uint8_t devClass,
+                                                uint8_t devSubClass, uint8_t devProtocol) {
+        if (!ownEligible || !inUnrecognizedTable || !cachedValid) return false;
+        return UsbEnetLogic_IsColdScanCandidate(true, vid, pid, bcdDevice,
+                                                devClass, devSubClass, devProtocol);
+    }
+    // Selecciona la operacion quirurgica permitida:
+    //  - Si el puerto figura en UnrecognizedPort y ReportDeviceConnect es valido:
+    //    UsbdReportDeviceConnect (valido tanto con HW EP0 como con fallback cache).
+    //  - Si no esta en UnrecognizedPort: UsbdResetDevice SOLO con HW EP0 verificado.
+    //  - En cualquier otro caso: NONE (fail-closed).
+    static int ChooseColdReenumOp(bool hwEp0Verified,
+                                  bool inUnrecognizedTable,
+                                  bool reportConnectAvailable) {
+        if (inUnrecognizedTable && reportConnectAvailable) {
+            return USB_ENET_COLD_OP_REPORT_CONNECT;
+        }
+        if (hwEp0Verified) {
+            return USB_ENET_COLD_OP_RESET_DEVICE;
+        }
+        return USB_ENET_COLD_OP_NONE;
+    }
+    // Re-comprobacion pasiva acotada (solo lectura de arbol USBD, 0 resets)
+    // para hubs USB externos lentos que tardan unos segundos mas en enumerar
+    // un adaptador Ethernet allowlist al arrancar en frio. Si ya hubo candidato
+    // o se hallaron nodos reclamados por seguridad, nunca re-escanea.
+    static bool ShouldScheduleLateHubRecheck(bool candidateFound,
+                                             uint32_t claimedSkippedCount,
+                                             uint32_t rechecksDone) {
+        if (candidateFound) return false;
+        if (claimedSkippedCount > 0u) return false;
+        return rechecksDone < USB_ENET_COLD_LATE_RECHECK_MAX;
+    }
+    static bool LateHubRecheckReady(bool scheduled,
+                                    uint32_t nowMs,
+                                    uint32_t nextAtMs) {
+        if (!scheduled) return true;
+        return static_cast<int32_t>(nowMs - nextAtMs) >= 0;
+    }
 };
+
+// Politica pura de recuperacion acotada de pipes para RTL8153/B:
+// limpia halt/data-toggle del endpoint propio (nunca reset de dispositivo ni de
+// bus) con enfriamiento por pipe para evitar bucles o tormentas en errores USB.
+struct UsbEnetRtl8153ErrorPolicy {
+    static bool ShouldSchedulePipeReset(bool stoppingOrResetting,
+                                        uint32_t ntStatus,
+                                        uint32_t nowMs,
+                                        uint32_t lastResetMs,
+                                        uint32_t cooldownMs) {
+        if (stoppingOrResetting) return false;
+        if (static_cast<int32_t>(ntStatus) >= 0) return false; // NT_SUCCESS
+        // Ignorar cancelacion normal y desconexion fisica.
+        if (ntStatus == 0xC0000120u || // STATUS_CANCELLED
+            ntStatus == 0xC00002B6u || // STATUS_DEVICE_REMOVED
+            ntStatus == 0xC000009Du) { // STATUS_DEVICE_NOT_CONNECTED
+            return false;
+        }
+        if (lastResetMs != 0u &&
+            static_cast<int32_t>(nowMs - lastResetMs) < static_cast<int32_t>(cooldownMs)) {
+            return false;
+        }
+        return true;
+    }
+};
+
+// Longitud exacta del registro TX de RTL8153/B (padding a 4B + cabecera 8B + trama)
+// que CountXmitTrackerFrames debe restar de Transfer.BufferLength.
+static inline uint32_t UsbEnetLogic_Rtl8153TxFramedLength(uint32_t aggregateOffset,
+                                                          uint32_t frameLength) {
+    const uint32_t pad = (4u - (aggregateOffset & 3u)) & 3u;
+    return pad + 8u + frameLength;
+}
+
+// Terminador de 1 byte de AX88179 cuando el bloque TX cae en limite exacto de maxPacket.
+static inline uint32_t UsbEnetLogic_Ax88179TxTerminatorLength(uint32_t transferLength,
+                                                              uint32_t maxPacketSize) {
+    return (maxPacketSize != 0u && (transferLength % maxPacketSize) == 0u) ? 1u : 0u;
+}
 
 // Reglas del alta diferida: el motor se inicializa en el worker pasivo,
 // despues de que el callback de USBD publique el nodo y retorne.

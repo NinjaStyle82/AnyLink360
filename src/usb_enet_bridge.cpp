@@ -49,6 +49,10 @@ volatile LONG g_enetPending = 0;
 volatile LONG g_enetActiveVid = 0;
 volatile LONG g_enetActivePid = 0;
 volatile LONG g_enetActiveBcd = 0;
+volatile LONG g_enetPendingNeedsCfgSwitch = 0;
+volatile LONG g_enetPendingNumConfigs = 0;
+volatile LONG g_enetActiveNeedsCfgSwitch = 0;
+volatile LONG g_enetActiveNumConfigs = 0;
 volatile LONG g_enetLastError = 0;
 volatile LONG g_enetActiveNode = 0;
 const void* g_enetDriverObject = NULL; // publicado con AddReq
@@ -89,6 +93,8 @@ volatile LONG g_enetColdActive = 0;
 volatile LONG g_enetColdLastEndMs = 0;
 DWORD g_enetGuardReleaseMs = 0;
 DWORD g_enetColdEligibleMs = 0;
+u32 g_enetColdLateRechecks = 0u;
+DWORD g_enetColdNextRecheckMs = 0u;
 bool g_enetColdUnrecLogged = false;
 volatile LONG g_enetStage0DiagLogged = 0;
 
@@ -99,6 +105,8 @@ static const DWORD kEnetUsbdProcessor = 2;
 // allowlist (hub/puerto) y hasta 3 intentos totales espaciados 2.5 s.
 struct EnetColdProbeState {
     bool    haveCandidate;
+    bool    hwVerified;
+    bool    usedCacheFallback;
     bool    isCompositeParent;
     u32     validChildren;
     void*   hub;
@@ -430,8 +438,12 @@ static bool EnetColdControlGetDescriptor(void* devNode, PVOID epHandle, u16 wVal
 
 static bool EnetColdReadHardwareDescriptors(void* devNode, u16& vid, u16& pid,
                                             u16& bcd, u8& cls, u8& sub, u8& proto,
-                                            bool& outCfgValid) {
+                                            bool& outCfgValid,
+                                            NTSTATUS* outOpenSt = NULL,
+                                            NTSTATUS* outCtrlSt = NULL) {
     outCfgValid = false;
+    if (outOpenSt) *outOpenSt = STATUS_UNSUCCESSFUL;
+    if (outCtrlSt) *outCtrlSt = STATUS_UNSUCCESSFUL;
     if (!devNode || !g_enetColdUsbd.openDefaultEp) return false;
     if (InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) != 0) return false;
 
@@ -443,25 +455,35 @@ static bool EnetColdReadHardwareDescriptors(void* devNode, u16& vid, u16& pid,
         st = STATUS_UNSUCCESSFUL;
         epHandle = NULL;
     }
+    if (outOpenSt) *outOpenSt = st;
     if (!NT_SUCCESS(st) || epHandle == NULL) return false;
 
     bool devOk = false;
-    if (EnetColdControlGetDescriptor(devNode, epHandle, 0x0100u, g_enetColdDescBuf, 18u, 400u) &&
-        g_enetColdDescBuf[0] >= 18u && g_enetColdDescBuf[1] == 0x01u) {
+    u8 numConfigs = 1u;
+    const bool gotDev = EnetColdControlGetDescriptor(devNode, epHandle, 0x0100u, g_enetColdDescBuf, 18u, 400u);
+    if (outCtrlSt) *outCtrlSt = static_cast<NTSTATUS>(InterlockedCompareExchange(&g_enetColdCtrlStatus, 0, 0));
+    if (gotDev && g_enetColdDescBuf[0] >= 18u && g_enetColdDescBuf[1] == 0x01u) {
         vid   = HostReadU16LE(g_enetColdDescBuf + 8);
         pid   = HostReadU16LE(g_enetColdDescBuf + 10);
         bcd   = HostReadU16LE(g_enetColdDescBuf + 12);
         cls   = g_enetColdDescBuf[4];
         sub   = g_enetColdDescBuf[5];
         proto = g_enetColdDescBuf[6];
+        numConfigs = g_enetColdDescBuf[17];
         devOk = true;
     }
 
     if (devOk && UsbEnetLogic_IsColdScanCandidate(true, vid, pid, bcd, cls, sub, proto)) {
-        if (EnetColdControlGetDescriptor(devNode, epHandle, 0x0200u,
-                                         g_enetColdDescBuf, sizeof(g_enetColdDescBuf), 400u)) {
-            outCfgValid = UsbEnetLogic_ValidateConfigDescriptor(
-                g_enetColdDescBuf, static_cast<uint16_t>(sizeof(g_enetColdDescBuf)));
+        const u8 maxCfg = (numConfigs > 4u) ? 4u : ((numConfigs == 0u) ? 1u : numConfigs);
+        for (u8 ci = 0u; ci < maxCfg; ++ci) {
+            if (EnetColdControlGetDescriptor(devNode, epHandle, static_cast<u16>(0x0200u | ci),
+                                             g_enetColdDescBuf, sizeof(g_enetColdDescBuf), 400u)) {
+                if (UsbEnetLogic_ValidateConfigDescriptor(
+                        g_enetColdDescBuf, static_cast<uint16_t>(sizeof(g_enetColdDescBuf)))) {
+                    outCfgValid = true;
+                    break;
+                }
+            }
         }
     }
 
@@ -476,6 +498,124 @@ static bool EnetColdReadHardwareDescriptors(void* devNode, u16& vid, u16& pid,
         Sleep(5u);
     }
     return devOk;
+}
+
+static bool EnetControlSetConfiguration(void* devNode, PVOID epHandle, u8 cfgVal, DWORD timeoutMs) {
+    if (!devNode || !epHandle || cfgVal == 0u) return false;
+    if (InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) != 0) return false;
+
+    memset(&g_enetColdCtrlReq, 0, sizeof(g_enetColdCtrlReq));
+    g_enetColdCtrlReq.Transfer.Request.Context           = epHandle;
+    g_enetColdCtrlReq.Transfer.Request.CompletionRoutine = OnEnetColdCtrlComplete;
+    g_enetColdCtrlReq.Transfer.Request.EndpointHandle    = epHandle;
+    g_enetColdCtrlReq.Transfer.Request.TransferFlags     = 1u;
+    g_enetColdCtrlReq.Transfer.Buffer                    = NULL;
+    g_enetColdCtrlReq.Transfer.BufferLength              = 0u;
+    g_enetColdCtrlReq.Setup.RequestType                  = 0x00u; // Host->Dev | Std | Device
+    g_enetColdCtrlReq.Setup.Request                      = 0x09u; // SET_CONFIGURATION
+    g_enetColdCtrlReq.Setup.Value                        = EnetSwapU16(static_cast<u16>(cfgVal));
+    g_enetColdCtrlReq.Setup.Index                        = 0u;
+    g_enetColdCtrlReq.Setup.Length                       = 0u;
+
+    InterlockedExchange(&g_enetColdCtrlStatus, static_cast<LONG>(STATUS_UNSUCCESSFUL));
+    InterlockedExchange(&g_enetColdCtrlPending, 1);
+    UsbdDpc_QueueAsync(devNode, &g_enetColdCtrlReq);
+
+    DWORD elapsed = 0u;
+    while (InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) != 0 && elapsed < timeoutMs) {
+        Sleep(5u);
+        elapsed += 5u;
+    }
+    const bool completed = (InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) == 0);
+    if (!completed) {
+        UsbdDpc_CancelAsync(&g_enetColdCtrlReq.Transfer.Request);
+        for (DWORD cw = 0u; cw < 250u && InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) != 0; cw += 5u) {
+            Sleep(5u);
+        }
+        return false;
+    }
+    return InterlockedCompareExchange(&g_enetColdCtrlStatus, 0, 0) == 0;
+}
+
+static bool EnetProbeVendorConfig(void* devNode, u8 numConfigs, UsbEnetVendorConfigInfo& out) {
+    memset(&out, 0, sizeof(out));
+    if (!devNode || !ResolveEnetColdUsbd() || !g_enetColdUsbd.openDefaultEp) return false;
+    if (InterlockedCompareExchange(&g_enetColdCtrlPending, 0, 0) != 0) return false;
+
+    PVOID epHandle = NULL;
+    NTSTATUS st = STATUS_UNSUCCESSFUL;
+    __try {
+        st = g_enetColdUsbd.openDefaultEp(static_cast<PUSBD_DEVICE_NODE>(devNode), &epHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        st = STATUS_UNSUCCESSFUL;
+        epHandle = NULL;
+    }
+    if (!NT_SUCCESS(st) || epHandle == NULL) return false;
+
+    bool found = false;
+    const u8 maxCfg = (numConfigs > 4u) ? 4u : ((numConfigs < 2u) ? 2u : numConfigs);
+    for (u8 ci = 0u; ci < maxCfg; ++ci) {
+        if (EnetColdControlGetDescriptor(devNode, epHandle, static_cast<u16>(0x0200u | ci),
+                                         g_enetColdDescBuf, sizeof(g_enetColdDescBuf), 400u)) {
+            if (UsbEnetLogic_ParseVendorConfig(g_enetColdDescBuf,
+                                               static_cast<uint16_t>(sizeof(g_enetColdDescBuf)), &out)) {
+                found = true;
+                break;
+            }
+        }
+    }
+
+    memset(&g_enetColdCloseReq, 0, sizeof(g_enetColdCloseReq));
+    g_enetColdCloseReq.Context           = epHandle;
+    g_enetColdCloseReq.CompletionRoutine = OnEnetColdCloseComplete;
+    g_enetColdCloseReq.EndpointHandle    = epHandle;
+    g_enetColdCloseReq.TransferFlags     = 1u;
+    InterlockedExchange(&g_enetColdCloseDone, 0);
+    UsbdDpc_CloseEndpoint(devNode, &g_enetColdCloseReq, true);
+    for (DWORD cw = 0u; cw < 400u && InterlockedCompareExchange(&g_enetColdCloseDone, 0, 0) == 0; cw += 5u) {
+        Sleep(5u);
+    }
+    return found;
+}
+
+static BOOLEAN __cdecl EnetApplySetConfigBeforeInit(PUSBD_DEVICE_NODE DeviceNode, PVOID Context) {
+    const u8 cfgVal = static_cast<u8>(reinterpret_cast<size_t>(Context) & 0xFFu);
+    if (!DeviceNode || cfgVal == 0u || !ResolveEnetColdUsbd() || !g_enetColdUsbd.openDefaultEp) {
+        return FALSE;
+    }
+    PVOID epHandle = NULL;
+    NTSTATUS st = STATUS_UNSUCCESSFUL;
+    __try {
+        st = g_enetColdUsbd.openDefaultEp(DeviceNode, &epHandle);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        st = STATUS_UNSUCCESSFUL;
+        epHandle = NULL;
+    }
+    if (!NT_SUCCESS(st) || epHandle == NULL) {
+        LogError("[ENET] Cambio CDC->Vendor: OpenDefaultEndpoint fallo (0x%08X).", static_cast<unsigned>(st));
+        return FALSE;
+    }
+    const bool ok = EnetControlSetConfiguration(DeviceNode, epHandle, cfgVal, 500u);
+    memset(&g_enetColdCloseReq, 0, sizeof(g_enetColdCloseReq));
+    g_enetColdCloseReq.Context           = epHandle;
+    g_enetColdCloseReq.CompletionRoutine = OnEnetColdCloseComplete;
+    g_enetColdCloseReq.EndpointHandle    = epHandle;
+    g_enetColdCloseReq.TransferFlags     = 1u;
+    InterlockedExchange(&g_enetColdCloseDone, 0);
+    UsbdDpc_CloseEndpoint(DeviceNode, &g_enetColdCloseReq, true);
+    for (DWORD cw = 0u; cw < 400u && InterlockedCompareExchange(&g_enetColdCloseDone, 0, 0) == 0; cw += 5u) {
+        Sleep(5u);
+    }
+    if (!ok) {
+        LogError("[ENET] Cambio CDC->Vendor: SET_CONFIGURATION(%u) fallo (st=0x%08X).",
+                 static_cast<unsigned>(cfgVal),
+                 static_cast<unsigned>(InterlockedCompareExchange(&g_enetColdCtrlStatus, 0, 0)));
+        return FALSE;
+    }
+    Sleep(30u);
+    LogInfo("[ENET] Cambio CDC->Vendor completado: SET_CONFIGURATION(%u) OK.",
+            static_cast<unsigned>(cfgVal));
+    return TRUE;
 }
 
 static void EnetColdLogUnrecognizedTableOnce() {
@@ -509,6 +649,8 @@ static void EnetColdLogUnrecognizedTableOnce() {
 
 struct EnetColdScanResult {
     bool candidateFound;
+    bool hwVerified;
+    bool usedCacheFallback;
     bool isCompositeParent;
     u32  validChildren;
     u32  claimedSkippedCount;
@@ -526,6 +668,25 @@ struct EnetColdScanResult {
     u32  path[4];
     int  depth;
 };
+
+static bool EnetColdNodeIsListedHub(void* node) {
+    if (!node) return false;
+    const volatile USBD_UNRECOGNIZED_PORT_ENTRY* entries =
+        reinterpret_cast<const volatile USBD_UNRECOGNIZED_PORT_ENTRY*>(0x801A7FA0u);
+    const u32 tableEnd = 0x801A7FA0u +
+        sizeof(USBD_UNRECOGNIZED_PORT_ENTRY) * USBD_UNRECOGNIZED_PORT_ENTRY_COUNT - 1u;
+    if (!IsMemoryAddressValid(reinterpret_cast<const void*>(0x801A7FA0u)) ||
+        !IsMemoryAddressValid(reinterpret_cast<const void*>(tableEnd))) return false;
+    __try {
+        for (unsigned i = 0; i < USBD_UNRECOGNIZED_PORT_ENTRY_COUNT; ++i) {
+            if (entries[i].HubDeviceNode == node && entries[i].PortMask != 0u) {
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
 
 static bool EnetColdPortIsUnrecognized(void* hubNode, u32 port) {
     if (!hubNode || port >= 8u) return false;
@@ -574,14 +735,14 @@ static bool EnetColdAlreadyClaimed() {
 }
 
 static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ctrlIdx,
-                                 EnetColdScanResult& res) {
+                                 u32 curPath[4], EnetColdScanResult& res) {
     if (!hubNode || !g_enetColdUsbd.getPortNode || !g_enetColdUsbd.getDesc ||
-        res.candidateFound) {
+        (res.candidateFound && res.hwVerified)) {
         return;
     }
-    for (u32 port = 0u; port < 8u && !res.candidateFound; ++port) {
+    for (u32 port = 0u; port < 8u && !(res.candidateFound && res.hwVerified); ++port) {
         if (EnetColdAlreadyClaimed()) return;
-        res.path[depth] = port;
+        curPath[depth] = port;
         void* node = NULL;
         __try {
             node = g_enetColdUsbd.getPortNode(hubNode, port);
@@ -590,9 +751,8 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
         }
         if (!node || !IsMemoryAddressValid(node)) continue;
 
-        // Leer descriptor cacheado SOLO para detectar hubs (0x09) y diagnostico
-        // de solo lectura. UsbdGetDeviceDescriptor comparte cache por controlador
-        // (ultimo dispositivo enumerado); nunca decide identidad HW sin EP0.
+        // Leer descriptor cacheado para detectar hubs (0x09), diagnostico de solo
+        // lectura y fallback estrictamente acotado a puertos en UnrecognizedPort.
         const unsigned char* dd = NULL;
         __try {
             dd = g_enetColdUsbd.getDesc(node);
@@ -604,10 +764,10 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
         const bool cachedValid = EnetReadColdDescriptor(
             dd, cachedVid, cachedPid, cachedBcd, cachedCls, cachedSub, cachedProto);
 
-        // Los hubs (0x09) solo se atraviesan en lectura hasta profundidad 3;
-        // jamas son candidatos a reset.
-        if (cachedValid && cachedCls == 0x09u && depth < 3) {
-            EnetColdScanHubPorts(node, rootHub, depth + 1, ctrlIdx, res);
+        // Los hubs (0x09 o registrados como HubDeviceNode en UnrecognizedPort)
+        // solo se atraviesan en lectura hasta profundidad 3; jamas se resetean.
+        if (depth < 3 && ((cachedValid && cachedCls == 0x09u) || EnetColdNodeIsListedHub(node))) {
+            EnetColdScanHubPorts(node, rootHub, depth + 1, ctrlIdx, curPath, res);
             continue;
         }
 
@@ -644,15 +804,54 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
         }
 
         // Nodo verificado 100% sin reclamar: leer descriptores HW reales por EP0
-        // (DEVICE 18B + CONFIG 256B) para no depender del cache compartido de USBD.
+        // (DEVICE 18B + CONFIG 256B). Si EP0 falla sobre un puerto listado por
+        // USBD en UnrecognizedPort (0x801A7FA0), aplicar fallback cache acotado
+        // exclusivamente a UsbdReportDeviceConnect (nunca UsbdResetDevice).
+        const bool inUnrec = EnetColdPortIsUnrecognized(hubNode, port);
         u16 vid = 0u, pid = 0u, bcd = 0u;
         u8 cls = 0u, sub = 0u, proto = 0u;
         bool cfgValid = false;
-        if (!EnetColdReadHardwareDescriptors(node, vid, pid, bcd, cls, sub, proto, cfgValid)) {
+        NTSTATUS openSt = STATUS_SUCCESS;
+        NTSTATUS ctrlSt = STATUS_SUCCESS;
+        const bool hwOk = EnetColdReadHardwareDescriptors(
+            node, vid, pid, bcd, cls, sub, proto, cfgValid, &openSt, &ctrlSt);
+        if (!hwOk) {
+            if (!res.candidateFound &&
+                UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+                    true, inUnrec, cachedValid,
+                    cachedVid, cachedPid, cachedBcd, cachedCls, cachedSub, cachedProto)) {
+                if (EnetColdAlreadyClaimed()) return;
+                res.candidateFound = true;
+                res.hwVerified = false;
+                res.usedCacheFallback = true;
+                res.isCompositeParent = own.parentIsIfaceDrv;
+                res.validChildren = own.validChildren;
+                res.hub = hubNode;
+                res.rootHub = rootHub;
+                res.node = node;
+                res.vid = cachedVid;
+                res.pid = cachedPid;
+                res.bcd = cachedBcd;
+                res.cls = cachedCls;
+                res.sub = cachedSub;
+                res.proto = cachedProto;
+                res.ctrl = ctrlIdx;
+                res.port = port;
+                res.depth = depth;
+                memcpy(res.path, curPath, sizeof(res.path));
+                LogInfo("[ENET-COLD] Adaptador Ethernet allowlist detectado en UnrecognizedPort "
+                        "(c=%u, p=%u, d=%d, hub=%p, nodo=%p, cacheVID=%04X:%04X bcd=%04X cls=%02X/%02X/%02X "
+                        "hwEp0=0 open=0x%08lX ctrl=0x%08lX inUnrec=1); candidato guardado solo para UsbdReportDeviceConnect.",
+                        static_cast<unsigned>(ctrlIdx), static_cast<unsigned>(port), depth,
+                        hubNode, node, static_cast<unsigned>(cachedVid), static_cast<unsigned>(cachedPid),
+                        static_cast<unsigned>(cachedBcd), static_cast<unsigned>(cachedCls),
+                        static_cast<unsigned>(cachedSub), static_cast<unsigned>(cachedProto),
+                        static_cast<unsigned long>(openSt), static_cast<unsigned long>(ctrlSt));
+            }
             continue;
         }
         if (cls == 0x09u && depth < 3) {
-            EnetColdScanHubPorts(node, rootHub, depth + 1, ctrlIdx, res);
+            EnetColdScanHubPorts(node, rootHub, depth + 1, ctrlIdx, curPath, res);
             continue;
         }
         if (!UsbEnetLogic_IsColdScanCandidate(true, vid, pid, bcd, cls, sub, proto) || !cfgValid) {
@@ -660,8 +859,9 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
         }
         if (EnetColdAlreadyClaimed()) return;
 
-        const bool inUnrec = EnetColdPortIsUnrecognized(hubNode, port);
         res.candidateFound = true;
+        res.hwVerified = true;
+        res.usedCacheFallback = false;
         res.isCompositeParent = own.parentIsIfaceDrv;
         res.validChildren = own.validChildren;
         res.hub = hubNode;
@@ -676,6 +876,7 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
         res.ctrl = ctrlIdx;
         res.port = port;
         res.depth = depth;
+        memcpy(res.path, curPath, sizeof(res.path));
         LogInfo("[ENET-COLD] Adaptador Ethernet allowlist verificado por HW EP0 "
                 "(c=%u, p=%u, d=%d, nodo=%p, VID=%04X:%04X bcd=%04X cls=%02X/%02X/%02X "
                 "composite=%d children=%u claimed=0 inUnrec=%d); candidato guardado.",
@@ -685,7 +886,7 @@ static void EnetColdScanHubPorts(void* hubNode, void* rootHub, int depth, u32 ct
                 static_cast<unsigned>(sub), static_cast<unsigned>(proto),
                 own.parentIsIfaceDrv ? 1 : 0, static_cast<unsigned>(own.validChildren),
                 inUnrec ? 1 : 0);
-        return; // maximo un candidato por pasada
+        return; // candidato HW EP0 definitivo
     }
 }
 
@@ -700,7 +901,7 @@ static EnetColdScanResult EnetColdScanPassiveOnce() {
 
     void* seenRoots[4];
     int seenRootCount = 0;
-    for (u32 ctrlIdx = 0u; ctrlIdx < 4u && !res.candidateFound; ++ctrlIdx) {
+    for (u32 ctrlIdx = 0u; ctrlIdx < 4u && !(res.candidateFound && res.hwVerified); ++ctrlIdx) {
         void* rootHub = NULL;
         __try {
             rootHub = g_enetColdUsbd.getRootHub(ctrlIdx);
@@ -714,7 +915,8 @@ static EnetColdScanResult EnetColdScanPassiveOnce() {
         }
         if (dupRoot) continue;
         if (seenRootCount < 4) seenRoots[seenRootCount++] = rootHub;
-        EnetColdScanHubPorts(rootHub, rootHub, 0, ctrlIdx, res);
+        u32 curPath[4] = {0, 0, 0, 0};
+        EnetColdScanHubPorts(rootHub, rootHub, 0, ctrlIdx, curPath, res);
     }
     return res;
 }
@@ -758,8 +960,9 @@ static void LogEnetInitDiag(const char* tag) {
 // y re-lee los descriptores HW reales por EP0 (DEVICE + CONFIG) antes de subir
 // a DISPATCH_LEVEL.
 static bool EnetColdRevalidatePassive(void*& outResolved, EnetNodeOwnership& outOwn,
-                                      const char** whyOut) {
+                                      bool& outHwVerified, const char** whyOut) {
     outResolved = NULL;
+    outHwVerified = false;
     memset(&outOwn, 0, sizeof(outOwn));
     const char* why = "sin candidato";
     bool ok = false;
@@ -803,25 +1006,58 @@ static bool EnetColdRevalidatePassive(void*& outResolved, EnetNodeOwnership& out
         u16 vid = 0u, pid = 0u, bcd = 0u;
         u8 cls = 0u, sub = 0u, proto = 0u;
         bool cfgValid = false;
-        if (!EnetColdReadHardwareDescriptors(resolved, vid, pid, bcd, cls, sub, proto, cfgValid)) {
+        if (EnetColdReadHardwareDescriptors(resolved, vid, pid, bcd, cls, sub, proto, cfgValid)) {
+            if (!cfgValid || bcd != g_enetColdProbe.bcd) {
+                why = "descriptor cambiado";
+                break;
+            }
+            why = "politica allowlist";
+            if (!UsbEnetColdRetryPolicy::CanRetryOnResolvedNode(
+                    static_cast<uint32_t>(reinterpret_cast<size_t>(hub)),
+                    g_enetColdProbe.port,
+                    static_cast<uint32_t>(reinterpret_cast<size_t>(g_enetColdProbe.hub)),
+                    g_enetColdProbe.port,
+                    true, vid, pid, bcd, cls, sub, proto,
+                    g_enetColdProbe.vid, g_enetColdProbe.pid)) {
+                break;
+            }
+            outResolved = resolved;
+            outHwVerified = true;
+            g_enetColdProbe.hwVerified = true;
+            why = "ok";
+            ok = true;
             break;
         }
-        if (!cfgValid || bcd != g_enetColdProbe.bcd) {
-            why = "descriptor cambiado";
+
+        // Si EP0 sigue sin responder sobre un candidato en UnrecognizedPort,
+        // permitir revalidacion estricta solo mientras siga en UnrecognizedPort
+        // y coincida con el cache de la allowlist (solo habilita ReportDeviceConnect).
+        if (!g_enetColdProbe.usedCacheFallback) {
             break;
         }
-        why = "politica allowlist";
-        if (!UsbEnetColdRetryPolicy::CanRetryOnResolvedNode(
+        if (!EnetColdPortIsUnrecognized(hub, g_enetColdProbe.port)) {
+            why = "salio de UnrecognizedPort";
+            break;
+        }
+        const unsigned char* dd = NULL;
+        __try { dd = g_enetColdUsbd.getDesc ? g_enetColdUsbd.getDesc(resolved) : NULL; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { dd = NULL; }
+        const bool cachedValid = EnetReadColdDescriptor(dd, vid, pid, bcd, cls, sub, proto);
+        if (!UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+                true, true, cachedValid, vid, pid, bcd, cls, sub, proto) ||
+            !UsbEnetColdRetryPolicy::CanRetryOnResolvedNode(
                 static_cast<uint32_t>(reinterpret_cast<size_t>(hub)),
                 g_enetColdProbe.port,
                 static_cast<uint32_t>(reinterpret_cast<size_t>(g_enetColdProbe.hub)),
                 g_enetColdProbe.port,
                 true, vid, pid, bcd, cls, sub, proto,
                 g_enetColdProbe.vid, g_enetColdProbe.pid)) {
+            why = "cache unrec no coincide";
             break;
         }
         outResolved = resolved;
-        why = "ok";
+        outHwVerified = false;
+        why = "ok-unrec-cache";
         ok = true;
     } while (0);
     if (whyOut) *whyOut = why;
@@ -900,8 +1136,9 @@ static bool EnetColdSurgicalAttempt() {
     void* passiveNode = NULL;
     EnetNodeOwnership passiveOwn;
     memset(&passiveOwn, 0, sizeof(passiveOwn));
+    bool passiveHwVerified = false;
     const bool passiveOk = !EnetColdAlreadyClaimed() && UsbEnet_IsReadyForUsb() &&
-                           EnetColdRevalidatePassive(passiveNode, passiveOwn, &revalidateWhy);
+                           EnetColdRevalidatePassive(passiveNode, passiveOwn, passiveHwVerified, &revalidateWhy);
 
     if (passiveOk && passiveNode != NULL) {
         // El worker ya esta en el CPU de USBD (CPU 2). Se eleva IRQL solo
@@ -912,14 +1149,20 @@ static bool EnetColdSurgicalAttempt() {
             __try {
                 if (!EnetColdAlreadyClaimed() && UsbEnet_IsReadyForUsb() &&
                     EnetColdRevalidateAtDispatch(passiveNode, &revalidateWhy)) {
-                    verified = true;
-                    if (entry && EnetColdIsUnrecognizedPort(entry)) {
+                    const bool inUnrecNow = (entry != NULL && EnetColdIsUnrecognizedPort(entry));
+                    const int op = UsbEnetColdRetryPolicy::ChooseColdReenumOp(
+                        passiveHwVerified, inUnrecNow, g_enetColdUsbd.reportConnect != NULL);
+                    if (op == USB_ENET_COLD_OP_REPORT_CONNECT) {
+                        verified = true;
                         reportIssued = true;
                         g_enetColdUsbd.reportConnect(
                             static_cast<PUSBD_DEVICE_NODE>(g_enetColdProbe.hub), g_enetColdProbe.port);
-                    } else {
+                    } else if (op == USB_ENET_COLD_OP_RESET_DEVICE) {
+                        verified = true;
                         resetIssued = true;
                         resetReturn = g_enetColdUsbd.reset(static_cast<PUSBD_DEVICE_NODE>(passiveNode));
+                    } else {
+                        revalidateWhy = "fail-closed sin HW EP0 ni ReportConnect";
                     }
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -977,12 +1220,43 @@ static void ProcessEnetAdd(void* node, bool enabled) {
             return;
         }
         CUsbEnetChipset* chip = NULL;
+        USBENET_CUSTOM_ENDPOINTS customEps;
+        memset(&customEps, 0, sizeof(customEps));
+        const USBENET_CUSTOM_ENDPOINTS* customEpsPtr = NULL;
         if (UsbEnetLifecyclePolicy::ShouldPrepareAdd(enabled, UsbEnet_IsRemoving())) {
             const u16 vid = static_cast<u16>(InterlockedCompareExchange(&g_enetActiveVid, 0, 0));
             const u16 pid = static_cast<u16>(InterlockedCompareExchange(&g_enetActivePid, 0, 0));
             const u16 bcd = static_cast<u16>(InterlockedCompareExchange(&g_enetActiveBcd, 0, 0));
+            const bool needsCfgSwitch = (InterlockedCompareExchange(&g_enetActiveNeedsCfgSwitch, 0, 0) != 0);
+            const u8 numConfigs = static_cast<u8>(InterlockedCompareExchange(&g_enetActiveNumConfigs, 0, 0));
             chip = UsbEnetFindChipset(_byteswap_ushort(vid), _byteswap_ushort(pid), bcd);
             status = (chip != NULL && chip->IsImplemented()) ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+            if (NT_SUCCESS(status) && needsCfgSwitch) {
+                UsbEnetVendorConfigInfo vcfg;
+                if (EnetProbeVendorConfig(dev, numConfigs, vcfg)) {
+                    if (vcfg.hasIntEp) {
+                        memcpy(&customEps.Interrupt, vcfg.intEpDesc, sizeof(customEps.Interrupt));
+                        customEps.HasInterrupt = TRUE;
+                    }
+                    memcpy(&customEps.Receive, vcfg.rxEpDesc, sizeof(customEps.Receive));
+                    memcpy(&customEps.Transmit, vcfg.txEpDesc, sizeof(customEps.Transmit));
+                    customEps.BeforeInit = EnetApplySetConfigBeforeInit;
+                    customEps.BeforeInitContext = reinterpret_cast<PVOID>(static_cast<size_t>(vcfg.configValue));
+                    customEpsPtr = &customEps;
+                    LogInfo("[ENET] Adaptador %04X:%04X (bcd=0x%04X) en modo CDC: encontrada configuracion Vendor=%u "
+                            "(int=0x%02X rx=0x%02X tx=0x%02X).",
+                            static_cast<unsigned>(vid), static_cast<unsigned>(pid), static_cast<unsigned>(bcd),
+                            static_cast<unsigned>(vcfg.configValue),
+                            static_cast<unsigned>(vcfg.hasIntEp ? vcfg.intEpDesc[2] : 0u),
+                            static_cast<unsigned>(vcfg.rxEpDesc[2]),
+                            static_cast<unsigned>(vcfg.txEpDesc[2]));
+                } else {
+                    LogError("[ENET] Adaptador %04X:%04X (bcd=0x%04X) en modo CDC sin configuracion Vendor FF/FF utilizable (numConfigs=%u).",
+                             static_cast<unsigned>(vid), static_cast<unsigned>(pid), static_cast<unsigned>(bcd),
+                             static_cast<unsigned>(numConfigs));
+                    status = STATUS_NOT_SUPPORTED;
+                }
+            }
             if (NT_SUCCESS(status) && InterlockedCompareExchange(&g_enetEngineInited, 0, 0) == 0) {
                 LogInfo("[ENET] Worker: CNicBase::ResolveFunctions + UsbEnetDriverEntry (PASSIVE).");
                 __try {
@@ -1005,10 +1279,11 @@ static void ProcessEnetAdd(void* node, bool enabled) {
             }
             SetChipText(chip != NULL ? chip->GetName() : "");
         }
-        LogInfo("[ENET] AddDevice worker: nodo=%p chipset=%s (PASSIVE, diferidoAntesDelGuard=%d).",
+        LogInfo("[ENET] AddDevice worker: nodo=%p chipset=%s (PASSIVE, diferidoAntesDelGuard=%d, cfgSwitch=%d).",
                 node, g_enetChipName[0] ? g_enetChipName : "?",
-                InterlockedExchange(&g_enetAddDuringGuard, 0) != 0 ? 1 : 0);
-        status = UsbEnetAddDevice(dev, chip, status, &g_enetRemoveReq);
+                InterlockedExchange(&g_enetAddDuringGuard, 0) != 0 ? 1 : 0,
+                customEpsPtr != NULL ? 1 : 0);
+        status = UsbEnetAddDevice(dev, chip, status, &g_enetRemoveReq, customEpsPtr);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         status = static_cast<NTSTATUS>(GetExceptionCode());
         LogError("[ENET] Excepcion durante AddDevice (0x%08X).", static_cast<unsigned>(status));
@@ -1039,6 +1314,9 @@ static DWORD WINAPI UsbEnetWorkerThreadProc(LPVOID) {
     bool closing = false;
     DWORD lastHookCheck = 0u;
     DWORD lastUserCheck = 0u;
+    DWORD lastDiagCheck = 0u;
+    USBENET_DIAG_COUNTERS prevDiag;
+    memset(&prevDiag, 0, sizeof(prevDiag));
     for (;;) {
         const DWORD now = AnyLink_NowMs();
         const bool stop = InterlockedCompareExchange(&g_enetWorkerStop, 0, 0) != 0;
@@ -1253,6 +1531,43 @@ static DWORD WINAPI UsbEnetWorkerThreadProc(LPVOID) {
                             static_cast<unsigned>(rxFrames),
                             static_cast<unsigned>(g_UsbEnet.Stats.TransmitFrameCount));
                 }
+                if (now - lastDiagCheck >= 10000u) {
+                    lastDiagCheck = now;
+                    USBENET_DIAG_COUNTERS curDiag;
+                    UsbEnetGetDiagCounters(&curDiag);
+                    if (curDiag.RxErrors != prevDiag.RxErrors ||
+                        curDiag.RxOverruns != prevDiag.RxOverruns ||
+                        curDiag.RxParserFailures != prevDiag.RxParserFailures ||
+                        curDiag.RxInvalidFrames != prevDiag.RxInvalidFrames ||
+                        curDiag.RxNoDeliveryFrames != prevDiag.RxNoDeliveryFrames ||
+                        curDiag.TxErrors != prevDiag.TxErrors ||
+                        curDiag.TxPacketDrops != prevDiag.TxPacketDrops ||
+                        curDiag.TxBufferDrops != prevDiag.TxBufferDrops ||
+                        curDiag.TxCompletionOverflows != prevDiag.TxCompletionOverflows ||
+                        curDiag.PipeResets != prevDiag.PipeResets) {
+                        const DWORD rxFrames = g_UsbEnet.Stats.ReceiveFrameCount[0] +
+                            g_UsbEnet.Stats.ReceiveFrameCount[1] + g_UsbEnet.Stats.ReceiveFrameCount[2] +
+                            g_UsbEnet.Stats.ReceiveFrameCount[3] + g_UsbEnet.Stats.ReceiveFrameCount[4];
+                        LogInfo("[ENET-STATS] rxPkt=%u txPkt=%u inFlight=%u | rxErr=%u rxOvr=%u rxParse=%u rxInv=%u rxNoDeliv=%u rxLast=0x%08lX | txErr=%u txPktDrop=%u txBufDrop=%u txCmpOvr=%u txLast=0x%08lX | pipeResets=%u link=0x%08X",
+                                static_cast<unsigned>(rxFrames),
+                                static_cast<unsigned>(g_UsbEnet.Stats.TransmitFrameCount),
+                                static_cast<unsigned>(curDiag.RxInFlight),
+                                static_cast<unsigned>(curDiag.RxErrors),
+                                static_cast<unsigned>(curDiag.RxOverruns),
+                                static_cast<unsigned>(curDiag.RxParserFailures),
+                                static_cast<unsigned>(curDiag.RxInvalidFrames),
+                                static_cast<unsigned>(curDiag.RxNoDeliveryFrames),
+                                static_cast<unsigned long>(curDiag.RxLastStatus),
+                                static_cast<unsigned>(curDiag.TxErrors),
+                                static_cast<unsigned>(curDiag.TxPacketDrops),
+                                static_cast<unsigned>(curDiag.TxBufferDrops),
+                                static_cast<unsigned>(curDiag.TxCompletionOverflows),
+                                static_cast<unsigned long>(curDiag.TxLastStatus),
+                                static_cast<unsigned>(curDiag.PipeResets),
+                                static_cast<unsigned>(curLink));
+                        prevDiag = curDiag;
+                    }
+                }
             } else if (InterlockedCompareExchange(&g_enetNotReadyLogged, 0, 0) == 0) {
                 const LONG attachMs = InterlockedCompareExchange(&g_enetAttachMs, 0, 0);
                 if (attachMs != 0 && static_cast<LONG>(now - static_cast<DWORD>(attachMs)) >= 8000) {
@@ -1321,6 +1636,8 @@ void UsbEnet_Initialize(bool enabled) {
     memset(&g_enetColdProbe, 0, sizeof(g_enetColdProbe));
     g_enetGuardReleaseMs = 0;
     g_enetColdEligibleMs = 0;
+    g_enetColdLateRechecks = 0u;
+    g_enetColdNextRecheckMs = 0u;
     g_enetColdUnrecLogged = false;
     InterlockedExchange(&g_enetActiveNode, 0);
     g_enetDriverObject = NULL;
@@ -1551,16 +1868,22 @@ static void EnetColdTickPassive() {
                                         haveActive, addPend, coldScanDone)) {
         return;
     }
+    if (!UsbEnetColdRetryPolicy::LateHubRecheckReady(
+            g_enetColdNextRecheckMs != 0u,
+            static_cast<uint32_t>(nowCold),
+            static_cast<uint32_t>(g_enetColdNextRecheckMs))) {
+        return;
+    }
     if (g_enetColdEligibleMs == 0u) {
         g_enetColdEligibleMs = nowCold;
     }
-    // Esperar a que BT-COLD / HCI_Reset / carga de firmware BT termine antes
-    // de iniciar [ENET-COLD] (con tope de 12 s para nunca bloquear Ethernet).
+    // Esperar solo mientras BT-COLD ejecuta su sonda/reenumeracion USB activa
+    // (sin bloquear durante los 10+ s de carga de firmware/HCI) con tope 4 s.
     if (UsbEnetColdRetryPolicy::ShouldDeferForBt(
-            UsbBt_IsColdOrRecoverActive(),
+            UsbBt_IsColdUsbReenumBusy(),
             static_cast<uint32_t>(g_enetColdEligibleMs),
             static_cast<uint32_t>(nowCold),
-            12000u)) {
+            USB_ENET_COLD_BT_DEFER_MAX_MS)) {
         return;
     }
     if (!UsbCold_Acquire(USB_COLD_OWNER_ENET)) {
@@ -1569,6 +1892,7 @@ static void EnetColdTickPassive() {
         return;
     }
 
+    g_enetColdNextRecheckMs = 0u;
     InterlockedExchange(&g_enetColdActive, 1);
     LogInfo("[ENET-COLD] Sonda pasiva unica RootHub->PortNode tras boot guard+margen+ "
             "hooks de voz (voiceDone=%u, propietario=ENET, exclusiones 045E/08/09/E0; "
@@ -1578,6 +1902,8 @@ static void EnetColdTickPassive() {
     bool didReset = false;
     if (scan.candidateFound) {
         g_enetColdProbe.haveCandidate = true;
+        g_enetColdProbe.hwVerified = scan.hwVerified;
+        g_enetColdProbe.usedCacheFallback = scan.usedCacheFallback;
         g_enetColdProbe.isCompositeParent = scan.isCompositeParent;
         g_enetColdProbe.validChildren = scan.validChildren;
         g_enetColdProbe.hub = scan.hub;
@@ -1617,16 +1943,28 @@ static void EnetColdTickPassive() {
                     static_cast<unsigned>(scan.ctrl), static_cast<unsigned>(scan.port));
         }
     } else {
-        if (scan.claimedSkippedCount > 0u) {
-            LogInfo("[ENET-COLD] Solo se hallaron %u nodo(s) Ethernet allowlist ya reclamados; "
-                    "0 resets por seguridad (sin reoferta sobre nodos reclamados).",
-                    static_cast<unsigned>(scan.claimedSkippedCount));
+        if (UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(
+                false, scan.claimedSkippedCount, g_enetColdLateRechecks)) {
+            ++g_enetColdLateRechecks;
+            g_enetColdNextRecheckMs = nowCold + USB_ENET_COLD_LATE_RECHECK_MS;
+            LogInfo("[ENET-COLD] Sin adaptador Ethernet allowlist en pasada %u; "
+                    "re-comprobacion pasiva en %u ms (0 resets).",
+                    static_cast<unsigned>(g_enetColdLateRechecks),
+                    static_cast<unsigned>(USB_ENET_COLD_LATE_RECHECK_MS));
+            InterlockedExchange(&g_enetColdActive, 0);
         } else {
-            LogInfo("[ENET-COLD] Sin adaptador Ethernet allowlist verificado en RootHub->PortNode; "
-                    "1 pasada completada con 0 resets y sin tocar USB.");
+            if (scan.claimedSkippedCount > 0u) {
+                LogInfo("[ENET-COLD] Solo se hallaron %u nodo(s) Ethernet allowlist ya reclamados; "
+                        "0 resets por seguridad (sin reoferta sobre nodos reclamados).",
+                        static_cast<unsigned>(scan.claimedSkippedCount));
+            } else {
+                LogInfo("[ENET-COLD] Sin adaptador Ethernet allowlist verificado en RootHub->PortNode; "
+                        "escaneo pasivo completado con 0 resets y sin tocar USB.");
+            }
+            g_enetColdNextRecheckMs = 0u;
+            InterlockedExchange(&g_enetColdScanDone, 1);
+            InterlockedExchange(&g_enetColdActive, 0);
         }
-        InterlockedExchange(&g_enetColdScanDone, 1);
-        InterlockedExchange(&g_enetColdActive, 0);
     }
     if (didReset) {
         InterlockedExchange(&g_enetColdLastEndMs, static_cast<LONG>(AnyLink_NowMs()));
@@ -1652,6 +1990,7 @@ void UsbEnet_Shutdown() {
     UsbEnetHooks_DeactivateInterface();
     InterlockedExchange(&g_enetColdActive, 0);
     InterlockedExchange(&g_enetColdScanDone, 1);
+    g_enetColdNextRecheckMs = 0u;
     g_enetColdProbe.haveCandidate = false;
     UsbEnetHooks_Remove();
     InterlockedExchange(&g_enetActiveNode, 0);
@@ -1700,22 +2039,18 @@ bool UsbEnet_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDe
     const u16 pid = HostReadU16LE(devDesc + 10);
     const u16 bcd = HostReadU16LE(devDesc + 12);
     const u8 devClass = devDesc[4];
+    const u8 numConfigs = devDesc[17];
+    const u8 ifNum = ifDesc[2];
     const u8 ifClass = ifDesc[5];
     const u8 ifSub = ifDesc[6];
-    const bool looksLikeEthernet = ifClass == 0xFFu && ifSub == 0xFFu &&
-        UsbEnetLogic_IsAllowedId(vid, pid, bcd);
-    if (!looksLikeEthernet) return false;
+    bool needsCfgSwitch = false;
+    const bool claimCandidate = UsbEnetLogic_ShouldClaimEx(
+        vid, pid, bcd, devClass, numConfigs, ifNum, ifClass, ifSub, &needsCfgSwitch);
+    if (!claimCandidate) return false;
     if (InterlockedCompareExchange(&g_enetRuntimeActive, 0, 0) == 0) {
         InterlockedExchange(&g_enetMatchRejectVid, static_cast<LONG>(vid));
         InterlockedExchange(&g_enetMatchRejectPid, static_cast<LONG>(pid));
         InterlockedExchange(&g_enetMatchRejectReason, 1);
-        InterlockedExchange(&g_enetMatchRejectPending, 1);
-        return false;
-    }
-    if (!UsbEnetLogic_ShouldClaim(vid, pid, bcd, devClass, ifClass, ifSub)) {
-        InterlockedExchange(&g_enetMatchRejectVid, static_cast<LONG>(vid));
-        InterlockedExchange(&g_enetMatchRejectPid, static_cast<LONG>(pid));
-        InterlockedExchange(&g_enetMatchRejectReason, 3);
         InterlockedExchange(&g_enetMatchRejectPending, 1);
         return false;
     }
@@ -1730,6 +2065,8 @@ bool UsbEnet_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDe
         InterlockedExchange(&g_enetMatchRejectPending, 1);
         return false;
     }
+    InterlockedExchange(&g_enetPendingNeedsCfgSwitch, needsCfgSwitch ? 1 : 0);
+    InterlockedExchange(&g_enetPendingNumConfigs, static_cast<LONG>(numConfigs));
     InterlockedExchange(&g_enetMatchTraceVid, static_cast<LONG>(vid));
     InterlockedExchange(&g_enetMatchTracePid, static_cast<LONG>(pid));
     InterlockedExchange(&g_enetMatchTracePending, 1);
@@ -1748,6 +2085,10 @@ bool UsbEnet_TryQueueAddDevice(void* deviceNode, const void* driver, u16 vid, u1
     InterlockedExchange(&g_enetActiveVid, vid);
     InterlockedExchange(&g_enetActivePid, pid);
     InterlockedExchange(&g_enetActiveBcd, bcd);
+    InterlockedExchange(&g_enetActiveNeedsCfgSwitch,
+                        InterlockedExchange(&g_enetPendingNeedsCfgSwitch, 0));
+    InterlockedExchange(&g_enetActiveNumConfigs,
+                        InterlockedExchange(&g_enetPendingNumConfigs, 0));
     if (InterlockedCompareExchange(&g_enetColdStarted, 0, 0) == 0) {
         InterlockedExchange(&g_enetAddDuringGuard, 1);
     }

@@ -241,6 +241,8 @@ BtStack::BtStack() {
     m_newLinkKeyTail    = 0u;
     m_audioProfileMode  = 0;
     m_bleEnabled        = false;
+    m_bleRetryMs        = 0u;
+    m_bleScanActiveMs   = 0u;
     m_brInquiryActive   = false;
     m_lastDiagBadAcl    = 0u;
     g_activeStackForHfp = this;
@@ -314,6 +316,8 @@ void BtStack::Reset() {
     m_encryptionEnabled        = false;
     m_incomingWaitAvdtp        = false;
     m_incomingAvdtpWaitMs      = 0u;
+    m_bleRetryMs               = 0u;
+    m_bleScanActiveMs          = 0u;
     g_creditRecoveryLogs       = 0;
 }
 
@@ -2509,15 +2513,27 @@ void BtStack::Tick(u32 elapsedMs) {
             // conexion: el escaneo LE se pausa y se reanuda cuando la radio
             // queda libre (con enfriamiento para no saturar el controlador).
             m_bleRetryMs = 0u;
+            m_bleScanActiveMs = 0u;
             if (BleLink_IsScanning()) BleLink_StopScan();
+        } else if (BleLink_IsScanning()) {
+            // Ciclo de trabajo en reposo (4 s ON / 5 s OFF): mantiene deteccion
+            // automatica de mandos BLE sin dejar el escaneo activo 100 % en Realtek.
+            m_bleScanActiveMs += elapsedMs;
+            if (BtScanPolicy::ShouldStopIdleBleScan(true, m_bleScanActiveMs)) {
+                m_bleScanActiveMs = 0u;
+                m_bleRetryMs = 0u;
+                BleLink_StopScan();
+            }
         } else {
+            m_bleScanActiveMs = 0u;
             m_bleRetryMs += elapsedMs;
             if (!BleHogp_IsReconnectSuppressed() &&
                 BtScanPolicy::ShouldStartBle(m_bleEnabled, hogpActive, m_streamActive,
                                              m_brInquiryActive, m_hfp.IsScoConnected(),
                                              IsAudioBusy(), m_hidPendingConnect,
-                                             BleLink_IsScanning(), m_bleRetryMs)) {
+                                             false, m_bleRetryMs)) {
                 m_bleRetryMs = 0u;
+                m_bleScanActiveMs = 0u;
                 BleLink_StartScan();
             }
         }

@@ -1,0 +1,82 @@
+# ============================================================================
+# AnyLink 360 - dongle.ini.example
+# ============================================================================
+# Copia este archivo como:
+#   Hdd1:\Apps\AnyLink 360\dongle.ini     (o Usb0:\Apps\AnyLink 360\dongle.ini)
+# y reinicia la consola (se lee por ruta NT en el hilo worker al arrancar).
+#
+# Sirve como respaldo para dongles raros que no enumeran con la clase
+# estandar Bluetooth 0xE0/0x01/0x01 (por ejemplo interfaz vendor-specific
+# 0xFF o dispositivos compuestos). Se puede definir un bloque [nombre] por
+# cada VID:PID (maximo 16 bloques).
+#
+# SEGURIDAD: dongle.ini NUNCA puede saltarse las exclusiones de AnyLink 360.
+# Cualquier entrada con VID 0x045E (Wi-Fi/Kinect/mandos Xbox) se rechaza, y
+# las interfaces Mass Storage (0x08), hubs (0x09), HID (0x03) y Audio (0x01)
+# nunca se reclaman como HCI.
+# ============================================================================
+#
+# CLAVES
+#   vid              (obligatoria) Vendor ID en hex (0x....) o decimal.
+#   pid              (obligatoria) Product ID en hex (0x....) o decimal.
+#   interface        (opcional) bInterfaceNumber de la interfaz HCI (0..255).
+#                    Si se omite: se busca automaticamente una interfaz valida.
+#   alt_setting      (opcional) bAlternateSetting de esa interfaz (0..255).
+#                    Si es != 0, el driver envia SET_INTERFACE(interface, alt).
+#                    Si se omite: se usa la alt que tenga endpoints HCI validos.
+#   family           (opcional) Fuerza el modulo de chipset:
+#                    realtek | broadcom | intel | mediatek | csr | actions |
+#                    barrot | generic
+#                    Si se omite: se detecta por HCI (mfgId/lmpSub/VID:PID).
+#   firmware         (opcional) Nombre exacto de archivo en
+#                    Apps\AnyLink 360\firmware\ (ej. rtl8761bu_fw.bin,
+#                    BCM20702A1-0a5c-21e6.hcd, ibt-12-16.sfi, mt7663pr2h.bin).
+#                    Para family=realtek/generic tambien acepta bt_<vid>_<pid>_fw.bin;
+#                    para broadcom bt_<vid>_<pid>.hcd.
+#   config           (opcional) Nombre exacto del archivo de configuracion
+#                    (ej. rtl8761bu_config.bin, ibt-12-16.ddc).
+#                    Si se omite, Realtek deriva <prefijo>_config.bin.
+#   quirks           (opcional) Lista separada por | , ; o espacios, o mascara
+#                    numerica hex/decimal. Nombres validos:
+#                      CSR_CLONE, FIXUP_BUFFER, NO_SUSPEND, HCI_CMD_BULK_OUT,
+#                      HCI_CMD_VENDOR_REQ, SLOW_CMD, NO_SET_INTERFACE,
+#                      STANDARD_INQUIRY, ACTIONS_ATS2851, BARROT, DISABLE_BLE,
+#                      NEEDS_FIRMWARE
+#   init_delay_ms    (opcional) Espera inicial en ms tras el attach y despues
+#                    de un reset quirurgico (0..60000). Prioridad sobre el
+#                    delay por familia. Ej.: 1200 para clones CSR lentos.
+#   acl_mtu_override (opcional) Limita el ACL MTU negociado (64..2048 bytes).
+#                    Util para clones que fallan con paquetes grandes (p. ej.
+#                    320 o 640).
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Ejemplo 1: dongle con interfaz vendor-specific 0xFF / compuesto
+# (UGREEN Realtek RTL8761BU 2B89:6275) con firmware y config explicitos.
+# Si la interfaz HCI esta en interface=1 con alt_setting=0, se abre esa
+# interfaz exacta (SET_INTERFACE no se envia porque alt_setting es 0).
+# ----------------------------------------------------------------------------
+[ugreen_rtl8761bu]
+vid=0x2B89
+pid=0x6275
+interface=1
+alt_setting=0
+family=realtek
+firmware=rtl8761bu_fw.bin
+config=rtl8761bu_config.bin
+quirks=NO_SUSPEND|FIXUP_BUFFER
+init_delay_ms=650
+acl_mtu_override=640
+
+# ----------------------------------------------------------------------------
+# Ejemplo 2: clon CSR8510 4.0 lento / problemático en arranque en frio.
+# Se le da mas tiempo de inicializacion tras attach/reset y se limita el MTU
+# ACL a 320 bytes para evitar bloqueos en clones con buffers pequenos.
+# ----------------------------------------------------------------------------
+[csr8510_clon_lento]
+vid=0x0A12
+pid=0x0001
+family=csr
+quirks=CSR_CLONE|FIXUP_BUFFER|NO_SUSPEND|SLOW_CMD|STANDARD_INQUIRY
+init_delay_ms=1200
+acl_mtu_override=320

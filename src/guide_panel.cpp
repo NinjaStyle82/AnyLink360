@@ -1020,7 +1020,7 @@ enum {
 };
 
 static const DWORD kPanelDialogTimeoutMs = 60000u;
-static const DWORD kPanelResumeDelayMs = 120u;
+static const DWORD kPanelResumeDelayMs = GUIDE_PANEL_RESUME_DELAY_MS;
 static const DWORD kPanelCooldownMs = 600u;
 
 static void CopyWide(wchar_t* dst, size_t cap, const wchar_t* src) {
@@ -1123,19 +1123,36 @@ static int ShowPanelDialog(const wchar_t* title, const wchar_t* text,
     const DWORD user = ResolveGuideUserIndex();
 
     DWORD hr = ERROR_CANCELLED;
-    __try {
-        hr = g_pMsgBox(user, s_title, s_text, static_cast<DWORD>(buttonCount),
-                       const_cast<LPCWSTR*>(s_btnPtr), 0u, 0u, &s_res, &s_ov);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        LogPanelEnd("no_abierto", kPanelError, 0u, 0u, AnyLink_NowMs() - startMs);
-        return kPanelError;
+    uint32_t retries = 0u;
+    for (;;) {
+        memset(&s_res, 0, sizeof(s_res));
+        memset(&s_ov, 0, sizeof(s_ov));
+        __try {
+            hr = g_pMsgBox(user, s_title, s_text, static_cast<DWORD>(buttonCount),
+                           const_cast<LPCWSTR*>(s_btnPtr), 0u, 0u, &s_res, &s_ov);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            LogPanelEnd("no_abierto", kPanelError, 0u, 0u, AnyLink_NowMs() - startMs);
+            return kPanelError;
+        }
+        const bool shut = (InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0);
+        const bool en = (InterlockedCompareExchange(&g_enabled, 0, 0) != 0);
+        if (GuidePanelDialogRetryPolicy::ShouldRetryOpen(static_cast<uint32_t>(hr), retries, shut, en)) {
+            ++retries;
+            Sleep(GUIDE_PANEL_DIALOG_RETRY_DELAY_MS);
+            continue;
+        }
+        break;
     }
     const DWORD callElapsed = AnyLink_NowMs() - startMs;
     if (hr == ERROR_CANCELLED || hr == 0x0000065Bu) {
         LogPanelEnd("cancelado", kPanelCancelled, hr, 0u, callElapsed);
         return kPanelCancelled;
     }
-    if (hr == ERROR_ACCESS_DENIED) {
+    if (hr == 0x000000AAu || hr == 0x800700AAu) {
+        LogPanelEnd("ocupado", kPanelBusy, hr, 0u, callElapsed);
+        return kPanelBusy;
+    }
+    if (hr == ERROR_ACCESS_DENIED || hr == 0x80070005u) {
         LogPanelEnd("sin_permiso", kPanelAccessDenied, hr, 0u, callElapsed);
         return kPanelAccessDenied;
     }
@@ -1146,9 +1163,14 @@ static int ShowPanelDialog(const wchar_t* title, const wchar_t* text,
 
     if (isMainPanel) {
         InterlockedExchange(&g_panelOpened, 1);
-        LogInfo("[GUIDE] Panel abierto (pendiente) hr=0x%08X route=%s.",
+        LogInfo("[GUIDE] Panel abierto (pendiente) hr=0x%08X route=%s reintentos=%u.",
                 static_cast<unsigned>(hr),
-                GuideViaName(static_cast<int>(InterlockedCompareExchange(&g_openViaId, 0, 0))));
+                GuideViaName(static_cast<int>(InterlockedCompareExchange(&g_openViaId, 0, 0))),
+                static_cast<unsigned>(retries));
+    } else if (retries > 0u) {
+        LogInfo("[GUIDE] Subpanel abierto tras %u reintentos (hr=0x%08X, ms=%u).",
+                static_cast<unsigned>(retries), static_cast<unsigned>(hr),
+                static_cast<unsigned>(callElapsed));
     }
 
     s_pending = true;
@@ -1207,7 +1229,7 @@ static bool RunBluetoothFlow() {
     if (!AnyLink360_GetStatus(&st)) {
         const wchar_t* onlyOk[1] = { L"OK" };
         const int r0 = ShowPanelDialog(kTitle, L"Estado Bluetooth no disponible.", onlyOk, 1);
-        return r0 >= 0;
+        return r0 >= 0 || GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r0);
     }
 
     int savedPos[16];
@@ -1220,7 +1242,7 @@ static bool RunBluetoothFlow() {
     if (savedCount <= 0) {
         const wchar_t* onlyOk[1] = { L"OK" };
         const int r0 = ShowPanelDialog(kTitle, L"No hay dispositivos guardados.", onlyOk, 1);
-        return r0 >= 0;
+        return r0 >= 0 || GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r0);
     }
     if (g_panelDevIndex < 0 || g_panelDevIndex >= savedCount) g_panelDevIndex = 0;
 
@@ -1271,90 +1293,100 @@ static bool RunBluetoothFlow() {
             g_panelDevIndex = (g_panelDevIndex + 1) % savedCount;
             continue;
         }
-        return false;
+        return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
 }
 
 static bool RunSoundFlow() {
-    AnyLinkIpcStatus st;
-    memset(&st, 0, sizeof(st));
-    AnyLinkUsbAudioStatus ust;
-    memset(&ust, 0, sizeof(ust));
-    AnyLink360_GetStatus(&st);
-    AnyLink360_GetUsbAudioStatus(&ust);
+    for (;;) {
+        if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0 ||
+            InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+            return false;
+        }
+        AnyLinkIpcStatus st;
+        memset(&st, 0, sizeof(st));
+        AnyLinkUsbAudioStatus ust;
+        memset(&ust, 0, sizeof(ust));
+        AnyLink360_GetStatus(&st);
+        AnyLink360_GetUsbAudioStatus(&ust);
 
-    const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
-    wchar_t body[384];
-    _snwprintf(body, 383,
-               L"BT:  %u%%  %s\nUSB: %u%%  %s",
-               static_cast<unsigned>(st.volumePercent),
-               st.muted ? L"MUTE" : L"ON",
-               static_cast<unsigned>(ust.volumePercent),
-               ust.muted ? L"MUTE" : L"ON");
-    body[383] = L'\0';
+        const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
+        wchar_t body[384];
+        _snwprintf(body, 383,
+                   L"BT:  %u%%  %s\nUSB: %u%%  %s",
+                   static_cast<unsigned>(st.volumePercent),
+                   st.muted ? L"MUTE" : L"ON",
+                   static_cast<unsigned>(ust.volumePercent),
+                   ust.muted ? L"MUTE" : L"ON");
+        body[383] = L'\0';
 
-    int r = ShowPanelDialog(L"Volumen de Sonido", body, buttons, 3);
-    if (r < 0) return false;
-    if (r == 0) {
-        unsigned int bt = static_cast<unsigned>(st.volumePercent);
-        unsigned int usb = static_cast<unsigned>(ust.volumePercent);
-        bt = (bt + 10u > 100u) ? 100u : (bt + 10u);
-        usb = (usb + 10u > 100u) ? 100u : (usb + 10u);
-        AnyLink360_SetVolume(static_cast<unsigned long>(bt));
-        AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
-        return true;
+        int r = ShowPanelDialog(L"Volumen de Sonido", body, buttons, 3);
+        if (r == 0) {
+            unsigned int bt = static_cast<unsigned>(st.volumePercent);
+            unsigned int usb = static_cast<unsigned>(ust.volumePercent);
+            bt = (bt + 10u > 100u) ? 100u : (bt + 10u);
+            usb = (usb + 10u > 100u) ? 100u : (usb + 10u);
+            AnyLink360_SetVolume(static_cast<unsigned long>(bt));
+            AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
+            continue;
+        }
+        if (r == 1) {
+            unsigned int bt = static_cast<unsigned>(st.volumePercent);
+            unsigned int usb = static_cast<unsigned>(ust.volumePercent);
+            bt = (bt < 10u) ? 0u : (bt - 10u);
+            usb = (usb < 10u) ? 0u : (usb - 10u);
+            AnyLink360_SetVolume(static_cast<unsigned long>(bt));
+            AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
+            continue;
+        }
+        if (r == 2) {
+            const bool muteAll = !(st.muted != 0u && ust.muted != 0u);
+            AnyLink360_SetMute(muteAll ? 1u : 0u);
+            AnyLink360_SetUsbAudioMute(muteAll ? 1u : 0u);
+            continue;
+        }
+        return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
-    if (r == 1) {
-        unsigned int bt = static_cast<unsigned>(st.volumePercent);
-        unsigned int usb = static_cast<unsigned>(ust.volumePercent);
-        bt = (bt < 10u) ? 0u : (bt - 10u);
-        usb = (usb < 10u) ? 0u : (usb - 10u);
-        AnyLink360_SetVolume(static_cast<unsigned long>(bt));
-        AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
-        return true;
-    }
-    if (r == 2) {
-        const bool muteAll = !(st.muted != 0u && ust.muted != 0u);
-        AnyLink360_SetMute(muteAll ? 1u : 0u);
-        AnyLink360_SetUsbAudioMute(muteAll ? 1u : 0u);
-        return true;
-    }
-    return false;
 }
 
 static bool RunMicFlow() {
-    AnyLinkIpcStatus st;
-    memset(&st, 0, sizeof(st));
-    AnyLink360_GetStatus(&st);
+    for (;;) {
+        if (InterlockedCompareExchange(&g_enabled, 0, 0) == 0 ||
+            InterlockedCompareExchange(&g_shuttingDown, 0, 0) != 0) {
+            return false;
+        }
+        AnyLinkIpcStatus st;
+        memset(&st, 0, sizeof(st));
+        AnyLink360_GetStatus(&st);
 
-    const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
-    wchar_t body[256];
-    _snwprintf(body, 255,
-               L"Micr\x00F3" L"fono: %u%%  %s",
-               static_cast<unsigned>(st.micVolumePercent),
-               st.micMuted ? L"MUTE" : L"ON");
-    body[255] = L'\0';
+        const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
+        wchar_t body[256];
+        _snwprintf(body, 255,
+                   L"Micr\x00F3" L"fono: %u%%  %s",
+                   static_cast<unsigned>(st.micVolumePercent),
+                   st.micMuted ? L"MUTE" : L"ON");
+        body[255] = L'\0';
 
-    int r = ShowPanelDialog(L"Micr\x00F3" L"fono", body, buttons, 3);
-    if (r < 0) return false;
-    if (r == 0) {
-        unsigned int v = static_cast<unsigned>(st.micVolumePercent);
-        v = (v + 10u > 100u) ? 100u : (v + 10u);
-        AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
-        return true;
+        int r = ShowPanelDialog(L"Micr\x00F3" L"fono", body, buttons, 3);
+        if (r == 0) {
+            unsigned int v = static_cast<unsigned>(st.micVolumePercent);
+            v = (v + 10u > 100u) ? 100u : (v + 10u);
+            AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
+            continue;
+        }
+        if (r == 1) {
+            unsigned int v = static_cast<unsigned>(st.micVolumePercent);
+            v = (v < 10u) ? 0u : (v - 10u);
+            AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
+            continue;
+        }
+        if (r == 2) {
+            AnyLink360_SetMicControl(static_cast<unsigned long>(st.micVolumePercent),
+                                     (st.micMuted != 0u) ? 0u : 1u);
+            continue;
+        }
+        return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
-    if (r == 1) {
-        unsigned int v = static_cast<unsigned>(st.micVolumePercent);
-        v = (v < 10u) ? 0u : (v - 10u);
-        AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
-        return true;
-    }
-    if (r == 2) {
-        AnyLink360_SetMicControl(static_cast<unsigned long>(st.micVolumePercent),
-                                 (st.micMuted != 0u) ? 0u : 1u);
-        return true;
-    }
-    return false;
 }
 
 static int RunPanelSession() {

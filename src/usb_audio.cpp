@@ -1,5 +1,6 @@
 #include "usb_audio.h"
 #include "anylink_time.h"
+#include "usb_bt_driver.h"
 #include "config_store.h"
 #include "ampjack_bridge.h"
 #include "logger.h"
@@ -310,11 +311,13 @@ static volatile LONG g_dsAudioEnabled = 0;  // Audio UAC1 en DualSense/Edge (opt
 static LONG OnAudioCtrlComplete(void* /*trb*/, LONG status) {
     InterlockedExchange(&g_ua.ctrlStatus, status);
     InterlockedExchange(&g_ua.ctrlPending, 0);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
 static LONG OnAudioCloseComplete(void* /*trb*/, LONG /*status*/) {
     InterlockedExchange(&g_ua.closeDone, 1);
+    UsbdDpc_DrainFromDpc();
     return 0;
 }
 
@@ -364,13 +367,13 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
     InterlockedExchange(&g_ua.ctrlStatus, 0);
     InterlockedExchange(&g_ua.ctrlPending, 1);
     __lwsync();
-    g_ua.pQueueAsync(g_ua.device, &g_ua.ctrlTrb);
+    UsbdDpc_QueueAsync(g_ua.device, &g_ua.ctrlTrb);
 
     DWORD elapsed = 0;
     while (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0 && elapsed < timeoutMs) {
         if (InterlockedCompareExchange(&g_ua.removing, 0, 0) != 0) {
             if (g_ua.pCancelAsync) {
-                g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
+                UsbdDpc_CancelAsync(&g_ua.ctrlTrb.trb);
                 for (int w = 0; w < 20 && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0; ++w) {
                     Sleep(5);
                 }
@@ -382,7 +385,7 @@ static bool CtrlTransfer(u8 bmReq, u8 req, u16 wValue, u16 wIndex, u16 wLen, voi
     }
     if (InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0) {
         if (g_ua.pCancelAsync) {
-            g_ua.pCancelAsync(&g_ua.ctrlTrb.trb);
+            UsbdDpc_CancelAsync(&g_ua.ctrlTrb.trb);
             for (int w = 0; w < 20 && InterlockedCompareExchange(&g_ua.ctrlPending, 0, 0) != 0; ++w) {
                 Sleep(5);
             }
@@ -1369,7 +1372,7 @@ static void AdvanceClose() {
             g_ua.closeTrb.savedEndpoint = g_ua.micHandle;
             g_ua.closeTrb.flags         = 1;
             g_ua.closeTrb.callback      = reinterpret_cast<u32>(OnAudioCloseComplete);
-            g_ua.pCloseEndpoint(g_ua.device, &g_ua.closeTrb);
+            UsbdDpc_CloseEndpoint(g_ua.device, &g_ua.closeTrb, false);
             g_ua.micHandle = 0;
         } else {
             InterlockedExchange(&g_ua.closeDone, 1);
@@ -1384,7 +1387,7 @@ static void AdvanceClose() {
             g_ua.closeTrb.savedEndpoint = g_ua.isochHandle;
             g_ua.closeTrb.flags         = 1;
             g_ua.closeTrb.callback      = reinterpret_cast<u32>(OnAudioCloseComplete);
-            g_ua.pCloseEndpoint(g_ua.device, &g_ua.closeTrb);
+            UsbdDpc_CloseEndpoint(g_ua.device, &g_ua.closeTrb, false);
             g_ua.isochHandle = 0;
         } else {
             InterlockedExchange(&g_ua.closeDone, 1);
@@ -1399,7 +1402,7 @@ static void AdvanceClose() {
             g_ua.closeTrb.savedEndpoint = g_ua.ep0;
             g_ua.closeTrb.flags         = 1;
             g_ua.closeTrb.callback      = reinterpret_cast<u32>(OnAudioCloseComplete);
-            g_ua.pCloseDefault(g_ua.device, &g_ua.closeTrb);
+            UsbdDpc_CloseEndpoint(g_ua.device, &g_ua.closeTrb, true);
         } else {
             InterlockedExchange(&g_ua.closeDone, 1);
         }
@@ -1419,7 +1422,7 @@ static void AdvanceClose() {
         if (usbdRemoved && dev &&
             InterlockedCompareExchange(&g_uaParkedDevice, 0, reinterpret_cast<LONG>(dev)) == reinterpret_cast<LONG>(dev)) {
             if (g_ua.pRemoveComplete) {
-                g_ua.pRemoveComplete(dev);
+                UsbdDpc_RemoveComplete(dev);
             }
             InterlockedExchange(&g_ua.removeCompleted, 1);
             ShowConsoleNotification(LT(LT_USB_AUDIO_OFF));

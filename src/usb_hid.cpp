@@ -10,6 +10,7 @@
 #include "kbm_map.h"
 #include "audio_capture.h"
 #include "usb_bt_driver.h"
+#include "hid_stability_policy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -144,9 +145,12 @@ struct HidUsbSlot {
     // Evita rearmar/cerrar el mismo TRB mientras su callback aun lo usa.
     volatile LONG cbDepth;
     volatile LONG cancelSent;
+    volatile LONG outCancelSent;
+    volatile LONG ctrlCancelSent;
     volatile LONG closeStage;
     volatile LONG closeDone;
     volatile LONG closeBusy;
+    volatile LONG closeQuarantined;
     volatile LONG ctrlPending;
     volatile LONG ctrlStatus;
     volatile LONG outPending;
@@ -170,6 +174,7 @@ struct HidUsbSlot {
     u32   epIn;
     u32   epOut;
     DWORD closeStartMs;
+    DWORD closeStepStartMs;
     u8    ifNum;
     u8    subClass;
     u8    protocol;
@@ -196,11 +201,15 @@ struct HidUsbSlot {
     u8    kbmLogged;
     u8    switchFull;      // Switch Pro: ya llegaron reportes 0x30 (modo completo)
     u8    switchCounter;   // contador del output report 0x01
+    u8    switchHsState;   // SwitchProHsState (maquina no bloqueante #55)
+    u8    switchFullRetries;
     DWORD switchRetryMs;   // ultimo reintento de 03 30 por USB
+    DWORD switchHsMs;      // marca temporal del paso actual de handshake
     u8    steamSeenState;  // Steam Controller: llego al menos un Update 0x01/0x01
     u8    steamLizardDone; // feature report 0x81+0x87 aceptado por el mando
-    u8    flydigiV2;       // 1 = reporte Flydigi V2/Direwolf (00 14 ...)
+    u8    flydigiV2;       // 1 = 00 14, 2 = 5A A5 EF (SDL3 V2), 0 = V1 (04 FE)
     u8    flydigiDiagLines; // tope 10 lineas [FLYDIGI-DIAG] por dispositivo
+    u8    flydigiUndecodedLogged; // 1 = primer paquete no decodificado ya registrado
     DWORD steamCfgMs;      // ultimo intento de desactivar Lizard Mode
     u16   ps5FwVersion;
     u16   lastLeftMotor;
@@ -736,40 +745,43 @@ static bool SendSwitchProSubcmdUsb(HidUsbSlot& s, u8 subcmd, u8 arg) {
     return CtrlTransfer(s, 0x21u, 0x09u, 0x0201u, s.ifNum, sizeof(body), s.ctrlData, 1000);
 }
 
-// Handshake USB del Switch Pro: envia 80 02, 80 04, y luego los subcomandos
-// completos de modo de reporte y LED. Prefiere Interrupt OUT (epOut) y cae a
-// control EP0 si el mando no expone endpoint OUT.
-static void SendSwitchProHandshake(HidUsbSlot& s) {
-    static const u8 kHs02[2] = { 0x80u, 0x02u };
-    static const u8 kHs04[2] = { 0x80u, 0x04u };
-
+// Handshake USB del Switch Pro no bloqueante (#55): ejecuta el paso
+// indicado por SwitchProHandshakePolicy DESPUES de armar Interrupt IN, para
+// que el mando pueda vaciar sus respuestas 0x81 sin reiniciar el enlace USB.
+static void SendSwitchProRawPair(HidUsbSlot& s, u8 b0, u8 b1) {
+    const u8 pkt[2] = { b0, b1 };
     if (s.epOut != 0u) {
-        SendInterruptOut(s, kHs02, 2u, 600);
-        Sleep(40);
-        SendInterruptOut(s, kHs04, 2u, 600);
-        Sleep(40);
+        SendInterruptOut(s, pkt, 2u, 400);
     } else {
-        memcpy(s.ctrlData, kHs02, 2u);
-        CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 1u, s.ctrlData, 700);
-        s.ctrlData[0] = 0x80u;
-        s.ctrlData[1] = 0x04u;
-        CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 2u, s.ctrlData, 700);
+        s.ctrlData[0] = b0;
+        s.ctrlData[1] = b1;
+        CtrlTransfer(s, 0x21u, 0x09u, 0x0280u, s.ifNum, 2u, s.ctrlData, 500);
     }
-
-    SendSwitchProSubcmdUsb(s, 0x48u, 0x01u); // habilitar vibracion
-    Sleep(20);
-    SendSwitchProSubcmdUsb(s, 0x03u, 0x30u); // input report mode: full 0x30
-    Sleep(20);
-    SendSwitchProSubcmdUsb(s, 0x30u, 0x01u); // LED jugador 1
 }
 
-// Reintento ligero: solo el subcomando de modo completo. Se llama desde el
-// hilo pasivo hasta que llegue el primer reporte 0x30.
-static void RetrySwitchProMode(HidUsbSlot& s, DWORD now) {
-    if (s.info.family != HID_FAMILY_SWITCH_PRO || s.switchFull != 0u) return;
-    if (s.switchRetryMs != 0u && (now - s.switchRetryMs) < 1000u) return;
-    s.switchRetryMs = now ? now : 1u;
-    SendSwitchProSubcmdUsb(s, 0x03u, 0x30u);
+static void ExecuteSwitchProHsAction(HidUsbSlot& s, int act, DWORD now) {
+    if (act == SW_HS_ACT_NONE) return;
+    s.switchHsMs = now ? now : 1u;
+    if (act == SW_HS_ACT_SEND_02) {
+        SendSwitchProRawPair(s, 0x80u, 0x02u);
+    } else if (act == SW_HS_ACT_SEND_04) {
+        SendSwitchProRawPair(s, 0x80u, 0x04u);
+    } else if (act == SW_HS_ACT_SEND_FULL_MODE) {
+        SendSwitchProSubcmdUsb(s, 0x48u, 0x01u); // habilitar vibracion
+        SendSwitchProSubcmdUsb(s, 0x03u, 0x30u); // input report mode: full 0x30
+        SendSwitchProSubcmdUsb(s, 0x30u, 0x01u); // LED jugador 1
+    }
+}
+
+static void ServiceSwitchProHandshake(HidUsbSlot& s, DWORD now) {
+    if (s.info.family != HID_FAMILY_SWITCH_PRO) return;
+    bool full = (s.switchFull != 0u);
+    const DWORD elapsed = (s.switchHsMs != 0u) ? (now - s.switchHsMs) : 0u;
+    const int act = SwitchProHandshakePolicy::OnTick(
+        s.switchHsState, full, static_cast<uint32_t>(elapsed), s.switchFullRetries);
+    if (act != SW_HS_ACT_NONE) {
+        ExecuteSwitchProHsAction(s, act, now);
+    }
 }
 
 // Valve Steam Controller: desactiva Lizard Mode con Feature Reports reales.
@@ -800,17 +812,18 @@ static bool SteamDisableLizard(HidUsbSlot& s) {
 static bool RunInitSequence(HidUsbSlot& s) {
     if (!s.device) return false;
 
-    // Abrir el endpoint de control (USBD_OpenDefaultEndpoint) AQUI, en hilo
-    // pasivo. En AddDevice correria a DISPATCH_LEVEL y este I/O congelaba la
-    // consola al conectar un mando (issues de freeze por cable).
+    // Abrir el endpoint de control (USBD_OpenDefaultEndpoint) serializado en el
+    // DPC de USBD (CPU 2) para no competir con AddDevice/RemoveDevice de otros
+    // mandos (p. ej. al cambiar PS5 -> Xbox Series S).
     if (s.ep0 == 0) {
-        if (!g_api.pOpenDefault ||
-            !NT_SUCCESS(g_api.pOpenDefault(s.device, &s.ctrlTrb.trb.endpoint)) ||
-            s.ctrlTrb.trb.endpoint == 0) {
+        u32 openedEp0 = 0u;
+        const long stEp0 = UsbdDpc_OpenDefaultEndpoint(s.device, &openedEp0);
+        if (!NT_SUCCESS(stEp0) || openedEp0 == 0u) {
             SetError(s, "OpenDefaultEndpoint fallo");
             return false;
         }
-        s.ep0 = s.ctrlTrb.trb.endpoint;
+        s.ctrlTrb.trb.endpoint = openedEp0;
+        s.ep0 = openedEp0;
     }
 
     // 1) Descriptor de configuracion (cabecera + completo).
@@ -969,9 +982,11 @@ static bool RunInitSequence(HidUsbSlot& s) {
         // decodifica con la tabla conocida. En el modo XInput del mando
         // (045E:028E) esta interfaz tambien existe y permite que el mando
         // funcione en consolas cuyo driver XInput nativo es demasiado antiguo.
-        const bool flydigiVendorIf = (s.ifNum == 2u) &&
-            ((s.vid == 0x04B4u && s.pid == 0x2412u) ||
-             (s.vid == 0x045Eu && s.pid == 0x028Eu));
+        const bool flydigiVendorIf =
+            ((s.ifNum == 2u) &&
+             ((s.vid == 0x04B4u && s.pid == 0x2412u) ||
+              (s.vid == 0x045Eu && s.pid == 0x028Eu))) ||
+            (s.vid == 0x37D7u && (s.ifNum == 1u || s.ifNum == 2u));
         if (flydigiVendorIf) {
             memset(&s.info, 0, sizeof(s.info));
             s.info.kind = HID_KIND_GAMEPAD;
@@ -983,8 +998,9 @@ static bool RunInitSequence(HidUsbSlot& s) {
             s.info.vid = s.vid;
             s.info.pid = s.pid;
             parsed = true;
-            LogInfo("[HID-USB] slot %d: Flydigi vendor if=2 (%04X:%04X), layout V1.",
-                    SlotIndex(&s), static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid));
+            LogInfo("[HID-USB] slot %d: Flydigi vendor if=%u (%04X:%04X), layout V1/V2.",
+                    SlotIndex(&s), static_cast<unsigned>(s.ifNum),
+                    static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid));
         }
         if (s.subClass == 0x01u && (s.protocol == 0x01u || s.protocol == 0x02u) &&
             (!parsed || s.reportDescLen > static_cast<u16>(sizeof(s.repDesc)) ||
@@ -1034,22 +1050,26 @@ static bool RunInitSequence(HidUsbSlot& s) {
         s.info.pid = s.pid;
     }
 
-    // 6) Abrir endpoint interrupt IN (y OUT opcional si existe).
-    const NTSTATUS st = g_api.pOpenEndpoint(s.device, kEpTypeInterrupt, s.epAddr,
-                                            s.maxPkt, s.interval, &s.intTrb.endpoint);
-    if (!NT_SUCCESS(st) || s.intTrb.endpoint == 0) {
+    // 6) Abrir endpoint interrupt IN (y OUT opcional si existe) serializado en DPC USBD.
+    u32 openedEpIn = 0u;
+    const NTSTATUS st = static_cast<NTSTATUS>(UsbdDpc_OpenEndpoint(
+        s.device, kEpTypeInterrupt, s.epAddr, s.maxPkt, s.interval, &openedEpIn));
+    if (!NT_SUCCESS(st) || openedEpIn == 0u) {
         SetError(s, "OpenEndpoint interrupt fallo");
         return false;
     }
-    s.epIn = s.intTrb.endpoint;
-    s.intTrb.savedEndpoint = s.intTrb.endpoint;
+    s.intTrb.endpoint = openedEpIn;
+    s.epIn = openedEpIn;
+    s.intTrb.savedEndpoint = openedEpIn;
 
     if (s.epOutAddr != 0u) {
-        const NTSTATUS stOut = g_api.pOpenEndpoint(s.device, kEpTypeInterrupt, s.epOutAddr,
-                                                   s.epOutMaxPkt, s.epOutInterval, &s.outTrb.endpoint);
-        if (NT_SUCCESS(stOut) && s.outTrb.endpoint != 0u) {
-            s.epOut = s.outTrb.endpoint;
-            s.outTrb.savedEndpoint = s.outTrb.endpoint;
+        u32 openedEpOut = 0u;
+        const NTSTATUS stOut = static_cast<NTSTATUS>(UsbdDpc_OpenEndpoint(
+            s.device, kEpTypeInterrupt, s.epOutAddr, s.epOutMaxPkt, s.epOutInterval, &openedEpOut));
+        if (NT_SUCCESS(stOut) && openedEpOut != 0u) {
+            s.outTrb.endpoint = openedEpOut;
+            s.epOut = openedEpOut;
+            s.outTrb.savedEndpoint = openedEpOut;
         }
     }
 
@@ -1076,7 +1096,14 @@ static bool RunInitSequence(HidUsbSlot& s) {
             SendInterruptOut(s, kXinputLedP1, 3u, 500);
         }
     } else if (Hid_FamilyNeedsUsbHandshake(s.info.family)) {
-        SendSwitchProHandshake(s);
+        // #55: NO enviar 80 02 / 80 04 antes de armar Interrupt IN; los clones
+        // Switch Pro (NexiGo NS32) vacian su respuesta 0x81 sobre EP IN y se
+        // reinician si nadie la lee. La maquina no bloqueante corre tras armar IN.
+        s.switchFull = 0u;
+        s.switchFullRetries = 0u;
+        s.switchHsState = SW_HS_WAIT_INIT;
+        const DWORD hsNow = AnyLink_NowMs();
+        s.switchHsMs = hsNow ? hsNow : 1u;
     } else if (s.info.family == HID_FAMILY_PS3) {
         static const u8 kDs3Handshake[4] = { 0x42u, 0x0Cu, 0x00u, 0x00u };
         memcpy(s.ctrlData, kDs3Handshake, sizeof(kDs3Handshake));
@@ -1144,9 +1171,10 @@ static bool RunInitSequence(HidUsbSlot& s) {
         memset(&s.pad, 0, sizeof(s.pad));
         s.pad.hat = 0xFF;
         s.pad.battery = 0xFF;
-        // Los slots vacios del dongle Steam no deben aparecer como mandos
-        // conectados: se validan al llegar el primer reporte Update.
-        s.pad.valid = (s.info.family == HID_FAMILY_STEAM) ? 0u : 1u;
+        // Los slots vacios del dongle Steam y los Switch Pro durante handshake
+        // no deben publicarse como mandos validos hasta recibir un reporte real
+        // (evita duplicacion fantasma P2..P4 en bucles de reconexion, #55).
+        s.pad.valid = SwitchProHandshakePolicy::ShouldStartPadValid(s.info.family) ? 1u : 0u;
     }
 
     if (s.info.kind == HID_KIND_KEYBOARD || s.info.kind == HID_KIND_MOUSE || s.info.kind == HID_KIND_MULTI) {
@@ -1171,7 +1199,11 @@ static bool RunInitSequence(HidUsbSlot& s) {
 static void ReleaseSlotOnFailure(HidUsbSlot& s) {
     InterlockedExchange(&s.ready, 0);
     InterlockedExchange(&s.cancelSent, 0);
-    s.closeStartMs = AnyLink_NowMs();
+    InterlockedExchange(&s.outCancelSent, 0);
+    InterlockedExchange(&s.ctrlCancelSent, 0);
+    const DWORD now = AnyLink_NowMs();
+    s.closeStartMs = now ? now : 1u;
+    s.closeStepStartMs = s.closeStartMs;
     InterlockedExchange(&s.closeStage, 0);
     InterlockedExchange(&s.closeDone, 0);
     InterlockedExchange(&s.removing, 1);
@@ -1183,23 +1215,54 @@ struct CloseLockGuard {
     ~CloseLockGuard() { InterlockedExchange(flag, 0); }
 };
 
+static void QuarantineSlotOnStuckClose(HidUsbSlot& s, const char* why) {
+    // Fail-closed: NUNCA llamar a UsbdRemoveDeviceComplete mientras haya TRBs
+    // vivos o endpoints sin cerrar (corrompe listas de USBD y congela la consola
+    // al conectar el siguiente mando). Dejamos s.used=1 para no reutilizar DMA.
+    LogError("[HID-USB] slot %d en cuarentena durante cierre (%s; in=%ld cb=%ld out=%ld ctrl=%ld ep=%08X/%08X/%08X).",
+             SlotIndex(&s), why ? why : "timeout",
+             static_cast<long>(InterlockedCompareExchange(&s.inFlight, 0, 0)),
+             static_cast<long>(InterlockedCompareExchange(&s.cbDepth, 0, 0)),
+             static_cast<long>(InterlockedCompareExchange(&s.outPending, 0, 0)),
+             static_cast<long>(InterlockedCompareExchange(&s.ctrlPending, 0, 0)),
+             static_cast<unsigned>(s.epIn), static_cast<unsigned>(s.epOut),
+             static_cast<unsigned>(s.ep0));
+    InterlockedExchange(&s.closeQuarantined, 1);
+    InterlockedExchange(&s.removeCompleted, 1);
+    InterlockedExchange(&s.attached, 0);
+    InterlockedExchange(&s.ready, 0);
+    InterlockedExchange(&s.removing, 0);
+    InterlockedIncrement(&g_generation);
+}
+
 static void AdvanceClose(HidUsbSlot& s) {
     if (InterlockedCompareExchange(&s.removing, 0, 0) == 0) return;
     if (InterlockedCompareExchange(&s.removeCompleted, 0, 0) != 0) return;
 
     const DWORD now = AnyLink_NowMs();
-    const bool timedOut = (s.closeStartMs != 0u) && ((now - s.closeStartMs) > 1500u);
-    const bool callbackBusy = InterlockedCompareExchange(&s.cbDepth, 0, 0) != 0;
-    const bool ctrlOrOutBusy = (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0 ||
-                                InterlockedCompareExchange(&s.outPending, 0, 0) != 0);
-    if ((InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 || callbackBusy || ctrlOrOutBusy) && !timedOut) return;
+    const DWORD totalElapsed = (s.closeStartMs != 0u) ? (now - s.closeStartMs) : 0u;
+    const bool anyTransferBusy =
+        (InterlockedCompareExchange(&s.inFlight, 0, 0) != 0) ||
+        (InterlockedCompareExchange(&s.cbDepth, 0, 0) != 0) ||
+        (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0) ||
+        (InterlockedCompareExchange(&s.outPending, 0, 0) != 0);
+
+    const int xferDecision = HidClosePolicy::EvaluateTransferWait(anyTransferBusy, totalElapsed, 2500u);
+    if (xferDecision == HID_CLOSE_WAIT) return;
+    if (xferDecision == HID_CLOSE_QUARANTINE) {
+        QuarantineSlotOnStuckClose(s, "transferencias activas");
+        return;
+    }
+
     if (InterlockedCompareExchange(&s.closeBusy, 1, 0) != 0) return;
     CloseLockGuard closeGuard(&s.closeBusy);
 
+    const DWORD stepElapsed = (s.closeStepStartMs != 0u) ? (now - s.closeStepStartMs) : 0u;
     const LONG stage = InterlockedCompareExchange(&s.closeStage, 0, 0);
     if (stage == 0) {
         InterlockedExchange(&s.closeDone, 0);
-        if (s.epIn != 0 && g_api.pCloseEndpoint && !timedOut) {
+        s.closeStepStartMs = now ? now : 1u;
+        if (s.epIn != 0 && g_api.pCloseEndpoint) {
             memset(&s.closeTrb, 0, sizeof(s.closeTrb));
             s.closeTrb.endpoint      = s.epIn;
             s.closeTrb.savedEndpoint = s.epIn;
@@ -1211,9 +1274,17 @@ static void AdvanceClose(HidUsbSlot& s) {
         }
         InterlockedExchange(&s.closeStage, 1);
     } else if (stage == 1) {
-        if (InterlockedCompareExchange(&s.closeDone, 0, 0) == 0 && !timedOut) return;
+        const int epDec = HidClosePolicy::EvaluateEndpointCloseWait(
+            InterlockedCompareExchange(&s.closeDone, 0, 0) != 0, stepElapsed, 1500u);
+        if (epDec == HID_CLOSE_WAIT) return;
+        if (epDec == HID_CLOSE_QUARANTINE) {
+            QuarantineSlotOnStuckClose(s, "cierre epIn");
+            return;
+        }
+        s.epIn = 0;
         InterlockedExchange(&s.closeDone, 0);
-        if (s.epOut != 0 && g_api.pCloseEndpoint && !timedOut) {
+        s.closeStepStartMs = now ? now : 1u;
+        if (s.epOut != 0 && g_api.pCloseEndpoint) {
             memset(&s.closeTrb, 0, sizeof(s.closeTrb));
             s.closeTrb.endpoint      = s.epOut;
             s.closeTrb.savedEndpoint = s.epOut;
@@ -1225,9 +1296,17 @@ static void AdvanceClose(HidUsbSlot& s) {
         }
         InterlockedExchange(&s.closeStage, 2);
     } else if (stage == 2) {
-        if (InterlockedCompareExchange(&s.closeDone, 0, 0) == 0 && !timedOut) return;
+        const int epDec = HidClosePolicy::EvaluateEndpointCloseWait(
+            InterlockedCompareExchange(&s.closeDone, 0, 0) != 0, stepElapsed, 1500u);
+        if (epDec == HID_CLOSE_WAIT) return;
+        if (epDec == HID_CLOSE_QUARANTINE) {
+            QuarantineSlotOnStuckClose(s, "cierre epOut");
+            return;
+        }
+        s.epOut = 0;
         InterlockedExchange(&s.closeDone, 0);
-        if (s.ep0 != 0 && g_api.pCloseDefault && !timedOut) {
+        s.closeStepStartMs = now ? now : 1u;
+        if (s.ep0 != 0 && g_api.pCloseDefault) {
             memset(&s.closeTrb, 0, sizeof(s.closeTrb));
             s.closeTrb.endpoint      = s.ep0;
             s.closeTrb.savedEndpoint = s.ep0;
@@ -1239,19 +1318,27 @@ static void AdvanceClose(HidUsbSlot& s) {
         }
         InterlockedExchange(&s.closeStage, 3);
     } else if (stage == 3) {
-        if (InterlockedCompareExchange(&s.closeDone, 0, 0) == 0 && !timedOut) return;
+        const int epDec = HidClosePolicy::EvaluateEndpointCloseWait(
+            InterlockedCompareExchange(&s.closeDone, 0, 0) != 0, stepElapsed, 1500u);
+        if (epDec == HID_CLOSE_WAIT) return;
+        if (epDec == HID_CLOSE_QUARANTINE) {
+            QuarantineSlotOnStuckClose(s, "cierre ep0");
+            return;
+        }
         void* dev = s.device;
         s.ep0 = 0;
         s.epIn = 0;
         s.epOut = 0;
         const bool usbdRemoved = (InterlockedCompareExchange(&s.removeRequestedByUsbd, 0, 0) != 0);
-        if (usbdRemoved) {
+        if (HidClosePolicy::CanCompleteUsbdRemove(true, true, usbdRemoved)) {
             s.device = NULL;
             if (dev && g_api.pRemoveComplete) {
                 UsbdDpc_RemoveComplete(dev);
             }
             InterlockedExchange(&s.inFlight, 0);
             InterlockedExchange(&s.cancelSent, 0);
+            InterlockedExchange(&s.outCancelSent, 0);
+            InterlockedExchange(&s.ctrlCancelSent, 0);
             InterlockedExchange(&s.removeCompleted, 1);
             InterlockedExchange(&s.attached, 0);
             InterlockedExchange(&s.ready, 0);
@@ -1348,8 +1435,20 @@ static void DecodePendingReports(HidUsbSlot& s) {
         }
 
         if (s.info.kind == HID_KIND_GAMEPAD || s.info.kind == HID_KIND_MULTI) {
+            if (s.info.family == HID_FAMILY_SWITCH_PRO && len >= 1u) {
+                bool swFull = (s.switchFull != 0u);
+                const int hsAct = SwitchProHandshakePolicy::OnInputReport(
+                    s.switchHsState, data[0], (len >= 2u) ? data[1] : 0u, swFull);
+                if (swFull) s.switchFull = 1u;
+                if (hsAct != SW_HS_ACT_NONE) {
+                    ExecuteSwitchProHsAction(s, hsAct, AnyLink_NowMs());
+                }
+            }
             if (s.info.family == HID_FAMILY_FLYDIGI && len >= 2u) {
-                if ((data[0] == 0x00u && data[1] == 0x14u) ||
+                if ((len >= 3u && data[0] == 0x5Au && data[1] == 0xA5u && data[2] == 0xEFu) ||
+                    (len >= 4u && data[1] == 0x5Au && data[2] == 0xA5u && data[3] == 0xEFu)) {
+                    s.flydigiV2 = 2u;
+                } else if ((data[0] == 0x00u && data[1] == 0x14u) ||
                     (len >= 3u && data[0] == 0x04u && data[1] == 0x00u && data[2] == 0x14u)) {
                     s.flydigiV2 = 1u;
                 } else if (data[0] == 0x04u && data[1] == 0xFEu) {
@@ -1397,6 +1496,18 @@ static void DecodePendingReports(HidUsbSlot& s) {
                 __lwsync();
                 InterlockedIncrement(&s.padSeq);
                 InterlockedExchange(&s.battery, (knownBatt != 0xFFu) ? knownBatt : st.battery);
+            } else if (s.info.family == HID_FAMILY_FLYDIGI && s.flydigiUndecodedLogged == 0u && len >= 2u) {
+                s.flydigiUndecodedLogged = 1u;
+                char hexBuf[64];
+                int pos = 0;
+                const u16 dumpLen = (len < 16u) ? len : 16u;
+                for (u16 bi = 0u; bi < dumpLen && pos + 3 < static_cast<int>(sizeof(hexBuf)); ++bi) {
+                    pos += _snprintf(hexBuf + pos, sizeof(hexBuf) - pos, "%02X ", static_cast<unsigned>(data[bi]));
+                }
+                hexBuf[sizeof(hexBuf) - 1] = '\0';
+                LogInfo("[HID-USB] Flydigi %04X:%04X if=%u reporte no decodificado (len=%u): %s",
+                        static_cast<unsigned>(s.vid), static_cast<unsigned>(s.pid),
+                        static_cast<unsigned>(s.ifNum), static_cast<unsigned>(len), hexBuf);
             }
         }
         if (s.info.kind == HID_KIND_KEYBOARD || s.info.kind == HID_KIND_MULTI) {
@@ -1703,7 +1814,17 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
         }
     } else if (s.info.family == HID_FAMILY_FLYDIGI) {
         attempted = true;
-        if (s.flydigiV2 != 0u) {
+        if (s.flydigiV2 == 2u) {
+            // Flydigi V2 propietario (SDL3): [03][5A][A5][12][06][L][R][00][00][00]
+            u8 rumb[10] = { 0x03u, 0x5Au, 0xA5u, 0x12u, 0x06u, left8, right8, 0x00u, 0x00u, 0x00u };
+            if (s.epOut != 0u) {
+                sent = SendInterruptOut(s, rumb, 10u, 150);
+                viaStr = "INT_OUT";
+            } else {
+                sent = CtrlTransfer(s, 0x21u, 0x09u, 0x0203u, s.ifNum, 10u, rumb, 250);
+                viaStr = "CTRL";
+            }
+        } else if (s.flydigiV2 == 1u) {
             // Direwolf 4 V2: [00][08][00][LT][RT][00][00][00]
             u8 rumb[8] = { 0x00u, 0x08u, 0x00u, left8, right8, 0x00u, 0x00u, 0x00u };
             if (s.epOut != 0u) {
@@ -1830,10 +1951,19 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
 
     if (InterlockedCompareExchange(&s.removing, 0, 0) != 0) {
         InterlockedExchange(&s.needInit, 0);
-        if (g_api.pCancelAsync &&
-            InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 &&
-            InterlockedExchange(&s.cancelSent, 1) == 0) {
-            UsbdDpc_CancelAsync(&s.intTrb);
+        if (g_api.pCancelAsync) {
+            if (InterlockedCompareExchange(&s.inFlight, 0, 0) != 0 &&
+                InterlockedExchange(&s.cancelSent, 1) == 0) {
+                UsbdDpc_CancelAsync(&s.intTrb);
+            }
+            if (InterlockedCompareExchange(&s.outPending, 0, 0) != 0 &&
+                InterlockedExchange(&s.outCancelSent, 1) == 0) {
+                UsbdDpc_CancelAsync(&s.outTrb);
+            }
+            if (InterlockedCompareExchange(&s.ctrlPending, 0, 0) != 0 &&
+                InterlockedExchange(&s.ctrlCancelSent, 1) == 0) {
+                UsbdDpc_CancelAsync(&s.ctrlTrb.trb);
+            }
         }
         AdvanceClose(s);
         return;
@@ -1853,7 +1983,7 @@ static void ServiceSlot(HidUsbSlot& s, DWORD now) {
     if (InterlockedCompareExchange(&s.ready, 0, 0) != 0) {
         DecodePendingReports(s);
         if (s.info.family == HID_FAMILY_SWITCH_PRO)
-            RetrySwitchProMode(s, now);
+            ServiceSwitchProHandshake(s, now);
         if (s.info.family == HID_FAMILY_STEAM && s.pid == 0x1142u &&
             s.steamSeenState != 0u && s.steamLizardDone == 0u &&
             (s.steamCfgMs == 0u || (now - s.steamCfgMs) >= 1000u)) {
@@ -2404,9 +2534,12 @@ void HidUsb_AddDevice(void* device) {
         InterlockedExchange(&slot->armed, 0);
         InterlockedExchange(&slot->inFlight, 0);
         InterlockedExchange(&slot->cancelSent, 0);
+        InterlockedExchange(&slot->outCancelSent, 0);
+        InterlockedExchange(&slot->ctrlCancelSent, 0);
         InterlockedExchange(&slot->closeStage, 0);
         InterlockedExchange(&slot->closeDone, 0);
         InterlockedExchange(&slot->closeBusy, 0);
+        InterlockedExchange(&slot->closeQuarantined, 0);
         InterlockedExchange(&slot->ctrlPending, 0);
         InterlockedExchange(&slot->ctrlStatus, 0);
         InterlockedExchange(&slot->outPending, 0);
@@ -2439,6 +2572,7 @@ void HidUsb_AddDevice(void* device) {
         slot->epIn = 0;
         slot->epOut = 0;
         slot->closeStartMs = 0;
+        slot->closeStepStartMs = 0;
         slot->epAddr = 0;
         slot->epOutAddr = 0;
         slot->epOutInterval = 4;
@@ -2462,11 +2596,15 @@ void HidUsb_AddDevice(void* device) {
         slot->kbmLogged = 0u;
         slot->switchFull = 0u;
         slot->switchCounter = 0u;
+        slot->switchHsState = SW_HS_IDLE;
+        slot->switchFullRetries = 0u;
         slot->switchRetryMs = 0u;
+        slot->switchHsMs = 0u;
         slot->steamSeenState = 0u;
         slot->steamLizardDone = 0u;
         slot->flydigiV2 = 0u;
         slot->flydigiDiagLines = 0u;
+        slot->flydigiUndecodedLogged = 0u;
         if (slot->vid == 0x04B4u && slot->pid == 0x2412u) {
             InterlockedExchange(&g_flydigi2412TransitionSeen, 0);
         }
@@ -2515,20 +2653,33 @@ void HidUsb_RemoveDevice(void* device) {
         if (slot) {
             InterlockedExchange(&slot->removeRequestedByUsbd, 1);
             if (InterlockedCompareExchange(&slot->removing, 0, 0) != 0) return;
-            slot->closeStartMs = AnyLink_NowMs();
+            const DWORD remNow = AnyLink_NowMs();
+            slot->closeStartMs = remNow ? remNow : 1u;
+            slot->closeStepStartMs = slot->closeStartMs;
             InterlockedExchange(&slot->needInit, 0);
             InterlockedExchange(&slot->ready, 0);
             InterlockedExchange(&slot->cancelSent, 0);
+            InterlockedExchange(&slot->outCancelSent, 0);
+            InterlockedExchange(&slot->ctrlCancelSent, 0);
             InterlockedExchange(&slot->closeStage, 0);
             InterlockedExchange(&slot->closeDone, 0);
             InterlockedExchange(&slot->removing, 1);
             if (InterlockedCompareExchange(&slot->attached, 0, 0) != 0) {
                 InterlockedExchange(&slot->notifyDetached, 1);
             }
-            if (g_api.pCancelAsync &&
-                InterlockedCompareExchange(&slot->inFlight, 0, 0) != 0 &&
-                InterlockedExchange(&slot->cancelSent, 1) == 0) {
-                g_api.pCancelAsync(&slot->intTrb);
+            if (g_api.pCancelAsync) {
+                if (InterlockedCompareExchange(&slot->inFlight, 0, 0) != 0 &&
+                    InterlockedExchange(&slot->cancelSent, 1) == 0) {
+                    g_api.pCancelAsync(&slot->intTrb);
+                }
+                if (InterlockedCompareExchange(&slot->outPending, 0, 0) != 0 &&
+                    InterlockedExchange(&slot->outCancelSent, 1) == 0) {
+                    g_api.pCancelAsync(&slot->outTrb);
+                }
+                if (InterlockedCompareExchange(&slot->ctrlPending, 0, 0) != 0 &&
+                    InterlockedExchange(&slot->ctrlCancelSent, 1) == 0) {
+                    g_api.pCancelAsync(&slot->ctrlTrb.trb);
+                }
             }
             InterlockedIncrement(&g_generation);
             return;
@@ -2627,6 +2778,7 @@ bool HidUsb_IsSlotGamepadReady(u32 index) {
     const HidUsbSlot& s = g_slots[index];
     if (InterlockedCompareExchange(const_cast<volatile LONG*>(&s.ready), 0, 0) == 0) return false;
     if (s.info.family == HID_FAMILY_STEAM && s.steamSeenState == 0u) return false;
+    if (s.info.family == HID_FAMILY_SWITCH_PRO && s.pad.valid == 0u) return false;
     return (s.info.kind == HID_KIND_GAMEPAD || s.info.kind == HID_KIND_MULTI);
 }
 

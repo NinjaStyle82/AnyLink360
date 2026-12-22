@@ -130,6 +130,18 @@ static DWORD DiagnosticRxCompleteSequence;
 static DWORD DiagnosticRxErrorCount;
 static DWORD DiagnosticRxZeroLengthCount;
 static DWORD DiagnosticRxParserFailureCount;
+static USBENET_DIAG_COUNTERS g_DiagTotals;
+
+VOID UsbEnetNotePipeReset() {
+	InterlockedIncrement(reinterpret_cast<volatile LONG*>(&g_DiagTotals.PipeResets));
+}
+
+VOID UsbEnetGetDiagCounters(USBENET_DIAG_COUNTERS* Out) {
+	if (Out == NULL)
+		return;
+	*Out = g_DiagTotals;
+	Out->RxInFlight = RxInFlightCount;
+}
 
 
 static BOOL ShouldLogDrop(DWORD Count) {
@@ -225,6 +237,7 @@ static VOID CompleteXmitLater(CNicUser* User, PVOID CompletionContext) {
 
 	if (g_XmitCompletionCount == XmitCompletionQueueSize) {
 		++g_XmitCompletionOverflowCount;
+		++g_DiagTotals.TxCompletionOverflows;
 		KfReleaseSpinLock(&g_XmitCompletionLock, OldIrql);
 
 		if (ShouldLogDrop(g_XmitCompletionOverflowCount))
@@ -934,8 +947,11 @@ VOID __fastcall CUsbEnet::CompleteReceive(PRECV_TRANSFER Packet, NTSTATUS Status
 	++DiagnosticRxCompleteCount;
 	++DiagnosticRxCompleteSequence;
 
-	if (!NT_SUCCESS(Status))
+	if (!NT_SUCCESS(Status)) {
 		++DiagnosticRxErrorCount;
+		++g_DiagTotals.RxErrors;
+		g_DiagTotals.RxLastStatus = Status;
+	}
 	else if (Packet->Transfer.BytesTransferred == 0)
 		++DiagnosticRxZeroLengthCount;
 
@@ -963,6 +979,7 @@ VOID __fastcall CUsbEnet::CompleteReceive(PRECV_TRANSFER Packet, NTSTATUS Status
 			case STATUS_DATA_OVERRUN:
 				SET_NIC_STATS_PRINT_PENDING(this);
 				++Stats.ReceiveOverrunErrorCount;
+				++g_DiagTotals.RxOverruns;
 				goto Complete;
 
 			default:
@@ -979,9 +996,11 @@ VOID __fastcall CUsbEnet::CompleteReceive(PRECV_TRANSFER Packet, NTSTATUS Status
 
 	if (!g_UsbEnetChipset->InitializeReceiveParser(this, static_cast<PBYTE>(Packet->Transfer.Buffer), Packet->Transfer.BytesTransferred, &ParseContext)) {
 		++DiagnosticRxParserFailureCount;
+		++g_DiagTotals.RxParserFailures;
 		SET_NIC_STATS_PRINT_PENDING(this);
 		++Stats.ReceiveOtherErrorCount;
 		++RxInvalidFrameCount;
+		++g_DiagTotals.RxInvalidFrames;
 		goto Complete;
 	}
 
@@ -1018,6 +1037,8 @@ VOID __fastcall CUsbEnet::CompleteReceive(PRECV_TRANSFER Packet, NTSTATUS Status
 			SET_NIC_STATS_PRINT_PENDING(this);
 			++Stats.ReceiveOtherErrorCount;
 			++RxInvalidFrameCount;
+			++g_DiagTotals.RxParserFailures;
+			++g_DiagTotals.RxInvalidFrames;
 			break;
 		}
 
@@ -1146,6 +1167,7 @@ VOID __fastcall CUsbEnet::DeliverReceiveBatch(PUSBENET_RX_DELIVERY Batch, DWORD 
 	 * XAM concurrently; discard these frames rather than racing its IP reset. */
 	if ((Flags & USBENET_STATE_00100000) != 0) {
 		RxNoDeliveryFrameCount += BatchCount;
+		g_DiagTotals.RxNoDeliveryFrames += BatchCount;
 		return;
 	}
 
@@ -1227,8 +1249,11 @@ VOID __fastcall CUsbEnet::CompleteTransmit(PXMIT_TRACKER Tracker, NTSTATUS Statu
 	++DiagnosticTxCompleteSequence;
 	DiagnosticTxLastStatus = Status;
 
-	if (!NT_SUCCESS(Status))
+	if (!NT_SUCCESS(Status)) {
 		++DiagnosticTxErrorCount;
+		++g_DiagTotals.TxErrors;
+		g_DiagTotals.TxLastStatus = Status;
+	}
 
 	TRAP_ASSERT(g_UsbEnetChipset != NULL);
 	g_UsbEnetChipset->HandleTransportCompletion(this, UsbEnetTransportTransmit, Status);
@@ -1412,6 +1437,7 @@ VOID __fastcall CUsbEnet::NicXmit(CNicUser* User, DWORD Unknown, PVOID Buffer, D
 
 	if (Packet->User != NULL) {
 		++TxPacketDropCount;
+		++g_DiagTotals.TxPacketDrops;
 
 		if (ShouldLogDrop(TxPacketDropCount))
 			DbgPrint("[usbenet]: Transmit packet ring full! packets=%u/%u packetHighWater=%u trackers=%u/%u trackerHighWater=%u pending=%u packetDrops=%u\n", TxPacketInUseCount, XMIT_PACKET_COUNT, TxPacketHighWater, ActiveXmitCount, XMIT_BUFFER_COUNT, TxTrackerHighWater, PendingXmitCount, TxPacketDropCount);
@@ -1452,7 +1478,7 @@ VOID __fastcall CUsbEnet::NicXmit(CNicUser* User, DWORD Unknown, PVOID Buffer, D
 			TrackerBufferLength = CurrentLength + Length + Chipset->GetTransmitHeaderSize();
 			TrackerBuffer = static_cast<PBYTE>(Tracker->Transfer.Buffer) + CurrentLength;
 
-			BOOL CanAppend = Chipset->SupportsTransmitAggregation() && TrackerBufferLength <= Chipset->GetMaximumAggregateTransferSize() && TrackerFrameCount < MaximumFramesPerXmit;
+			BOOL CanAppend = Chipset->SupportsTransmitAggregation() && TrackerBufferLength + 3 <= Chipset->GetMaximumAggregateTransferSize() && TrackerFrameCount < MaximumFramesPerXmit;
 
 			if (LowLatencyUser)
 				CanAppend = CanAppend && !ImmediateLowLatency && !IsImmediateLowLatencyXmitTracker(Tracker) && TrackerFrameCount < MaximumDebugFramesPerXmit;
@@ -1490,6 +1516,7 @@ VOID __fastcall CUsbEnet::NicXmit(CNicUser* User, DWORD Unknown, PVOID Buffer, D
 
 	if (Tracker == NULL) {
 		++TxBufferDropCount;
+		++g_DiagTotals.TxBufferDrops;
 
 		if (ShouldLogDrop(TxBufferDropCount))
 			DbgPrint("[usbenet]: Transmit tracker pool full! trackers=%u/%u trackerHighWater=%u packets=%u/%u packetHighWater=%u pending=%u bufferDrops=%u\n", ActiveXmitCount, XMIT_BUFFER_COUNT, TxTrackerHighWater, TxPacketInUseCount, XMIT_PACKET_COUNT, TxPacketHighWater, PendingXmitCount, TxBufferDropCount);
@@ -1575,6 +1602,8 @@ FillFrame:
 
 	++TxFrameCount;
 	TxFrameBytes += Length;
+	++Stats.TransmitFrameCount;
+	Stats.TransmitBytes += Length;
 
 	if (DebugUser)
 		++TxDebugFrameCount;
@@ -2667,6 +2696,7 @@ VOID __fastcall CUsbEnet::Init(PUSBD_DEVICE_NODE DeviceNode, const PUSB_ENDPOINT
 	DiagnosticRxErrorCount = 0;
 	DiagnosticRxZeroLengthCount = 0;
 	DiagnosticRxParserFailureCount = 0;
+	ZeroMemory(&g_DiagTotals, sizeof(g_DiagTotals));
 	TRAP_ASSERT(g_UsbEnetChipset != NULL);
 	g_UsbEnetChipset->ResetState(this);
 	RxUsbCompletionCount = 0;

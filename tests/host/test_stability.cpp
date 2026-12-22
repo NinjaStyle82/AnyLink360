@@ -875,6 +875,63 @@ static void TestColdEp0OwnershipAndWarmRebootPolicy() {
        "dongles no-Realtek (CSR/Broadcom) jamas envian 0xFC66");
 }
 
+static void TestGuideSubmenuRetryAndBtColdUnrecAndBleDuty() {
+    // 1) Reintento de submenus del Panel Guia (ERROR_ACCESS_DENIED 0x5 / ERROR_BUSY 0xAA):
+    ck(GUIDE_PANEL_RESUME_DELAY_MS == 260u &&
+       GUIDE_PANEL_DIALOG_RETRY_DELAY_MS == 100u &&
+       GUIDE_PANEL_DIALOG_MAX_RETRIES == 16u,
+       "constantes de asentamiento y reintento del Panel Guia");
+    ck(GuidePanelDialogRetryPolicy::IsTransientOpenError(0x00000005u) &&
+       GuidePanelDialogRetryPolicy::IsTransientOpenError(0x80070005u) &&
+       GuidePanelDialogRetryPolicy::IsTransientOpenError(0x000000AAu) &&
+       GuidePanelDialogRetryPolicy::IsTransientOpenError(0x800700AAu),
+       "detecta errores transitorios 0x5 / 0xAA al encadenar XamShowMessageBoxUI");
+    ck(!GuidePanelDialogRetryPolicy::IsTransientOpenError(0x00000000u) &&
+       !GuidePanelDialogRetryPolicy::IsTransientOpenError(0x0000065Bu) &&
+       !GuidePanelDialogRetryPolicy::IsTransientOpenError(0x80004005u),
+       "errores no transitorios no disparan reintento ciego");
+    ck(GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x00000005u, 0u, false, true) &&
+       GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x80070005u, 15u, false, true),
+       "reintenta subpanel hasta 16 veces en ERROR_ACCESS_DENIED");
+    ck(!GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x00000005u, 16u, false, true) &&
+       !GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x00000005u, 0u, true, true) &&
+       !GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x00000005u, 0u, false, false) &&
+       !GuidePanelDialogRetryPolicy::ShouldRetryOpen(0x0000065Bu, 0u, false, true),
+       "detiene reintentos al llegar al tope, en shutdown, deshabilitado o error fatal");
+    ck(GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(-1) &&
+       !GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(0) &&
+       !GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(1) &&
+       !GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(-5),
+       "pulsar B (-1) en subpanel regresa al panel principal de AnyLink");
+
+    // 2) Politica BT-COLD: preferir UsbdReportDeviceConnect en UnrecognizedPort (0 resets):
+    ck(BtColdReenumPolicy::ChooseColdReenumOp(true, true, false, true) == BT_COLD_OP_REPORT_CONNECT,
+       "BT-COLD elige ReportDeviceConnect (sin reset) si el puerto esta en UnrecognizedPort");
+    ck(BtColdReenumPolicy::ChooseColdReenumOp(true, true, true, true) == BT_COLD_OP_RESET_DEVICE,
+       "BT-COLD cae a UsbdResetDevice solo si ReportDeviceConnect ya se probo para ese puerto");
+    ck(BtColdReenumPolicy::ChooseColdReenumOp(false, true, false, true) == BT_COLD_OP_RESET_DEVICE &&
+       BtColdReenumPolicy::ChooseColdReenumOp(true, false, false, true) == BT_COLD_OP_RESET_DEVICE,
+       "BT-COLD cae a UsbdResetDevice si no esta en UnrecognizedPort o kernel != 17559");
+    ck(BtColdReenumPolicy::ChooseColdReenumOp(true, true, true, false) == BT_COLD_OP_NONE &&
+       BtColdReenumPolicy::ChooseColdReenumOp(false, false, false, false) == BT_COLD_OP_NONE,
+       "BT-COLD es fail-closed (NONE) cuando no hay operacion segura disponible");
+    ck(BtColdReenumPolicy::ShouldSkipEp0ProbeOnUnrecognized(true, true, true),
+       "BT-COLD omite sondeo EP0 redundante en dongle BT estandar/allowlist listado en UnrecognizedPort");
+    ck(!BtColdReenumPolicy::ShouldSkipEp0ProbeOnUnrecognized(false, true, true) &&
+       !BtColdReenumPolicy::ShouldSkipEp0ProbeOnUnrecognized(true, false, true) &&
+       !BtColdReenumPolicy::ShouldSkipEp0ProbeOnUnrecognized(true, true, false),
+       "BT-COLD no omite EP0 fuera de UnrecognizedPort o sin descriptor/clase BT validos");
+
+    // 3) Ciclo de trabajo BLE en reposo (4 s ON / 5 s OFF):
+    ck(BT_BLE_IDLE_SCAN_WINDOW_MS == 4000u, "ventana BLE en reposo es de 4000 ms");
+    ck(!BtScanPolicy::ShouldStopIdleBleScan(false, 10000u) &&
+       !BtScanPolicy::ShouldStopIdleBleScan(true, 3999u),
+       "BLE scan no se detiene si no esta activo o antes de 4000 ms");
+    ck(BtScanPolicy::ShouldStopIdleBleScan(true, 4000u) &&
+       BtScanPolicy::ShouldStopIdleBleScan(true, 6500u),
+       "BLE scan en reposo pausa al cumplir 4000 ms para no saturar chips Realtek");
+}
+
 int main() {
     TestAclReassemblerZeroPadding();
     TestEvtReassemblerPadding();
@@ -893,6 +950,7 @@ int main() {
     TestSharedMecIndependentCursors();
     TestA2dpTransitionAndDuplicateGuard();
     TestColdEp0OwnershipAndWarmRebootPolicy();
+    TestGuideSubmenuRetryAndBtColdUnrecAndBleDuty();
     printf("checks=%d fails=%d\n", checks, fails);
     return fails ? 1 : 0;
 }

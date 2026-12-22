@@ -1,4 +1,5 @@
 #include "xbox_hooks.h"
+#include "config_store.h"
 #include "logger.h"
 #include "compat.h"
 
@@ -733,12 +734,14 @@ bool InstallChainedTrampoline(
     }
 
     __try {
-        LogInfo("Trampoline 0x%08X prólogo original: %08X %08X %08X %08X",
-                reinterpret_cast<u32>(target),
-                static_cast<unsigned>(target[0]),
-                static_cast<unsigned>(target[1]),
-                static_cast<unsigned>(target[2]),
-                static_cast<unsigned>(target[3]));
+        if (Config_GetDiagVerbose()) {
+            LogInfo("Trampoline 0x%08X prólogo original: %08X %08X %08X %08X",
+                    reinterpret_cast<u32>(target),
+                    static_cast<unsigned>(target[0]),
+                    static_cast<unsigned>(target[1]),
+                    static_cast<unsigned>(target[2]),
+                    static_cast<unsigned>(target[3]));
+        }
 
         // Si algún Stealth Server u otro plugin ya colocó un salto de 16 bytes, encadenar limpiamente
         u32 prevDest = 0;
@@ -861,10 +864,12 @@ bool InstallChainedTrampoline(
         FlushPowerPCCache(target, 16);
 
         outRecord.active = true;
-        LogInfo("Trampoline PowerPC instalado en 0x%08X (stub .text=0x%08X, %u words).",
-                reinterpret_cast<u32>(target),
-                reinterpret_cast<u32>(stub),
-                static_cast<unsigned>(outIdx));
+        if (Config_GetDiagVerbose()) {
+            LogInfo("Trampoline PowerPC instalado en 0x%08X (stub .text=0x%08X, %u words).",
+                    reinterpret_cast<u32>(target),
+                    reinterpret_cast<u32>(stub),
+                    static_cast<unsigned>(outIdx));
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         LogError("Excepción controlada al instalar trampoline en 0x%08X: 0x%08X",

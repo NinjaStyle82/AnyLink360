@@ -277,15 +277,15 @@ static void FormatBtMacUpper(const u8 bdAddr[6], char outMac[18]) {
     outMac[17] = '\0';
 }
 
-static void UpsertSavedDeviceLocked(
+static bool UpsertSavedDeviceLocked(
     const char* macStr,
     const char* name,
     u32 cod,
     const u8* optionalLinkKey
 ) {
-    if (!macStr || macStr[0] == '\0') return;
+    if (!macStr || macStr[0] == '\0') return false;
     u8 tmpMac[6];
-    if (!ParseBtMacString(macStr, tmpMac)) return;
+    if (!ParseBtMacString(macStr, tmpMac)) return false;
 
     int foundIdx = -1;
     for (int i = 0; i < g_cfg.savedDeviceCount; ++i) {
@@ -296,6 +296,7 @@ static void UpsertSavedDeviceLocked(
     }
 
     const bool existed = (foundIdx >= 0);
+    bool changed = !existed;
     if (!existed) {
         if (g_cfg.savedDeviceCount < kMaxSavedBtDevices) {
             foundIdx = g_cfg.savedDeviceCount++;
@@ -305,32 +306,53 @@ static void UpsertSavedDeviceLocked(
         memset(&g_cfg.savedDevices[foundIdx], 0, sizeof(g_cfg.savedDevices[foundIdx]));
     }
 
-    _snprintf(g_cfg.savedDevices[foundIdx].macStr, sizeof(g_cfg.savedDevices[foundIdx].macStr), "%s", macStr);
-    g_cfg.savedDevices[foundIdx].macStr[sizeof(g_cfg.savedDevices[foundIdx].macStr) - 1] = '\0';
+    SavedBtDevice& entry = g_cfg.savedDevices[foundIdx];
+    char normMac[sizeof(entry.macStr)];
+    _snprintf(normMac, sizeof(normMac), "%s", macStr);
+    normMac[sizeof(normMac) - 1] = '\0';
+    if (strcmp(entry.macStr, normMac) != 0) {
+        memcpy(entry.macStr, normMac, sizeof(entry.macStr));
+        changed = true;
+    }
 
     if (name && name[0] != '\0') {
-        _snprintf(g_cfg.savedDevices[foundIdx].name, sizeof(g_cfg.savedDevices[foundIdx].name), "%s", name);
-        g_cfg.savedDevices[foundIdx].name[sizeof(g_cfg.savedDevices[foundIdx].name) - 1] = '\0';
-    } else if (g_cfg.savedDevices[foundIdx].name[0] == '\0') {
-        _snprintf(g_cfg.savedDevices[foundIdx].name, sizeof(g_cfg.savedDevices[foundIdx].name), "%s", macStr);
+        char normName[sizeof(entry.name)];
+        _snprintf(normName, sizeof(normName), "%s", name);
+        normName[sizeof(normName) - 1] = '\0';
+        if (strcmp(entry.name, normName) != 0) {
+            memcpy(entry.name, normName, sizeof(entry.name));
+            changed = true;
+        }
+    } else if (entry.name[0] == '\0') {
+        _snprintf(entry.name, sizeof(entry.name), "%s", normMac);
+        entry.name[sizeof(entry.name) - 1] = '\0';
+        changed = true;
     }
 
     if (cod != 0u) {
-        g_cfg.savedDevices[foundIdx].classOfDevice = cod;
+        if (entry.classOfDevice != cod) {
+            entry.classOfDevice = cod;
+            changed = true;
+        }
         const u8 kind = ClassifyBtDeviceKind(cod);
-        if (kind != BT_KIND_UNKNOWN) {
-            g_cfg.savedDevices[foundIdx].kind = kind;
+        if (kind != BT_KIND_UNKNOWN && entry.kind != kind) {
+            entry.kind = kind;
+            changed = true;
         }
-    } else if (!existed && g_cfg.savedDevices[foundIdx].classOfDevice == 0u) {
-        g_cfg.savedDevices[foundIdx].classOfDevice = 0x240404u;
-        if (g_cfg.savedDevices[foundIdx].kind == BT_KIND_UNKNOWN) {
-            g_cfg.savedDevices[foundIdx].kind = BT_KIND_AUDIO;
+    } else if (!existed && entry.classOfDevice == 0u) {
+        entry.classOfDevice = 0x240404u;
+        if (entry.kind == BT_KIND_UNKNOWN) {
+            entry.kind = BT_KIND_AUDIO;
         }
+        changed = true;
     }
 
     if (optionalLinkKey != NULL) {
-        memcpy(g_cfg.savedDevices[foundIdx].linkKey, optionalLinkKey, 16);
-        g_cfg.savedDevices[foundIdx].hasLinkKey = true;
+        if (!entry.hasLinkKey || memcmp(entry.linkKey, optionalLinkKey, 16) != 0) {
+            memcpy(entry.linkKey, optionalLinkKey, 16);
+            entry.hasLinkKey = true;
+            changed = true;
+        }
     }
 
     if (foundIdx > 0) {
@@ -339,7 +361,9 @@ static void UpsertSavedDeviceLocked(
             g_cfg.savedDevices[k] = g_cfg.savedDevices[k - 1];
         }
         g_cfg.savedDevices[0] = chosen;
+        changed = true;
     }
+    return changed;
 }
 
 #ifdef _XBOX
@@ -804,10 +828,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             btDriver.SetSavedDeviceMeta(pAddr, pName, useCod, useKind);
             if (g_cfgLockInit) {
                 EnterCriticalSection(&g_cfgLock);
-                UpsertSavedDeviceLocked(pMac, pName, useCod, NULL);
+                const bool changed = UpsertSavedDeviceLocked(pMac, pName, useCod, NULL);
                 LeaveCriticalSection(&g_cfgLock);
-                needSaveNow = true;
-                LogInfo("[BT-HID] Dispositivo emparejado guardado: %s [%s].", pName, pMac);
+                if (changed) {
+                    needSaveNow = true;
+                    LogInfo("[BT-HID] Dispositivo emparejado guardado: %s [%s].", pName, pMac);
+                }
             }
         }
 

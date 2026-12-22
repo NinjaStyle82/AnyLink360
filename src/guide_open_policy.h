@@ -16,6 +16,33 @@ static const uint32_t GUIDE_PANEL_HIDDEN_SETTLE_MS = 80u;
 static const uint32_t GUIDE_PANEL_DIRECT_SETTLE_MS = 150u;
 static const uint32_t GUIDE_PANEL_LAUNCH_FALLBACK_MS = 700u;
 static const uint32_t GUIDE_PANEL_OPEN_TIMEOUT_MS = 2500u;
+static const uint32_t GUIDE_PANEL_RESUME_DELAY_MS = 260u;
+static const uint32_t GUIDE_PANEL_DIALOG_RETRY_DELAY_MS = 100u;
+static const uint32_t GUIDE_PANEL_DIALOG_MAX_RETRIES = 16u;
+
+// Politica pura de reintento al encadenar dialogos XamShowMessageBoxUI:
+// cuando se cierra el panel principal (o un subpanel), hud.xex/XAM tarda
+// ~150-400 ms en desmontar la escena anterior y responde ERROR_ACCESS_DENIED
+// (0x5) o ERROR_BUSY (0xAA) si el siguiente dialogo se abre enseguida.
+struct GuidePanelDialogRetryPolicy {
+    static bool IsTransientOpenError(uint32_t hr) {
+        return hr == 0x00000005u || hr == 0x80070005u ||
+               hr == 0x000000AAu || hr == 0x800700AAu;
+    }
+
+    static bool ShouldRetryOpen(uint32_t hr, uint32_t retriesDone,
+                                bool shuttingDown, bool enabled) {
+        if (shuttingDown || !enabled) return false;
+        if (retriesDone >= GUIDE_PANEL_DIALOG_MAX_RETRIES) return false;
+        return IsTransientOpenError(hr);
+    }
+
+    // Pulsar B (kPanelCancelled == -1) dentro de un subpanel regresa al panel
+    // principal de AnyLink en vez de expulsar al menu principal de la Guia.
+    static bool ShouldReturnToMainPanel(int subRc) {
+        return subRc == -1;
+    }
+};
 
 struct GuidePanelOpenPolicy {
     // Impide que los hooks 745/714 intercepten el propio dialogo de AnyLink

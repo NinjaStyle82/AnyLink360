@@ -893,6 +893,265 @@ static void TestColdOwnershipConfigAndBtDefer() {
        "al cumplir tope de 12 s ENET-COLD deja de diferirse (sin starvation)");
 }
 
+static void TestUnrecognizedCacheFallbackAndTxStability() {
+    // 1) Fallback acotado para puertos en UnrecognizedPort (0x801A7FA0) cuando EP0 falla:
+    ck(UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+           true, true, true, 0x0BDAu, 0x8153u, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "RTL8153 sin reclamar en UnrecognizedPort permite fallback cache acotado");
+    ck(UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+           true, true, true, 0x2357u, 0x0601u, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "TP-Link UE300 sin reclamar en UnrecognizedPort permite fallback cache acotado");
+    ck(UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+           true, true, true, 0x0B95u, 0x1790u, 0x0100u, 0x00u, 0x00u, 0x00u),
+       "AX88179 sin reclamar en UnrecognizedPort permite fallback cache acotado");
+    ck(!UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            false, true, true, 0x0BDAu, 0x8153u, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "nodo reclamado nunca permite fallback cache");
+    ck(!UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, false, true, 0x0BDAu, 0x8153u, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "puerto fuera de UnrecognizedPort nunca permite fallback cache");
+    ck(!UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, true, false, 0x0BDAu, 0x8153u, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "sin descriptor cache valido nunca permite fallback cache");
+    ck(!UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, true, true, 0x045Eu, 0x028Eu, 0x0100u, 0xFFu, 0x5Du, 0x01u) &&
+       !UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, true, true, 0x0BDAu, 0x8153u, 0x3000u, 0x08u, 0x06u, 0x50u) &&
+       !UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, true, true, 0x0BDAu, 0x8153u, 0x3000u, 0x09u, 0x00u, 0x00u) &&
+       !UsbEnetColdRetryPolicy::CanUseUnrecognizedCacheFallback(
+            true, true, true, 0x2357u, 0x0604u, 0x0200u, 0xE0u, 0x01u, 0x01u),
+       "exclusiones 045E/MassStorage/Hub/BT se mantienen en fallback cache");
+
+    // 2) Seleccion segura de operacion de reenumeracion (fail-closed):
+    ck(UsbEnetColdRetryPolicy::ChooseColdReenumOp(false, true, true) == USB_ENET_COLD_OP_REPORT_CONNECT,
+       "fallback cache en UnrecognizedPort solo usa UsbdReportDeviceConnect");
+    ck(UsbEnetColdRetryPolicy::ChooseColdReenumOp(true, true, true) == USB_ENET_COLD_OP_REPORT_CONNECT,
+       "HW EP0 verificado en UnrecognizedPort prioriza UsbdReportDeviceConnect");
+    ck(UsbEnetColdRetryPolicy::ChooseColdReenumOp(false, true, false) == USB_ENET_COLD_OP_NONE,
+       "sin HW EP0 y sin ReportConnect falla cerrado (nunca UsbdResetDevice)");
+    ck(UsbEnetColdRetryPolicy::ChooseColdReenumOp(false, false, true) == USB_ENET_COLD_OP_NONE,
+       "sin HW EP0 y fuera de UnrecognizedPort falla cerrado (nunca UsbdResetDevice)");
+    ck(UsbEnetColdRetryPolicy::ChooseColdReenumOp(true, false, true) == USB_ENET_COLD_OP_RESET_DEVICE,
+       "con HW EP0 verificado fuera de UnrecognizedPort permite UsbdResetDevice quirurgico");
+
+    // 3) RTL8153 TX FramedLength: la suma de paquetes debe cuadrar exacto con BufferLength:
+    {
+        const uint32_t frames[] = { 60u, 61u, 1514u, 73u, 1472u };
+        uint32_t totalBytes = 0u;
+        uint32_t pktLens[5] = { 0, 0, 0, 0, 0 };
+        for (int i = 0; i < 5; ++i) {
+            pktLens[i] = UsbEnetLogic_Rtl8153TxFramedLength(totalBytes, frames[i]);
+            totalBytes += pktLens[i];
+        }
+        ck(pktLens[0] == 68u && pktLens[1] == 69u && pktLens[2] == 1525u,
+           "RTL8153 TX FramedLength incluye padding de alineacion a 4B + descriptor de 8B + trama");
+        uint32_t remaining = totalBytes;
+        int counted = 0;
+        for (int i = 0; i < 5 && remaining != 0u; ++i) {
+            ck(pktLens[i] <= remaining, "RTL8153 CountXmitTrackerFrames nunca subdesborda Remaining");
+            remaining -= pktLens[i];
+            ++counted;
+        }
+        ck(remaining == 0u && counted == 5,
+           "RTL8153 CountXmitTrackerFrames cierra exacto a 0 tras los 5 frames agregados");
+    }
+
+    // 4) AX88179 terminador de 1 byte en limites exactos de maxPacket (512B):
+    ck(UsbEnetLogic_Ax88179TxTerminatorLength(512u, 512u) == 1u &&
+       UsbEnetLogic_Ax88179TxTerminatorLength(1024u, 512u) == 1u &&
+       UsbEnetLogic_Ax88179TxTerminatorLength(1536u, 512u) == 1u,
+       "AX88179 añade 1 byte terminador en multiplos exactos de 512B");
+    ck(UsbEnetLogic_Ax88179TxTerminatorLength(1522u, 512u) == 0u &&
+       UsbEnetLogic_Ax88179TxTerminatorLength(510u, 512u) == 0u &&
+       UsbEnetLogic_Ax88179TxTerminatorLength(512u, 0u) == 0u,
+       "AX88179 no añade terminador fuera de limite o con maxPacket=0");
+
+    // 5) Politica de recuperacion acotada de pipes para RTL8153:
+    ck(!UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0x00000000u, 5000u, 0u, 1000u),
+       "STATUS_SUCCESS no programa reset de endpoint");
+    ck(!UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(true, 0xC0051011u, 5000u, 0u, 1000u),
+       "durante parada/reset no programa reset de endpoint");
+    ck(!UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC0000120u, 5000u, 0u, 1000u) &&
+       !UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC00002B6u, 5000u, 0u, 1000u) &&
+       !UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC000009Du, 5000u, 0u, 1000u),
+       "STATUS_CANCELLED y desconexion fisica no disparan reset de endpoint");
+    ck(UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC0051011u, 5000u, 0u, 1000u) &&
+       UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC000003Cu, 5000u, 0u, 1000u),
+       "error real de pipe (STALL/overrun) programa reset acotado del endpoint");
+    ck(!UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC0051011u, 5999u, 5000u, 1000u) &&
+       UsbEnetRtl8153ErrorPolicy::ShouldSchedulePipeReset(false, 0xC0051011u, 6000u, 5000u, 1000u),
+       "cooldown de 1000 ms impide tormenta de resets de endpoint");
+}
+
+static void TestAx88179Rev0200AndExpandedAdapters() {
+    // 1) AX88179 rev 0200 y sub-revisiones (0201), mas fail-closed en >= 0500:
+    ck(UsbEnetLogic_IsAllowedId(0x0B95u, 0x1790u, 0x0200u),
+       "AX88179A/B 0B95:1790 rev 0200 permitido");
+    ck(UsbEnetLogic_IsAllowedId(0x0B95u, 0x1790u, 0x0201u),
+       "AX88179A/B 0B95:1790 sub-revision 0201 normalizada a 0200");
+    ck(UsbEnetLogic_Ax179MajorRevision(0x0B95u, 0x0200u) == 0x0200u &&
+       UsbEnetLogic_Ax179MajorRevision(0x0B95u, 0x0201u) == 0x0200u &&
+       strcmp(UsbEnetLogic_ChipsetName(0x0B95u, 0x1790u, 0x0200u), "AX88179A/B") == 0,
+       "AX88179 rev 0200/0201 mapea a AX88179A/B");
+    ck(UsbEnetLogic_SupportsDualConfigSwitch(0x0B95u, 0x1790u, 0x0200u) &&
+       UsbEnetLogic_SupportsDualConfigSwitch(0x0B95u, 0x1790u, 0x0201u) &&
+       UsbEnetLogic_SupportsDualConfigSwitch(0x0B95u, 0x1790u, 0x0300u) &&
+       UsbEnetLogic_SupportsDualConfigSwitch(0x0B95u, 0x1790u, 0x0400u) &&
+       !UsbEnetLogic_SupportsDualConfigSwitch(0x0B95u, 0x1790u, 0x0100u),
+       "solo AX88179A/B/772D/279 (rev 0200..0400) activan cambio CDC->Vendor");
+    ck(!UsbEnetLogic_IsAllowedId(0x0B95u, 0x1790u, 0x0500u) &&
+       !UsbEnetLogic_IsAllowedId(0x0B95u, 0x1790u, 0x0000u),
+       "AX88179 revisiones desconocidas (0000 / 0500) rechazadas fail-closed");
+
+    // 2) Adaptadores OEM verificados en Linux (AX88179, AX88178, RTL8153/B):
+    const uint16_t oemAx179[][3] = {
+        {0x04B4u, 0x3610u, 0x0100u}, {0x2001u, 0x4A00u, 0x0100u},
+        {0x0DF6u, 0x0072u, 0x0100u}, {0x04E8u, 0xA100u, 0x0100u},
+        {0x17EFu, 0x304Bu, 0x0100u}, {0x050Du, 0x0128u, 0x0200u},
+        {0x0930u, 0x0A13u, 0x0100u}, {0x0711u, 0x0179u, 0x0001u},
+        {0x07C9u, 0x000Eu, 0x0200u}, {0x07C9u, 0x000Fu, 0x0200u},
+        {0x07C9u, 0x0010u, 0x0200u}
+    };
+    for (size_t i = 0; i < sizeof(oemAx179) / sizeof(oemAx179[0]); ++i) {
+        ck(UsbEnetLogic_IsAllowedId(oemAx179[i][0], oemAx179[i][1], oemAx179[i][2]),
+           "OEM AX88179/A verificado permitido");
+    }
+
+    const uint16_t oemAx178[][2] = {
+        {0x08DDu, 0x0114u}, {0x0411u, 0x006Eu}, {0x0DF6u, 0x0056u},
+        {0x0DF6u, 0x061Cu}, {0x0789u, 0x0160u}, {0x1737u, 0x0039u},
+        {0x04BBu, 0x0930u}, {0x050Du, 0x5055u}, {0x14EAu, 0xAB11u}
+    };
+    for (size_t i = 0; i < sizeof(oemAx178) / sizeof(oemAx178[0]); ++i) {
+        ck(UsbEnetLogic_IsAllowedId(oemAx178[i][0], oemAx178[i][1], 0x0100u) &&
+           strcmp(UsbEnetLogic_ChipsetName(oemAx178[i][0], oemAx178[i][1], 0x0100u), "AX88178") == 0,
+           "OEM AX88178 verificado permitido");
+    }
+
+    const uint16_t oemRtl[][2] = {
+        {0x2357u, 0x0602u}, {0x04E8u, 0xA101u}, {0x13B1u, 0x0041u},
+        {0x0955u, 0x09FFu}, {0x2001u, 0xB301u}, {0x413Cu, 0xB097u},
+        {0x0B05u, 0x1976u}, {0x20F4u, 0xE02Bu}, {0x20F4u, 0xE02Cu},
+        {0x17EFu, 0x304Fu}, {0x17EFu, 0x721Eu}, {0x17EFu, 0xA387u}
+    };
+    for (size_t i = 0; i < sizeof(oemRtl) / sizeof(oemRtl[0]); ++i) {
+        ck(UsbEnetLogic_IsAllowedId(oemRtl[i][0], oemRtl[i][1], 0x3000u) &&
+           UsbEnetLogic_SupportsDualConfigSwitch(oemRtl[i][0], oemRtl[i][1], 0x3000u) &&
+           strcmp(UsbEnetLogic_ChipsetName(oemRtl[i][0], oemRtl[i][1], 0x3000u), "RTL8153/B") == 0,
+           "OEM RTL8153/B verificado permitido");
+    }
+
+    // 3) Exclusiones absolutas de Microsoft (0x045E) intactas:
+    bool sw = false;
+    ck(!UsbEnetLogic_IsAllowedId(0x045Eu, 0x07ABu, 0x3000u) &&
+       !UsbEnetLogic_IsAllowedId(0x045Eu, 0x0C5Eu, 0x3000u) &&
+       !UsbEnetLogic_SupportsDualConfigSwitch(0x045Eu, 0x07ABu, 0x3000u) &&
+       !UsbEnetLogic_ShouldClaimEx(0x045Eu, 0x07ABu, 0x3000u, 0x00u, 2u, 0u, 0x02u, 0x0Du, &sw) &&
+       !UsbEnetLogic_IsColdScanCandidate(true, 0x045Eu, 0x07ABu, 0x3000u, 0x00u, 0x00u, 0x00u),
+       "Microsoft 0x045E sigue estrictamente excluido en allowlist, dual-config y cold scan");
+
+    // 4) UsbEnetLogic_ShouldClaimEx para CDC-NCM / CDC-ECM en Config 1 -> Vendor Config 2:
+    sw = false;
+    ck(UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x00u, 2u, 0u, 0x02u, 0x0Du, &sw) && sw,
+       "AX88179A rev 0200 con numConfigs=2 y CDC-NCM 02/0D en if=0 activa cambio de configuracion");
+    sw = false;
+    ck(UsbEnetLogic_ShouldClaimEx(0x0BDAu, 0x8153u, 0x3100u, 0x00u, 2u, 0u, 0x02u, 0x06u, &sw) && sw,
+       "RTL8153B con numConfigs=2 y CDC-ECM 02/06 en if=0 activa cambio de configuracion");
+    sw = true;
+    ck(UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x00u, 1u, 0u, 0xFFu, 0xFFu, &sw) && !sw,
+       "AX88179A en modo Vendor FF/FF directo no requiere cambio de configuracion");
+    ck(!UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x00u, 1u, 0u, 0x02u, 0x0Du, &sw),
+       "CDC-NCM con numConfigs=1 (sin configuracion Vendor) rechazado");
+    ck(!UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x00u, 2u, 1u, 0x02u, 0x0Du, &sw),
+       "CDC-NCM en interfaz secundaria (if=1) rechazado");
+    ck(!UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0100u, 0x00u, 2u, 0u, 0x02u, 0x0Du, &sw),
+       "AX88179 rev 0100 no reclama CDC-NCM");
+    ck(!UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x08u, 2u, 0u, 0x02u, 0x0Du, &sw) &&
+       !UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0x09u, 2u, 0u, 0x02u, 0x0Du, &sw) &&
+       !UsbEnetLogic_ShouldClaimEx(0x0B95u, 0x1790u, 0x0200u, 0xE0u, 2u, 0u, 0x02u, 0x0Du, &sw),
+       "clases prohibidas a nivel dispositivo rechazadas en ShouldClaimEx");
+
+    // 5) Parser puro de Configuration Descriptor Vendor (Config 2):
+    const uint8_t ax179aVendorCfg2[] = {
+        9, 2, 39, 0, 1, 2, 0, 0xA0, 100,        // Config 2, 1 interface, total 39 bytes
+        9, 4, 0, 0, 3, 0xFF, 0xFF, 0x00, 0,     // Interface 0 alt 0: Vendor FF/FF/00
+        7, 5, 0x81, 0x03, 8, 0, 11,             // EP Interrupt IN 0x81
+        7, 5, 0x82, 0x02, 0, 2, 0,              // EP Bulk IN 0x82 (512B)
+        7, 5, 0x03, 0x02, 0, 2, 0               // EP Bulk OUT 0x03 (512B)
+    };
+    UsbEnetVendorConfigInfo vinfo;
+    ck(UsbEnetLogic_ParseVendorConfig(ax179aVendorCfg2, sizeof(ax179aVendorCfg2), &vinfo) &&
+       vinfo.configValue == 2u && vinfo.hasIntEp == 1u && vinfo.hasRxEp == 1u && vinfo.hasTxEp == 1u &&
+       vinfo.intEpDesc[2] == 0x81u && vinfo.rxEpDesc[2] == 0x82u && vinfo.txEpDesc[2] == 0x03u,
+       "ParseVendorConfig extrae configValue=2 y los 3 endpoints (Int/Rx/Tx) de AX88179A rev 0200");
+
+    const uint8_t cdcNcmCfg1[] = {
+        9, 2, 25, 0, 2, 1, 0, 0xA0, 100,
+        9, 4, 0, 0, 1, 0x02, 0x0D, 0x00, 0,
+        7, 5, 0x81, 0x03, 16, 0, 9
+    };
+    ck(!UsbEnetLogic_ParseVendorConfig(cdcNcmCfg1, sizeof(cdcNcmCfg1), &vinfo),
+       "ParseVendorConfig rechaza Config 1 CDC-NCM");
+
+    const uint8_t vendorWithStorageCfg[] = {
+        9, 2, 48, 0, 2, 2, 0, 0xA0, 100,
+        9, 4, 0, 0, 3, 0xFF, 0xFF, 0x00, 0,
+        7, 5, 0x81, 0x03, 8, 0, 11,
+        7, 5, 0x82, 0x02, 0, 2, 0,
+        7, 5, 0x03, 0x02, 0, 2, 0,
+        9, 4, 1, 0, 0, 0x08, 0x06, 0x50, 0      // Mass Storage oculto en if=1
+    };
+    ck(!UsbEnetLogic_ParseVendorConfig(vendorWithStorageCfg, sizeof(vendorWithStorageCfg), &vinfo),
+       "ParseVendorConfig rechaza configuracion mixta con Mass Storage 0x08");
+
+    const uint8_t vendorMissingTxCfg[] = {
+        9, 2, 25, 0, 1, 2, 0, 0xA0, 100,
+        9, 4, 0, 0, 1, 0xFF, 0xFF, 0x00, 0,
+        7, 5, 0x82, 0x02, 0, 2, 0
+    };
+    ck(!UsbEnetLogic_ParseVendorConfig(vendorMissingTxCfg, sizeof(vendorMissingTxCfg), &vinfo) &&
+       !UsbEnetLogic_ParseVendorConfig(NULL, 39u, &vinfo),
+       "ParseVendorConfig rechaza configuracion sin Bulk OUT o puntero nulo");
+}
+
+static void TestEnetColdFastBtDeferAndLateHubRecheck() {
+    // 1) Defer acotado de ENET-COLD solo durante reenumeracion USB BT (tope 4 s):
+    ck(USB_ENET_COLD_BT_DEFER_MAX_MS == 4000u &&
+       USB_ENET_COLD_LATE_RECHECK_MAX == 2u &&
+       USB_ENET_COLD_LATE_RECHECK_MS == 5000u,
+       "constantes de espera BT (4 s) y re-comprobacion pasiva de hub lento (max 2 x 5 s)");
+    ck(!UsbEnetColdRetryPolicy::ShouldDeferForBt(false, 35000u, 35001u, USB_ENET_COLD_BT_DEFER_MAX_MS),
+       "sin reenumeracion USB BT activa ENET-COLD arranca sin demora");
+    ck(UsbEnetColdRetryPolicy::ShouldDeferForBt(true, 35000u, 38999u, USB_ENET_COLD_BT_DEFER_MAX_MS),
+       "con reenumeracion USB BT activa ENET-COLD espera hasta 4 s");
+    ck(!UsbEnetColdRetryPolicy::ShouldDeferForBt(true, 35000u, 39000u, USB_ENET_COLD_BT_DEFER_MAX_MS),
+       "al cumplir tope de 4 s ENET-COLD avanza sin quedar bloqueado por firmware BT");
+
+    // 2) Re-comprobacion pasiva acotada (0 resets) para hubs externos lentos:
+    ck(UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(false, 0u, 0u) &&
+       UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(false, 0u, 1u),
+       "programa hasta 2 re-comprobaciones pasivas cuando no se vio ningun candidato ni nodo reclamado");
+    ck(!UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(false, 0u, 2u) &&
+       !UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(false, 0u, 3u),
+       "no supera el limite de 2 re-comprobaciones pasivas (sin bucle)");
+    ck(!UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(true, 0u, 0u),
+       "si se hallo candidato no programa re-comprobacion de hub lento");
+    ck(!UsbEnetColdRetryPolicy::ShouldScheduleLateHubRecheck(false, 1u, 0u),
+       "si se hallaron nodos allowlist ya reclamados no re-escanea (fail-closed)");
+
+    // 3) Temporizador wrap-safe de re-comprobacion pasiva:
+    ck(UsbEnetColdRetryPolicy::LateHubRecheckReady(false, 1000u, 99999u),
+       "sin re-comprobacion programada siempre esta listo");
+    ck(!UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 42999u, 43000u) &&
+       UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 43000u, 43000u) &&
+       UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 45000u, 43000u),
+       "espera exactamente los 5000 ms antes de la re-comprobacion pasiva");
+    ck(!UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 0xFFFFFF00u, 0x00000100u) &&
+       UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 0x00000100u, 0x00000100u),
+       "LateHubRecheckReady maneja wrap de 32 bits correctamente");
+}
+
 int main() {
     TestAllowlist();
     TestAx88179Parser();
@@ -909,6 +1168,9 @@ int main() {
     TestDeferredHotplug();
     TestColdEnumerationWithBluetooth();
     TestColdOwnershipConfigAndBtDefer();
+    TestUnrecognizedCacheFallbackAndTxStability();
+    TestAx88179Rev0200AndExpandedAdapters();
+    TestEnetColdFastBtDeferAndLateHubRecheck();
     printf("checks=%d fails=%d\n", checks, fails);
     return fails ? 1 : 0;
 }

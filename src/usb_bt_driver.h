@@ -250,6 +250,8 @@ void UsbdDpc_QueueAsync(void* dev, void* trb);
 void UsbdDpc_CancelAsync(void* trb);
 void UsbdDpc_CloseEndpoint(void* dev, void* trb, bool isDefault);
 void UsbdDpc_RemoveComplete(void* dev);
+long UsbdDpc_OpenDefaultEndpoint(void* dev, u32* outEp);
+long UsbdDpc_OpenEndpoint(void* dev, u8 epType, u8 epAddr, u16 maxPkt, u8 interval, u32* outEp);
 void UsbdDpc_DrainFromDpc();
 
 // BD_ADDR local del adaptador BT (wire order: outAddr[5]..outAddr[0] es la MAC

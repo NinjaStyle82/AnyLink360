@@ -6,6 +6,7 @@
 #include <direct.h>
 
 #include "src/hid_parse.h"
+#include "src/hid_stability_policy.h"
 #include "src/usb_filter.h"
 #include "src/bt_chipset.h"
 #include "src/firmware_store.h"
@@ -855,6 +856,186 @@ static void TestReconnectNotificationTexts() {
     Lang_Set(LANG_EN);
 }
 
+// ---------------------------------------------------------------------------
+// 5. EasySMX X05 Pro, Flydigi V2 (5A A5 EF / #40), Controller Swap Stability
+//    (HidClosePolicy + XvSlotRebindPolicy), and Switch Pro Non-Blocking
+//    Handshake (#55).
+// ---------------------------------------------------------------------------
+static void TestEasySmxFlydigiSwapAndSwitchPro() {
+    // 5a) EasySMX X05 Pro / BETOP & Flydigi V2 USB filter + cold-boot allowlist:
+    ck(UsbFilter_IsKnownGamepadVid(0x20BCu) &&
+       UsbFilter_IsKnownGamepadVid(0x11C1u) &&
+       UsbFilter_IsKnownGamepadVid(0x37D7u) &&
+       UsbFilter_IsKnownGamepadVid(0x2F24u),
+       "EasySMX (20BC/11C1/2F24) and Flydigi V2 (37D7) are known gamepad VIDs");
+    ck(UsbFilter_IsColdBoot24GHzAllowlisted(0x20BCu, 0x5134u) &&
+       UsbFilter_IsColdBoot24GHzAllowlisted(0x20BCu, 0x9100u) &&
+       UsbFilter_IsColdBoot24GHzAllowlisted(0x37D7u, 0x2401u) &&
+       UsbFilter_IsColdBoot24GHzAllowlisted(0x37D7u, 0x2501u) &&
+       !UsbFilter_IsColdBoot24GHzAllowlisted(0x045Eu, 0x028Eu),
+       "EasySMX and Flydigi V2 2.4GHz receivers allowlisted; Microsoft 045E:028E never touched");
+    ck(UsbFilter_ShouldClaim(0x20BCu, 0x5134u, 0x00u, 0xFFu, 0x5Du, 0x01u, 0u, false, false, false, true),
+       "EasySMX 20BC:5134 2.4GHz XInput claimed even with UsbdSecPatch active");
+    ck(UsbFilter_ShouldClaim(0x11C1u, 0x9101u, 0x00u, 0x03u, 0x00u, 0x00u, 0u, false, false, false, true),
+       "EasySMX 11C1:9101 HID gamepad claimed on if=0");
+    ck(UsbFilter_ShouldClaim(0x37D7u, 0x2401u, 0x00u, 0x03u, 0x00u, 0x00u, 1u, false, false, false, true) &&
+       UsbFilter_ShouldClaim(0x37D7u, 0x2401u, 0x00u, 0x03u, 0x00u, 0x00u, 2u, false, false, false, true) &&
+       !UsbFilter_ShouldClaim(0x37D7u, 0x2401u, 0x00u, 0x03u, 0x00u, 0x00u, 0u, false, false, false, true),
+       "Flydigi V2 37D7:2401 claims proprietary HID on if=1/if=2 only");
+    ck(!UsbFilter_ShouldClaim(0x045Eu, 0x028Eu, 0xFFu, 0xFFu, 0x5Du, 0x01u, 0u, true, true, false, true),
+       "Native Xbox 360 XInput (045E:028E FF/5D/01) remains unclaimed when UsbdSecPatch is active");
+
+    HidProfile prof;
+    memset(&prof, 0, sizeof(prof));
+    ck(Hid_LookupProfile(0x20BCu, 0x5134u, prof) && prof.family == HID_FAMILY_GENERIC,
+       "EasySMX 20BC:5134 profile resolves cleanly");
+    ck(Hid_LookupProfile(0x11C1u, 0x9101u, prof) && prof.family == HID_FAMILY_GENERIC,
+       "EasySMX 11C1:9101 profile resolves cleanly");
+    ck(Hid_LookupProfile(0x37D7u, 0x2401u, prof) && prof.family == HID_FAMILY_FLYDIGI,
+       "Flydigi V2 37D7:2401 profile resolves to HID_FAMILY_FLYDIGI");
+
+    // 5b) Flydigi V2 proprietary 5A A5 EF packet decoding (#40):
+    {
+        HidDeviceInfo fInfo;
+        memset(&fInfo, 0, sizeof(fInfo));
+        fInfo.vid = 0x37D7u;
+        fInfo.pid = 0x2401u;
+        fInfo.kind = HID_KIND_GAMEPAD;
+        fInfo.family = HID_FAMILY_FLYDIGI;
+
+        u8 pkt[32];
+        memset(pkt, 0, sizeof(pkt));
+        pkt[0] = 0x5Au; pkt[1] = 0xA5u; pkt[2] = 0xEFu;
+        // LX=+16000 (0x3E80), LY=-20000 (0xB1E0 -> inverted to +20000)
+        pkt[3] = 0x80u; pkt[4] = 0x3Eu;
+        pkt[5] = 0xE0u; pkt[6] = 0xB1u;
+        // RX=-10000 (0xD8F0), RY=+12000 (0x2EE0 -> inverted to -12000)
+        pkt[7] = 0xF0u; pkt[8] = 0xD8u;
+        pkt[9] = 0xE0u; pkt[10] = 0x2Eu;
+        pkt[11] = 0x01u | 0x10u | 0x80u; // Dpad Up + A + X
+        pkt[12] = 0x01u | 0x02u | 0x04u; // Y + Start + LB
+        pkt[13] = 0x04u | 0x01u;         // M1 + C
+        pkt[14] = 0x08u;                 // Guide
+        pkt[15] = 180u;                  // LT
+        pkt[16] = 240u;                  // RT
+
+        HidPadState pad;
+        memset(&pad, 0, sizeof(pad));
+        ck(Hid_DecodeGamepad(fInfo, pkt, sizeof(pkt), pad),
+           "#40 Flydigi V2 5A A5 EF unnumbered packet decodes");
+        ck((pad.buttons & 0x0001u) != 0u && (pad.buttons & 0x1000u) != 0u &&
+           (pad.buttons & 0x4000u) != 0u && (pad.buttons & 0x8000u) != 0u &&
+           (pad.buttons & 0x0010u) != 0u && (pad.buttons & 0x0100u) != 0u &&
+           (pad.buttons & 0x0400u) != 0u,
+           "#40 Flydigi V2 decodes Dpad Up, A, X, Y, Start, LB, Guide");
+        ck(pad.leftX == 16000 && pad.leftY == 20000 &&
+           pad.rightX == -10000 && pad.rightY == -12000 &&
+           pad.leftTrigger == 180u && pad.rightTrigger == 240u &&
+           (pad.rawButtons & (1u << 20)) != 0u && (pad.rawButtons & (1u << 24)) != 0u,
+           "#40 Flydigi V2 decodes signed sticks (Y inverted), triggers, and M1/C extras");
+
+        // Same payload prefixed with Report ID 0x03:
+        u8 pktRid[33];
+        pktRid[0] = 0x03u;
+        memcpy(pktRid + 1, pkt, sizeof(pkt));
+        HidPadState padRid;
+        memset(&padRid, 0, sizeof(padRid));
+        ck(Hid_DecodeGamepad(fInfo, pktRid, sizeof(pktRid), padRid) &&
+           padRid.buttons == pad.buttons && padRid.leftX == 16000 && padRid.rightTrigger == 240u,
+           "#40 Flydigi V2 5A A5 EF packet with Report ID prefix decodes identically");
+    }
+
+    // 5c) Switch Pro (#55): control/handshake replies 0x81 and 0x21 must be ignored by Hid_DecodeGamepad:
+    {
+        HidDeviceInfo swInfo;
+        memset(&swInfo, 0, sizeof(swInfo));
+        swInfo.vid = 0x057Eu;
+        swInfo.pid = 0x2009u;
+        swInfo.kind = HID_KIND_GAMEPAD;
+        swInfo.family = HID_FAMILY_SWITCH_PRO;
+        swInfo.hasReportIds = 1u;
+
+        u8 pkt81[64]; memset(pkt81, 0, sizeof(pkt81)); pkt81[0] = 0x81u; pkt81[1] = 0x02u;
+        u8 pkt21[64]; memset(pkt21, 0, sizeof(pkt21)); pkt21[0] = 0x21u; pkt21[1] = 0x00u;
+        HidPadState pad;
+        memset(&pad, 0, sizeof(pad));
+        ck(!Hid_DecodeGamepad(swInfo, pkt81, sizeof(pkt81), pad) &&
+           !Hid_DecodeGamepad(swInfo, pkt21, sizeof(pkt21), pad),
+           "#55 Switch Pro 0x81 handshake and 0x21 subcmd ACK ignored by Hid_DecodeGamepad");
+    }
+
+    // 5d) HidClosePolicy (hard-freeze fix on hot-unplug / swap):
+    ck(HidClosePolicy::EvaluateTransferWait(false, 0u, 1500u) == HID_CLOSE_PROCEED &&
+       HidClosePolicy::EvaluateTransferWait(true, 1499u, 1500u) == HID_CLOSE_WAIT &&
+       HidClosePolicy::EvaluateTransferWait(true, 1500u, 1500u) == HID_CLOSE_QUARANTINE,
+       "HidClosePolicy waits for active TRBs then quarantines (never leaks live TRB to USBD)");
+    ck(HidClosePolicy::EvaluateEndpointCloseWait(true, 0u, 1500u) == HID_CLOSE_PROCEED &&
+       HidClosePolicy::EvaluateEndpointCloseWait(false, 1499u, 1500u) == HID_CLOSE_WAIT &&
+       HidClosePolicy::EvaluateEndpointCloseWait(false, 1500u, 1500u) == HID_CLOSE_QUARANTINE,
+       "HidClosePolicy waits for endpoint close then quarantines (never skips closing endpoints)");
+    ck(HidClosePolicy::CanCompleteUsbdRemove(true, true, true) &&
+       !HidClosePolicy::CanCompleteUsbdRemove(false, true, true) &&
+       !HidClosePolicy::CanCompleteUsbdRemove(true, false, true) &&
+       !HidClosePolicy::CanCompleteUsbdRemove(true, true, false),
+       "HidClosePolicy allows UsbdRemoveDeviceComplete ONLY when idle, closed, and USBD-requested");
+
+    // 5e) XvSlotRebindPolicy (PS5 unplug + 3x 360 + Xbox Series S swap cooldown):
+    ck(XvSlotRebindPolicy::CanReuseSlot(0u, 100u, 200u),
+       "XvSlotRebindPolicy allows fresh slot (unbindAtMs == 0)");
+    ck(!XvSlotRebindPolicy::CanReuseSlot(1000u, 1199u, 200u) &&
+       XvSlotRebindPolicy::CanReuseSlot(1000u, 1200u, 200u),
+       "XvSlotRebindPolicy enforces 200ms cooldown after UnbindSlot");
+    ck(!XvSlotRebindPolicy::CanReuseSlot(0xFFFFFF80u, 0x00000047u, 200u) &&
+       XvSlotRebindPolicy::CanReuseSlot(0xFFFFFF80u, 0x00000048u, 200u),
+       "XvSlotRebindPolicy handles 32-bit tick wraparound safely");
+
+    // 5f) SwitchProHandshakePolicy (#55 non-blocking state machine + ghost slot prevention):
+    ck(!SwitchProHandshakePolicy::ShouldStartPadValid(HID_FAMILY_SWITCH_PRO) &&
+       !SwitchProHandshakePolicy::ShouldStartPadValid(HID_FAMILY_STEAM) &&
+       SwitchProHandshakePolicy::ShouldStartPadValid(HID_FAMILY_PS5) &&
+       SwitchProHandshakePolicy::ShouldStartPadValid(HID_FAMILY_GENERIC),
+       "#55 Switch Pro and Steam start with pad.valid=0 to prevent ghost P2..P4 players");
+    {
+        uint8_t st = SW_HS_WAIT_INIT;
+        bool full = false;
+        uint8_t retries = 0u;
+        ck(SwitchProHandshakePolicy::OnInputReport(st, 0x81u, 0x01u, full) == SW_HS_ACT_SEND_02 &&
+           st == SW_HS_SENT_02,
+           "#55 Switch Pro 0x81/0x01 triggers 80 02 handshake");
+        ck(SwitchProHandshakePolicy::OnInputReport(st, 0x81u, 0x02u, full) == SW_HS_ACT_SEND_04 &&
+           st == SW_HS_SENT_04,
+           "#55 Switch Pro 0x81/0x02 triggers 80 04 HID-only mode");
+        ck(SwitchProHandshakePolicy::OnInputReport(st, 0x30u, 0x00u, full) == SW_HS_ACT_NONE &&
+           st == SW_HS_DONE && full,
+           "#55 Switch Pro 0x30 input completes handshake without extra subcmds");
+        ck(SwitchProHandshakePolicy::OnTick(st, full, 5000u, retries) == SW_HS_ACT_NONE &&
+           retries == 0u,
+           "#55 Switch Pro OnTick stays idle once 0x30 reports arrive");
+    }
+    {
+        uint8_t st = SW_HS_WAIT_INIT;
+        bool full = false;
+        uint8_t retries = 0u;
+        ck(SwitchProHandshakePolicy::OnTick(st, full, 59u, retries) == SW_HS_ACT_NONE &&
+           SwitchProHandshakePolicy::OnTick(st, full, 60u, retries) == SW_HS_ACT_SEND_02 &&
+           st == SW_HS_SENT_02,
+           "#55 Switch Pro grace fallback sends 80 02 at 60ms if silent");
+        ck(SwitchProHandshakePolicy::OnTick(st, full, 79u, retries) == SW_HS_ACT_NONE &&
+           SwitchProHandshakePolicy::OnTick(st, full, 80u, retries) == SW_HS_ACT_SEND_04 &&
+           st == SW_HS_SENT_04,
+           "#55 Switch Pro grace fallback sends 80 04 at 80ms");
+        ck(SwitchProHandshakePolicy::OnTick(st, full, 799u, retries) == SW_HS_ACT_NONE &&
+           SwitchProHandshakePolicy::OnTick(st, full, 800u, retries) == SW_HS_ACT_SEND_FULL_MODE &&
+           retries == 1u,
+           "#55 Switch Pro lazy full-mode request fires at 800ms if no 0x30 yet");
+        ck(SwitchProHandshakePolicy::OnTick(st, full, 1200u, retries) == SW_HS_ACT_SEND_FULL_MODE &&
+           SwitchProHandshakePolicy::OnTick(st, full, 1200u, retries) == SW_HS_ACT_SEND_FULL_MODE &&
+           retries == 3u &&
+           SwitchProHandshakePolicy::OnTick(st, full, 5000u, retries) == SW_HS_ACT_NONE,
+           "#55 Switch Pro full-mode retries capped at 3");
+    }
+}
+
 int main() {
     TestShanWan0575VsDs3();
     TestDs4OgXboxStartAndGuide();
@@ -866,6 +1047,7 @@ int main() {
     TestBtAndBleFixes();
     TestDefAndIpcOrdinalsMatch();
     TestReconnectNotificationTexts();
+    TestEasySmxFlydigiSwapAndSwitchPro();
     printf("test_v5_fixes: checks=%d fails=%d\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

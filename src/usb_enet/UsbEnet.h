@@ -18,7 +18,38 @@ VOID		__fastcall UsbEnetBeginPowerDownAndClose();
 BOOL		__fastcall UsbEnetIsPowerDownComplete();
 DWORD		__fastcall UsbEnetGetReceiveInFlightCount();
 VOID		__fastcall UsbEnetFlushXmitCompletions();
+typedef BOOLEAN (__cdecl *USBENET_BEFORE_INIT_FN)(PUSBD_DEVICE_NODE DeviceNode, PVOID Context);
+
+typedef struct _USBENET_CUSTOM_ENDPOINTS {
+    USB_ENDPOINT_DESCRIPTOR Interrupt;
+    USB_ENDPOINT_DESCRIPTOR Receive;
+    USB_ENDPOINT_DESCRIPTOR Transmit;
+    BOOLEAN                 HasInterrupt;
+    USBENET_BEFORE_INIT_FN  BeforeInit;
+    PVOID                   BeforeInitContext;
+} USBENET_CUSTOM_ENDPOINTS;
+
 NTSTATUS	UsbEnetAddDevice(PUSBD_DEVICE_NODE DeviceNode, CUsbEnetChipset* Chipset,
-                            NTSTATUS RejectStatus, volatile LONG* RemoveRequest);
+                            NTSTATUS RejectStatus, volatile LONG* RemoveRequest,
+                            const USBENET_CUSTOM_ENDPOINTS* CustomEndpoints = NULL);
 VOID		__fastcall UsbEnetRemoveDevice(PUSBD_DEVICE_NODE DeviceNode);
 VOID		UsbEnetReleaseRetiredBuffer();
+
+typedef struct _USBENET_DIAG_COUNTERS {
+    DWORD RxErrors;
+    DWORD RxOverruns;
+    DWORD RxParserFailures;
+    DWORD RxInvalidFrames;
+    DWORD RxNoDeliveryFrames;
+    DWORD RxInFlight;
+    DWORD TxErrors;
+    DWORD TxPacketDrops;
+    DWORD TxBufferDrops;
+    DWORD TxCompletionOverflows;
+    DWORD PipeResets;
+    NTSTATUS RxLastStatus;
+    NTSTATUS TxLastStatus;
+} USBENET_DIAG_COUNTERS;
+
+VOID		UsbEnetGetDiagCounters(USBENET_DIAG_COUNTERS* Out);
+VOID		UsbEnetNotePipeReset();

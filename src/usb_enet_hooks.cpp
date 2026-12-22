@@ -161,13 +161,15 @@ static VOID __fastcall NicDetach_Hook(CNicUser* User) {
     DWORD DeviceFlags = User != NULL ? User->AttachInfo.DeviceFlags : 0u;
     if (g_hooksActive != 0 && UsbEnetInterfaceReady() && User != NULL &&
         (DeviceFlags & kNicInterfaceUsbEnet) != 0u) {
-        bool detachDone = false;
+        bool detachDone = true;
         __try {
             detachDone = UsbEnetNicDetachUser(User) != FALSE;
         } __except (EXCEPTION_EXECUTE_HANDLER) {
             MarkHookFault();
+            detachDone = true;
         }
-        if (detachDone) return;
+        // Solo omitir NicDetach original si el desacople USB fue diferido en IRQL elevado.
+        if (!detachDone) return;
     }
     if (orig) orig(User);
 }

@@ -21,6 +21,7 @@ bool UsbBt_BootGuardReadyForEnet();
 bool UsbBt_BootGuardColdBoot();
 unsigned int UsbBt_BootGuardRemainingMs();
 bool UsbBt_IsColdOrRecoverActive();
+bool UsbBt_IsColdUsbReenumBusy();
 unsigned int UsbBt_GetColdActivityEndMs();
 bool UsbBt_BlocksUsbdRescan();
 

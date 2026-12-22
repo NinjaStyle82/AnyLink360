@@ -223,9 +223,12 @@ static const HidProfileEntry kHidProfiles[] = {
     { 0x12BAu, 0x0000u, HID_BRAND_SONY,    HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // RedOctane / Guitar Hero PS3
     { 0x2E8Au, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // RP2040 / GP2040-CE Hitbox
     { 0x0C12u, 0x0000u, HID_BRAND_BROOK,   HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // ZeroPlus / Brook
-    { 0x04B4u, 0x2412u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // Flydigi Vader / Apex 2.4G
+    { 0x04B4u, 0x2412u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }, // Flydigi Vader / Apex / Direwolf 2.4G
+    { 0x37D7u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_FLYDIGI }, // Flydigi V2 (Apex 5/6, Vader 5, Direwolf 4)
     { 0xD7D7u, 0x0041u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_FLYDIGI }, // Flydigi Vader 4 Pro BLE
-    { 0x2F24u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }  // Flydigi
+    { 0x20BCu, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_DIRECTINPUT, HID_PROTO_DIRECTINPUT, HID_FAMILY_GENERIC }, // EasySMX / BETOP (X05 Pro / etc.)
+    { 0x11C1u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_DIRECTINPUT, HID_PROTO_DIRECTINPUT, HID_FAMILY_GENERIC }, // EasySMX (11C1:9101)
+    { 0x2F24u, 0x0000u, HID_BRAND_GENERIC, HID_MODEL_GENERIC, HID_PROTO_GENERIC, HID_FAMILY_GENERIC }  // Flydigi / EasySMX
 };
 
 bool Hid_IsKnownGipController(u16 vid, u16 pid) {
@@ -1466,12 +1469,87 @@ bool DecodeXInput(const u8* report, u16 len, HidPadState& pad) {
     return true;
 }
 
+// Flydigi V2 HID propietario (SDL3 SDL_hidapi_flydigi.c: Direwolf 4, Apex 5/6,
+// Vader 5 Pro): [rid opcional] 5A A5 EF | LX(2) LY(2) RX(2) RY(2) |
+//   [11] hat + A/B/Back/X, [12] Y/Start/LB/RB/L3/R3, [13] C/Z/M1..M4/LM/RM,
+//   [14] bit 0x08 = Guide, [15] LT, [16] RT.
+static bool DecodeFlydigiV2MagicInternal(const u8* report, u16 len, HidPadState& pad) {
+    if (!report || len < 17u) return false;
+    const u8* r = report;
+    u16 n = len;
+    if (r[0] != 0x5Au && n >= 18u && r[1] == 0x5Au && r[2] == 0xA5u) {
+        ++r; --n;
+    }
+    if (n < 17u || r[0] != 0x5Au || r[1] != 0xA5u || r[2] != 0xEFu) return false;
+
+    u16 buttons = 0u;
+    u32 raw = 0u;
+    const u8 hatNibble = static_cast<u8>(r[11] & 0x0Fu);
+    u8 hat = 0xFFu;
+    switch (hatNibble) {
+        case 0x01u: hat = 0u; break;
+        case 0x03u: hat = 1u; break;
+        case 0x02u: hat = 2u; break;
+        case 0x06u: hat = 3u; break;
+        case 0x04u: hat = 4u; break;
+        case 0x0Cu: hat = 5u; break;
+        case 0x08u: hat = 6u; break;
+        case 0x09u: hat = 7u; break;
+        default: hat = 0xFFu; break;
+    }
+    if (hat != 0xFFu) ApplyDpadState(hat, buttons, hat);
+
+    if (r[11] & 0x10u) { buttons |= kPadA;      raw |= RAW_CROSS; }
+    if (r[11] & 0x20u) { buttons |= kPadB;      raw |= RAW_CIRCLE; }
+    if (r[11] & 0x40u) { buttons |= kPadBack;   raw |= RAW_SELECT; }
+    if (r[11] & 0x80u) { buttons |= kPadX;      raw |= RAW_SQUARE; }
+    if (r[12] & 0x01u) { buttons |= kPadY;      raw |= RAW_TRIANGLE; }
+    if (r[12] & 0x02u) { buttons |= kPadStart;  raw |= RAW_START; }
+    if (r[12] & 0x04u) { buttons |= kPadLB;     raw |= RAW_L1; }
+    if (r[12] & 0x08u) { buttons |= kPadRB;     raw |= RAW_R1; }
+    if (r[12] & 0x40u) { buttons |= kPadLThumb; raw |= RAW_L3; }
+    if (r[12] & 0x80u) { buttons |= kPadRThumb; raw |= RAW_R3; }
+    if (r[14] & 0x08u) { buttons |= kPadGuide;  raw |= RAW_HOME; }
+
+    if (r[13] & 0x04u) raw |= (1u << 20); // M1
+    if (r[13] & 0x08u) raw |= (1u << 21); // M2
+    if (r[13] & 0x10u) raw |= (1u << 22); // M3
+    if (r[13] & 0x20u) raw |= (1u << 23); // M4
+    if (r[13] & 0x01u) raw |= (1u << 24); // C
+    if (r[13] & 0x02u) raw |= (1u << 25); // Z
+
+    const short lx = static_cast<short>(static_cast<u16>(r[3]) | (static_cast<u16>(r[4]) << 8));
+    const short lyRaw = static_cast<short>(static_cast<u16>(r[5]) | (static_cast<u16>(r[6]) << 8));
+    const short rx = static_cast<short>(static_cast<u16>(r[7]) | (static_cast<u16>(r[8]) << 8));
+    const short ryRaw = static_cast<short>(static_cast<u16>(r[9]) | (static_cast<u16>(r[10]) << 8));
+    // En SDL3 V2 el eje Y del reporte viene invertido respecto a Y+ arriba de XInput.
+    const short ly = InvertAxis(lyRaw);
+    const short ry = InvertAxis(ryRaw);
+    const u8 lt = r[15];
+    const u8 rt = r[16];
+    if (lt > 32u) raw |= RAW_L2;
+    if (rt > 32u) raw |= RAW_R2;
+
+    memset(&pad, 0, sizeof(pad));
+    pad.buttons = buttons;
+    pad.rawButtons = raw;
+    pad.leftTrigger = lt;
+    pad.rightTrigger = rt;
+    pad.leftX = lx;
+    pad.leftY = ly;
+    pad.rightX = rx;
+    pad.rightY = ry;
+    pad.hat = hat;
+    pad.battery = 0xFFu;
+    pad.valid = 1u;
+    return true;
+}
+
 // Flydigi Direwolf 4 / firmware 7.2.x (formato V2 medido): transferencia USB
-// de 32 bytes con cabecera 00 14 (o Report ID 0x04 + 00 14). Layout:
-//   [2..3] botones u16 LE con bits XInput (A=0x1000...), [4] LT, [5] RT,
-//   [6..13] sticks i16 LE (LX,LY,RX,RY), [19] bits 3/2 = paddles L4/R4.
-// Las respuestas a comandos (bytes 14..15 == A5 10 / A5 22) no son estado.
+// de 32 bytes con cabecera 00 14 (o Report ID 0x04 + 00 14), o protocolo V2
+// propietario 5A A5 EF (SDL3).
 static bool DecodeFlydigiV2Internal(const u8* report, u16 len, HidPadState& pad) {
+    if (DecodeFlydigiV2MagicInternal(report, len, pad)) return true;
     if (!report || len < 14u) return false;
     const u8* r = report;
     u16 n = len;
@@ -2103,8 +2181,13 @@ bool Hid_DecodeGamepad(const HidDeviceInfo& info, const u8* report, u16 len,
             if (DecodePs4(report + 1, static_cast<u16>(len - 1u), report[0], pad, hatBase)) return true;
         } else if (info.family == HID_FAMILY_PS5 && (report[0] == 0x01u || report[0] == 0x31u)) {
             if (DecodePs5(report + 1, static_cast<u16>(len - 1u), report[0], pad, hatBase)) return true;
-        } else if (info.family == HID_FAMILY_SWITCH_PRO && report[0] == 0x30u) {
-            if (DecodeSwitchPro(report + 1, static_cast<u16>(len - 1u), pad)) return true;
+        } else if (info.family == HID_FAMILY_SWITCH_PRO) {
+            // Paquetes de control/handshake USB (0x81) y respuestas de subcomando
+            // (0x21) no son reportes de mando: ignorarlos sin caer al generico.
+            if (report[0] == 0x81u || report[0] == 0x21u) return false;
+            if (report[0] == 0x30u) {
+                if (DecodeSwitchPro(report + 1, static_cast<u16>(len - 1u), pad)) return true;
+            }
         } else if (info.family == HID_FAMILY_GAMECUBE && report[0] == 0x21u) {
             if (DecodeGameCube(report + 1, static_cast<u16>(len - 1u), pad)) return true;
         } else if (info.family == HID_FAMILY_XBOX_BT && report[0] == 0x01u) {

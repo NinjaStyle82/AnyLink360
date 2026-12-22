@@ -10,6 +10,8 @@ enum BtScanWorkerAction {
     BT_SCAN_ACTION_REQUEUE = 3
 };
 
+static const unsigned BT_BLE_IDLE_SCAN_WINDOW_MS = 4000u;
+
 struct BtScanPolicy {
     static bool RadioBusy(bool bleHogpActive, bool streamActive, bool inquiryActive,
                           bool scoConnected, bool audioBusy, bool hidPagePending) {
@@ -24,6 +26,14 @@ struct BtScanPolicy {
         if (RadioBusy(bleHogpActive, streamActive, inquiryActive,
                       scoConnected, audioBusy, hidPagePending)) return false;
         return retryMs >= 5000u;
+    }
+
+    // Ciclo de trabajo para el escaneo BLE en reposo: evita dejar LE active scan
+    // (0x200C) al 100 % permanentemente en chips Realtek (RTL8761BU 0xDFC6/0xD922),
+    // lo que satura EP 0x81 y provoca bloqueos tras reinicios en caliente, mientras
+    // mantiene ventanas periodicas (4 s ON / 5 s OFF) para detectar mandos BLE.
+    static bool ShouldStopIdleBleScan(bool bleScanning, unsigned scanActiveMs) {
+        return bleScanning && scanActiveMs >= BT_BLE_IDLE_SCAN_WINDOW_MS;
     }
 
     static bool ShouldDeferInquiry(bool streamActive, bool audioBusy) {

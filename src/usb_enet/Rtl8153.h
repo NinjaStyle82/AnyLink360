@@ -127,6 +127,7 @@ public:
     virtual VOID UpdateReceiveFilter(CUsbEnet* Device);
     virtual VOID RestartReceiving(CUsbEnet* Device);
     virtual NTSTATUS RequestFullReinitialize(CUsbEnet* Device, DWORD Reason);
+    virtual VOID HandleTransportCompletion(CUsbEnet* Device, USBENET_TRANSPORT_PIPE Pipe, NTSTATUS Status);
     virtual BOOL UsesInterruptLinkStatus() const;
     virtual BOOL ProcessInterruptLinkStatus(CUsbEnet* Device, const BYTE* Data, DWORD Length);
     virtual VOID RunTimer(CUsbEnet* Device);
@@ -284,6 +285,8 @@ private:
     BOOL m_FilterUpdatePending;
     BOOL m_MacUpdatePending;
     BYTE m_RuntimeMacStep;
+    DWORD m_PipeResetMask;
+    DWORD m_LastPipeResetTick[3];
 };
 
 extern CRtl8153 g_Rtl8153Chipset;
