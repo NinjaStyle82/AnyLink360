@@ -1,4 +1,4 @@
-# AnyLink 360 v5.2.0 — Release Notes`n
+﻿# AnyLink 360 v5.2.0 — Release Notes`n
 <img width="2720" height="1530" alt="AnyLink 360" src="https://github.com/user-attachments/assets/0f303d99-6baa-4a81-a53d-0f3ac74b238a" />
 
 **Use modern controllers, Bluetooth or USB headsets (including 5.1 / 7.1 surround sound), keyboards, mice, and faster USB Ethernet internet on your Xbox 360.**
@@ -24,6 +24,7 @@ Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 ## What's New in v5.2.0
 
 - **Install directly on your Xbox 360 (no PC needed):** Open `AnyLink360_Manager.xex` on your console and a simple step-by-step wizard (in **7 languages**) sets up your plugin, Bluetooth firmware, Aurora covers/assets, and settings automatically.
+- **Manager updates:** fixed the incorrect v5.1 badge; same-version revision updates now work in the built-in updater, and an up-to-date installation shows "You have the latest version" instead of offering the update again.
 - **Complete Windows Uninstaller:** Built right into `AnyLink360_Installer.exe` — cleanly removes every trace of AnyLink 360 while leaving your dashboard and other plugins untouched.
 - **Better Xbox Guide Quick Panel (7 languages):** Press the **Xbox Guide button → AnyLink 360** anytime to adjust BT Audio, USB Audio, and Mic live on a new **Xbox-green volume bar** with **D-Pad Left / Right**, disconnect all Bluetooth controllers with one click, or **open the Manager directly** without returning to the dashboard.
 - **Cleaner Bluetooth audio:** Fixed random audio cuts and low background hum for smooth, clear wireless sound.

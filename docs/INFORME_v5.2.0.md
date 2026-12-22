@@ -3,7 +3,7 @@
 ## Release local
 
 - **Versión:** 5.2.0
-- **Build:** `20261222-1416+c121a408`
+- **Build:** `20261222-1446+c121a408`
 - **Paquete:** `dist\v5.2.0`
 - **Estado:** compilado y empaquetado localmente para pruebas en consola. Sin push, release ni publicación en GitHub.
 
@@ -35,6 +35,7 @@
 
 - **Instalador PC:** eliminada por completo la opción “Firmware-only upload” y su lógica; la instalación normal de firmware y settings sigue intacta.
 - **Manager:** incluye su `ANYLINK_BUILD_ID`, lee `build=` de `update.txt` y muestra el modal de actualización si cambia la revisión aunque la versión siga siendo 5.2.0. El modal muestra las revisiones local y remota.
+- **Actualizador integrado por revisión (build 1446):** `DoUpdate()` ya no decide solo con `man.version > local`; ahora `ParseManifest()` guarda `build=`, `ReadPluginMarkers()` lee `ANYLINK_BUILD_ID=` del XEX del plugin y `NeedManager/NeedPlugin` usan `LaunchIni_IsSameVersionNewRevision()`. Si el Manager o el plugin tienen otra revisión de la misma v5.2.0, el actualizador descarga el Manager/plugin correspondiente. Cuando build local y remoto coinciden, el aviso de inicio no salta y la pantalla de actualización muestra «Ya tienes la última versión (v5.2.0)».
 - **Versión visible del Manager:** el badge del Instalador/Wizard dejó de ser el texto fijo `v5.1 WIZARD`; ahora se genera desde `ANYLINK_RELEASE_VERSION_STR` y muestra `v5.2.0`.
 - **Instalador todo-en-uno heredado de 5.1:** idioma/configuración inicial, detección de hack, escaneo de `launch.ini`, limpieza de conflictos, instalación de firmware/assets y desinstalador PC.
 - **Otros controles heredados:** GIP v1/v2, modo guitarra, Steam Controller, Xiaomi BT, PS3, Switch, KBM y audio USB/Bluetooth 5.1/7.1.
@@ -51,19 +52,19 @@
 - `stamp_build_id.ps1 -VerifyOnly`: correcto.
 - `xextool -l`: `Load Address: 91D00000` en RGH, RGH_JTAG, XeUnshackle y PeerPressure.
 - `SHA256SUMS.txt`: 11 entradas, 0 discrepancias.
-- Los XEX y el Manager contienen el build `20261222-1416+c121a408` y la cadena de versión `5.2.0`.
+- Los XEX y el Manager contienen el build `20261222-1446+c121a408` y la cadena de versión `5.2.0`.
 
 ## Hashes del paquete
 
 | Archivo | SHA-256 |
 |---|---|
-| `AnyLink360_RGH.xex` | `c6c546679036f6ca4a4cf9724f1c3e47c95e503f7c6757bf539f0301be73fb68` |
-| `AnyLink360_XeUnshackle.xex` | `0e32f23d952523f0de3ab523d2664603f8f7c3396407acb3ced00421e8dd8c82` |
-| `AnyLink360_PeerPressure.xex` | `0539c62b77f5b1faca28bcd9672cb7955ac1bb57f664aca19ee4883b365954a0` |
-| `AnyLink360_Manager.xex` | `f108a394b7c880ed22af5a8cf7ef44c4fff225edc7f19cb5a0106ba2b4c161f9` |
-| `AnyLink360_Installer.exe` | `a0a3463c83156c794d760450670a5187f1361c104a1035189e336c33cd54561f` |
-| `AnyLink360_Manager_v5.2.zip` | `c6acf236e9db2175423c451e6a326cc7f0bf228871c527bdbc91fc46794c0793` |
-| `update.txt` | `9d5095ba763d00b269bfe879024eefd600696c81afacf41e12ecbb652cd568fe` |
+| `AnyLink360_RGH.xex` | `61186249477b096df22c7caca75bc9d4c16534c2e3e8df82743ae7cd4fa5632b` |
+| `AnyLink360_XeUnshackle.xex` | `29f62d36eb147906ef8d0a2cb7c31883291ab5e1ee29f4a137d27c0c577cb74c` |
+| `AnyLink360_PeerPressure.xex` | `b75f7aba2322df8501450a8b4901d699fdc8bb291a3c085393c53c9feeafd06d` |
+| `AnyLink360_Manager.xex` | `19c1bd4272ccac8b5769cd187ef32885437d2d567ad7da7a796a5ffaf7dbd9c6` |
+| `AnyLink360_Installer.exe` | `3b9519b8741747e5f69d769856a19cd577030a4604948919a4f4f0b2d2c2c9b9` |
+| `AnyLink360_Manager_v5.2.zip` | `f0b508ac60e45fae9aecf39a52628bccf599f7fb17374e6dd23170d0cbe8e02a` |
+| `update.txt` | `fcd44987130ca775553f1f6e0375098496b2c4a325719916e950246cb8e24ffb` |
 
 ## Pendiente de pruebas en consola
 
@@ -73,11 +74,11 @@
 4. HORI PAD 3 TURBO, DS4 y Switch Pro ya conectados al encender: deben reconocerse sin reconectar.
 5. GodStix/NexusPlay y #59 con RTL8153: si persiste el fallo, probar con `usb_eth_enabled=0` y luego `safe_mode=1`.
 6. Manager: comprobar el aviso cuando exista un `update.txt` remoto con `5.2.0` y un `build=` distinto.
-7. Enviar `Hdd:\Apps\AnyLink 360\AnyLink360.log` con `build=20261222-1416+c121a408`.
+7. Enviar `Hdd:\Apps\AnyLink 360\AnyLink360.log` con `build=20261222-1446+c121a408`.
 
 ## Auditoría final de consistencia (2026-12-22)
 
-- Versión interna `ANYLINK_RELEASE_VERSION = 0x00050200` / `5.2.0`; build `20261222-1416+c121a408` en fuentes, XEX y Manager.
+- Versión interna `ANYLINK_RELEASE_VERSION = 0x00050200` / `5.2.0`; build `20261222-1446+c121a408` en fuentes, XEX y Manager.
 - Base XEX `0x91D00000` en las 4 variantes, fuera del rango de `GodStixTools.xex` (`0x91D00000`).
 - Confirmado en código: IAT `hud.xex` solo `{714,745}`, trampolín `xam@855`, protección de thunks `lwz`, retirada completa de `src=4`/`g_overlay_src_saved`, diagnóstico HUD ampliado, debounce de `config.ini`, salida PS3 PowerA, allowlist HID fría #56, cancelación de page saliente para conexión entrante, rotación de audio como respaldo, badge dinámico del Manager y comparación por `build=`.
 - `HUD_ANYLINK_VOL`: el crash se corrigió retirando `src=4`. La barra verde solo permanece si `pres/ens/scan` confirman que tocó scan-out; si no, hay fallback nativo de volumen. La confirmación en hardware de que la barra verde se mantiene sigue pendiente con el nuevo log.

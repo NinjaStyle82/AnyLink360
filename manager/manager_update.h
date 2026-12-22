@@ -21,6 +21,7 @@ struct AnyLinkUpdatePluginInfo {
     unsigned long version;
     unsigned long variant;
     char path[260];
+    char buildId[48];
 };
 
 struct AnyLinkUpdateSnapshot {

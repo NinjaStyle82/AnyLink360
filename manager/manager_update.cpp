@@ -1,6 +1,8 @@
 #include "manager_update.h"
 #include "manager_https.h"
 #include "../src/anylink_ipc.h"
+#include "../src/build_id.h"
+#include "../src/launch_ini_editor.h"
 #include "inc/bearssl_hash.h"
 
 #include <xtl.h>
@@ -325,10 +327,12 @@ static bool FindBytes(const unsigned char* data, size_t size, const char* needle
 }
 
 static bool ReadPluginMarkers(const char* path, unsigned long& variant,
-                              unsigned long& version, bool& hasVersion) {
+                              unsigned long& version, bool& hasVersion,
+                              char* buildOut, size_t buildCap) {
     variant = 0u;
     version = 0u;
     hasVersion = false;
+    if (buildOut && buildCap) buildOut[0] = '\0';
     if (!path || !path[0]) return false;
     FILE* f = fopen(path, "rb");
     if (!f) return false;
@@ -363,6 +367,15 @@ static bool ReadPluginMarkers(const char* path, unsigned long& variant,
             hasVersion = true;
         }
     }
+    if (buildOut && buildCap && FindBytes(data, got, "ANYLINK_BUILD_ID=", off)) {
+        size_t j = 0u;
+        for (; j < buildCap - 1u && off + 18u + j < got; ++j) {
+            const unsigned char c = data[off + 18u + j];
+            if (c == '\0' || c == '\r' || c == '\n' || c == ' ' || c == ',' || c == ']') break;
+            buildOut[j] = static_cast<char>(c);
+        }
+        buildOut[j] = '\0';
+    }
     free(data);
     return variant != 0u || hasVersion;
 }
@@ -377,6 +390,7 @@ static void InferVariantFromName(const char* path, unsigned long& variant) {
 struct Manifest {
     unsigned long version;
     char versionText[32];
+    char buildText[40];
     char rghAsset[128];
     char xeAsset[128];
     char ppAsset[128];
@@ -412,6 +426,9 @@ static bool ParseManifest(char* text, Manifest& m, char* err, size_t errCap) {
                 SetErr(err, errCap, "Version invalida en update.txt");
                 return false;
             }
+        } else if (_stricmp(key, "build") == 0) {
+            _snprintf(m.buildText, sizeof(m.buildText) - 1u, "%s", val);
+            m.buildText[sizeof(m.buildText) - 1u] = '\0';
         } else if (_stricmp(key, "rgh") == 0) {
             _snprintf(m.rghAsset, sizeof(m.rghAsset) - 1u, "%s", val);
             m.rghAsset[sizeof(m.rghAsset) - 1u] = '\0';
@@ -803,7 +820,7 @@ static void ResolvePluginInfo(AnyLinkUpdatePluginInfo& info) {
         unsigned long mv = 0u;
         unsigned long mr = 0u;
         bool hasVer = false;
-        ReadPluginMarkers(info.path, mv, mr, hasVer);
+        ReadPluginMarkers(info.path, mv, mr, hasVer, info.buildId, sizeof(info.buildId));
         if (mv != 0u && info.variant == 0u) info.variant = mv;
         if (info.version == 0u && hasVer) info.version = mr;
         InferVariantFromName(info.path, info.variant);
@@ -1097,9 +1114,21 @@ static int DoUpdate(char* err, size_t errCap, char* launchPath, size_t launchCap
     SetProgressValue(8);
 
     const unsigned long currentManager = ANYLINK_RELEASE_VERSION;
-    const bool needManager = (man.version > currentManager);
-    const bool needPlugin = (info.version != 0u) ? (man.version > info.version) : true;
-    ManagerLog("[UPDATE] needManager=%d needPlugin=%d", needManager ? 1 : 0, needPlugin ? 1 : 0);
+    const bool managerSameVersionNewRevision = LaunchIni_IsSameVersionNewRevision(
+        man.version, currentManager, man.buildText, ANYLINK_BUILD_ID);
+    bool needManager = (man.version > currentManager) || managerSameVersionNewRevision;
+    bool needPlugin;
+    if (info.version == 0u) {
+        needPlugin = true;
+    } else {
+        const bool pluginSameVersionNewRevision = LaunchIni_IsSameVersionNewRevision(
+            man.version, info.version, man.buildText, info.buildId);
+        needPlugin = (man.version > info.version) || pluginSameVersionNewRevision;
+    }
+    ManagerLog("[UPDATE] needManager=%d needPlugin=%d | localMgr=%s remoteBuild=%s mgrBuild=%s pluginVer=%lu pluginBuild=%s",
+               needManager ? 1 : 0, needPlugin ? 1 : 0,
+               ANYLINK_RELEASE_VERSION_STR, man.buildText[0] ? man.buildText : "?",
+               ANYLINK_BUILD_ID, info.version, info.buildId[0] ? info.buildId : "?");
 
     if (!needManager && !needPlugin) {
         return UPDATE_WORKER_UP_TO_DATE;
