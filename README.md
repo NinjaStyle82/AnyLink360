@@ -29,7 +29,6 @@ Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 - **Better Xbox Guide Quick Panel (7 languages):** Press the **Xbox Guide button → AnyLink 360** anytime to adjust BT Audio, USB Audio, and Mic live on a new **Xbox-green volume bar** with **D-Pad Left / Right**, disconnect all Bluetooth controllers with one click, or **open the Manager directly** without returning to the dashboard.
 - **Cleaner Bluetooth audio:** Fixed random audio cuts and low background hum for smooth, clear wireless sound.
 - **5.1 & 7.1 Surround Sound over USB:** Output Stereo, 5.1, or 7.1 surround audio through compatible USB sound cards and headsets, with a built-in speaker test in the Manager.
-- **Cloud gaming & any dashboard:** Fixed red-ring freezes when using **GodStix** or **NexusPlay** cloud gaming, and improved compatibility with **Aurora, Omni360, FSD3**, and other dashboards (including `480p` / `4:3` TVs).
 
 ---
 
