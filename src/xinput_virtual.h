@@ -72,3 +72,8 @@ u16  Xv_GetRightMotor();
 
 // Prueba manual de vibracion desde el Manager (si el dispositivo la soporta).
 void Xv_TestVibration(u16 left, u16 right, u32 ms);
+
+// Captura temporal de cruceta/botones para el overlay verde Xbox de volumen
+// en vivo (enmascara cruceta/A/B/X/LB/RB del juego mientras el overlay esta abierto).
+void Xv_SetOverlayInputCapture(bool active);
+bool Xv_PollOverlayInput(u16& outButtons, short& outThumbLX);

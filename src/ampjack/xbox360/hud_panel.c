@@ -603,9 +603,112 @@ static const char *mictest_toast(const struct hud_state *s, char *buf)
 /* the mute mark's burn-in steps (badge_shift): one unit each, around a 2 x 2 square */
 static const u8 BADGE_SHIFT[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
 
+/* ---- AnyLink 360 live Xbox-green volume overlay (HUD_ANYLINK_VOL) --------------------------- */
+#define AL_VOL_H 74
+#define AL_VOL_TITLE_X 8
+#define AL_VOL_TITLE_Y 6
+#define AL_VOL_ROW0_Y 21
+#define AL_VOL_PITCH 13
+#define AL_VOL_BAR_X 68
+#define AL_VOL_SEGS 20
+#define AL_VOL_LT_X 174
+#define AL_VOL_VAL_X 183
+#define AL_VOL_VAL_W 40
+#define AL_VOL_GT_X 227
+
+static const char *const AL_VOL_TITLE[7] = {
+	"ANYLINK 360 - VOLUME",
+	"ANYLINK 360 - VOLUMEN",
+	"ANYLINK 360 - VOLUME",
+	"ANYLINK 360 - VOLUME",
+	"ANYLINK 360 - VOLUME",
+	"ANYLINK 360 - GLOSNOSC",
+	"ANYLINK 360 - LAUTSTARKE",
+};
+
+static const char *const AL_VOL_HINT[7] = {
+	"DPAD: VOL  X: MUTE  A/B: EXIT",
+	"CRUCETA: VOL  X: MUTE  A/B: SALIR",
+	"DIREC: VOL  X: MUTE  A/B: SAIR",
+	"CROIX: VOL  X: MUET  A/B: FERMER",
+	"DPAD: VOL  X: MUTE  A/B: EXIT",
+	"KRZYZAK: VOL  X: CISZA  A/B: WYJSC",
+	"KREUZ: VOL  X: STUMM  A/B: ENDE",
+};
+
+static void build_anylink_vol(struct hp_canvas *c, const struct hud_state *s)
+{
+	static const char *const LABELS[3] = { "BT AUDIO", "USB AUDIO", "MIC" };
+	int lang = s->flash < 7 ? (int)s->flash : 0;
+	int cur = clampi(s->cursor, 0, 2);
+	int vals[3];
+	int mutes[3];
+
+	vals[0] = clampi(s->volume, 0, 100);
+	vals[1] = clampi(s->sidetone, 0, 100);
+	vals[2] = clampi(s->mic_level, 0, 100);
+	mutes[0] = (s->muted & 1) != 0;
+	mutes[1] = (s->muted & 2) != 0;
+	mutes[2] = (s->muted & 4) != 0;
+
+	/* Xbox green header stripe + subtle bottom frame */
+	fill(c, 2, 0, HP_W - 4, 2, HP_ACCENT);
+	fill(c, 2, AL_VOL_H - 1, HP_W - 4, 1, HP_DIM);
+
+	text(c, AL_VOL_TITLE_X, AL_VOL_TITLE_Y, AL_VOL_TITLE[lang], HP_BRIGHT);
+	if (mutes[cur]) {
+		int mx = HP_W - 8 - 34;
+
+		fill(c, mx, AL_VOL_TITLE_Y - 1, 34, 9, HP_WARN);
+		text(c, mx + (34 - text_w("MUTE")) / 2, AL_VOL_TITLE_Y, "MUTE", HP_BRIGHT);
+	}
+	fill(c, AL_VOL_TITLE_X, 16, HP_W - 2 * AL_VOL_TITLE_X, 1, HP_DIM);
+
+	for (int r = 0; r < 3; r++) {
+		int y = AL_VOL_ROW0_Y + r * AL_VOL_PITCH;
+		int sel = (r == cur);
+		int v = vals[r];
+		int lit = (v + 2) / 5;
+		u8 bar_col = mutes[r] ? HP_MARK : HP_ACCENT;
+		char vbuf[12];
+		const char *vtxt;
+
+		if (lit > AL_VOL_SEGS)
+			lit = AL_VOL_SEGS;
+		if (sel)
+			fill(c, 4, y - 1, 3, 9, HP_ACCENT);
+		text(c, 10, y, LABELS[r], sel ? HP_BRIGHT : HP_LABEL);
+
+		/* 20-segment solid Xbox green bar (4x7 px per segment, 1 px gap) */
+		for (int k = 0; k < AL_VOL_SEGS; k++)
+			fill(c, AL_VOL_BAR_X + k * 5, y, 4, 7, k < lit ? bar_col : HP_DIM);
+
+		vtxt = mutes[r] ? "MUTE" : num_with(vbuf, v, "%");
+		text(c, AL_VOL_VAL_X + (AL_VOL_VAL_W - text_w(vtxt)) / 2, y, vtxt,
+		     mutes[r] ? HP_WARN : (sel ? HP_BRIGHT : HP_LABEL));
+		if (sel) {
+			text(c, AL_VOL_LT_X, y, "<", v <= 0 ? HP_DIM : HP_ACCENT);
+			text(c, AL_VOL_GT_X, y, ">", v >= 100 ? HP_DIM : HP_ACCENT);
+		}
+	}
+
+	fill(c, AL_VOL_TITLE_X, 58, HP_W - 2 * AL_VOL_TITLE_X, 1, HP_DIM);
+	text(c, AL_VOL_TITLE_X, 62, AL_VOL_HINT[lang], HP_LABEL);
+}
+
 /* 0 = nothing to show; else the canvas size and its anchor text */
 static int layout(const struct hud_state *s, int *w, int *h, struct anchor *a)
 {
+	if (s->visible == HUD_ANYLINK_VOL) {
+		int lang = s->flash < 7 ? (int)s->flash : 0;
+
+		*w = HP_W;
+		*h = AL_VOL_H;
+		a->s = AL_VOL_TITLE[lang];
+		a->x = AL_VOL_TITLE_X;
+		a->y = AL_VOL_TITLE_Y;
+		return 1;
+	}
 	if (s->visible == HUD_PANEL && s->headset) {
 		*w = HP_W;
 		*h = hp_panel_h(hud_rows(s));
@@ -677,7 +780,9 @@ void hp_build(struct hp_canvas *c, const struct hud_state *s)
 	c->px[0] = c->px[w - 1] = HP_CLEAR;
 	c->px[(h - 1) * HP_W] = c->px[(h - 1) * HP_W + w - 1] = HP_CLEAR;
 
-	if (s->visible == HUD_PANEL && s->headset) {
+	if (s->visible == HUD_ANYLINK_VOL) {
+		build_anylink_vol(c, s);
+	} else if (s->visible == HUD_PANEL && s->headset) {
 		build_panel(c, s);
 	} else if (s->visible == HUD_PANEL) {
 		text(c, a.x, a.y, a.s, HP_LABEL);

@@ -675,11 +675,9 @@ void AmpJack_StartHooksAndThreads() {
     if (InterlockedCompareExchange(&g_ajHooksEnabled, 0, 0) != 0) {
         xv_init();
         panel_init();
-        if (Compat_IsModuleLoaded("t240.xex")) {
-            LogInfo("[COMPAT] t240.xex cargado: HUD VdSwap omitido para no interferir con 240p.");
-        } else {
-            hud_init();
-        }
+        // hud_init() verifica los 23 opcodes de VdSwap antes de engancharse
+        // (fail-closed automatico si otro plugin modifico VdSwap).
+        hud_init();
     }
 
     DWORD tid = 0;

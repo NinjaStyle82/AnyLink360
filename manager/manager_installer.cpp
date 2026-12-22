@@ -103,10 +103,45 @@ static void EnsureAllDriveLinks() {
 }
 
 static bool FileExists(const char* path);
+static bool ReadTextFile(const char* path, char* out, size_t outCap);
 static bool VerifyXex2Magic(const char* path);
 static bool CopyFileBinary(const char* src, const char* dst);
 static bool ReplaceFileAtomic(const char* tmpPath, const char* dstPath);
 static bool ParseKeyValueLine(const char* text, const char* key, char* out, size_t outCap);
+
+static unsigned int ReadU32BE_Inst(const unsigned char* p) {
+    return (static_cast<unsigned int>(p[0]) << 24) |
+           (static_cast<unsigned int>(p[1]) << 16) |
+           (static_cast<unsigned int>(p[2]) << 8) |
+           static_cast<unsigned int>(p[3]);
+}
+
+// Verifica que un .asset RXEA tenga cabecera valida de Aurora (PackedMips=1 /
+// th[12]==0x0A00 y formato DXT5 0x54 o RGBA8 0x46; rechaza los DXT1 0x52 / 0x200
+// defectuosos que Aurora no renderiza).
+static bool IsValidAuroraAssetFile(const char* path) {
+    if (!path || !path[0]) return false;
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    unsigned char hdr[2048];
+    const size_t n = fread(hdr, 1u, sizeof(hdr), f);
+    fclose(f);
+    if (n != sizeof(hdr)) return false;
+    if (memcmp(hdr, "RXEA", 4u) != 0) return false;
+    const unsigned int ver = ReadU32BE_Inst(hdr + 4u);
+    const unsigned int dlen = ReadU32BE_Inst(hdr + 8u);
+    const unsigned int flags = ReadU32BE_Inst(hdr + 12u);
+    if (ver != 1u || dlen == 0u || flags == 0u) return false;
+    for (int slot = 0; slot < 6; ++slot) {
+        if ((flags & (1u << slot)) == 0u) continue;
+        const unsigned char* th = hdr + 0x14u + static_cast<unsigned int>(slot) * 0x40u + 12u;
+        const unsigned int c1 = ReadU32BE_Inst(th + 8u * 4u);
+        const unsigned int c5 = ReadU32BE_Inst(th + 12u * 4u);
+        if ((c1 & 0x3Fu) == 0x12u) return false; // DXT1 linear rechazado por Aurora
+        if ((c5 & 0x0800u) == 0u) return false;  // falta PackedMips (0x0A00)
+    }
+    return true;
+}
 
 static unsigned int ReadU32LE_Inst(const unsigned char* p) {
     return static_cast<unsigned int>(p[0]) |
@@ -211,48 +246,115 @@ static bool UnpackAssetsPackFile(const char* packPath, const char* appsDir,
     return ok && extracted > 0u;
 }
 
+static void SyncOneAuroraGameDataDir(const char* gdDir, const char srcPath[3][300],
+                                     const char* const kAssetNames[3], unsigned long& syncedFolders) {
+    if (!gdDir || !gdDir[0]) return;
+    const DWORD attr = GetFileAttributesA(gdDir);
+    if (attr == 0xFFFFFFFFu || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0u) return;
+
+    unsigned long matchedHere = 0u;
+    char pattern[340];
+    _snprintf(pattern, sizeof(pattern) - 1u, "%s\\FFFF3601_*", gdDir);
+    pattern[sizeof(pattern) - 1u] = '\0';
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind = FindFirstFileA(pattern, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+            for (int i = 0; i < 3; ++i) {
+                if (!FileExists(srcPath[i])) continue;
+                char dst[360];
+                _snprintf(dst, sizeof(dst) - 1u, "%s\\%s\\%s", gdDir, fd.cFileName, kAssetNames[i]);
+                dst[sizeof(dst) - 1u] = '\0';
+                CopyFileBinary(srcPath[i], dst);
+            }
+            ++matchedHere;
+            ++syncedFolders;
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+
+    // Si Aurora existe pero aun no creo ninguna carpeta FFFF3601_*, crear
+    // FFFF3601_00000000 para que detecte la portada y fondo de inmediato.
+    if (matchedHere == 0u) {
+        char defSub[340];
+        _snprintf(defSub, sizeof(defSub) - 1u, "%s\\FFFF3601_00000000", gdDir);
+        defSub[sizeof(defSub) - 1u] = '\0';
+        CreateDirectoryA(defSub, NULL);
+        bool copiedAny = false;
+        for (int i = 0; i < 3; ++i) {
+            if (!FileExists(srcPath[i])) continue;
+            char dst[360];
+            _snprintf(dst, sizeof(dst) - 1u, "%s\\%s", defSub, kAssetNames[i]);
+            dst[sizeof(dst) - 1u] = '\0';
+            if (CopyFileBinary(srcPath[i], dst)) copiedAny = true;
+        }
+        if (copiedAny) ++syncedFolders;
+    }
+}
+
 static void SyncAuroraGameDataCovers(const char* driveRoot, const char* mgrDir) {
     static const char* const kAssetNames[3] = {
         "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset"
     };
-    static const char* const kAuroraFolders[6] = {
-        "AuroraLaunch", "Aurora", "Apps\\Aurora", "Dashboard\\Aurora", "Aurora 0.7b", "Aurora 0.7b.2"
+    static const char* const kAuroraFolders[10] = {
+        "Aurora", "AuroraLaunch", "Apps\\Aurora", "Dash\\Aurora",
+        "Dashboard\\Aurora", "Dashboards\\Aurora", "Homebrew\\Aurora",
+        "Aurora 0.7b", "Aurora 0.7b.2", "Freestyle"
     };
     char srcPath[3][300];
     bool anySrc = false;
     for (int i = 0; i < 3; ++i) {
         _snprintf(srcPath[i], sizeof(srcPath[i]) - 1u, "%s\\aurora_assets\\%s", mgrDir, kAssetNames[i]);
         srcPath[i][sizeof(srcPath[i]) - 1u] = '\0';
-        if (FileExists(srcPath[i])) anySrc = true;
+        if (IsValidAuroraAssetFile(srcPath[i])) anySrc = true;
     }
     if (!anySrc) return;
 
-    const char* roots[2] = { driveRoot, "Hdd1:" };
-    const int rootCount = (_stricmp(driveRoot, "Hdd1:") == 0) ? 1 : 2;
     unsigned long syncedFolders = 0u;
 
+    // 1) Detectar el dashboard configurado en Default= de launch.ini (funciona
+    //    aunque el usuario tenga Aurora en una ruta personalizada).
+    static const char* const kInis[2] = { "Hdd1:\\launch.ini", "Usb0:\\launch.ini" };
+    char iniBuf[4096];
+    for (int k = 0; k < 2; ++k) {
+        if (!ReadTextFile(kInis[k], iniBuf, sizeof(iniBuf))) continue;
+        char defVal[260];
+        if (!ParseKeyValueLine(iniBuf, "Default", defVal, sizeof(defVal))) continue;
+        char dashDir[280];
+        dashDir[0] = '\0';
+        if (_strnicmp(defVal, "Hdd:\\", 5u) == 0) {
+            _snprintf(dashDir, sizeof(dashDir) - 1u, "Hdd1:\\%s", defVal + 5);
+        } else if (_strnicmp(defVal, "Usb:\\", 5u) == 0) {
+            _snprintf(dashDir, sizeof(dashDir) - 1u, "Usb0:\\%s", defVal + 5);
+        } else {
+            _snprintf(dashDir, sizeof(dashDir) - 1u, "%s", defVal);
+        }
+        dashDir[sizeof(dashDir) - 1u] = '\0';
+        char* slash = strrchr(dashDir, '\\');
+        if (slash) {
+            *slash = '\0';
+            char gdDir[320];
+            _snprintf(gdDir, sizeof(gdDir) - 1u, "%s\\Data\\GameData", dashDir);
+            gdDir[sizeof(gdDir) - 1u] = '\0';
+            SyncOneAuroraGameDataDir(gdDir, srcPath, kAssetNames, syncedFolders);
+        }
+    }
+
+    // 2) Recorrer tambien las carpetas habituales de Aurora en driveRoot, Hdd1: y Usb0:.
+    const char* roots[3];
+    int rootCount = 0;
+    if (driveRoot && driveRoot[0]) roots[rootCount++] = driveRoot;
+    if (!driveRoot || _stricmp(driveRoot, "Hdd1:") != 0) roots[rootCount++] = "Hdd1:";
+    if (!driveRoot || _stricmp(driveRoot, "Usb0:") != 0) roots[rootCount++] = "Usb0:";
+
     for (int r = 0; r < rootCount; ++r) {
-        for (int a = 0; a < 6; ++a) {
-            char pattern[320];
-            _snprintf(pattern, sizeof(pattern) - 1u, "%s\\%s\\Data\\GameData\\FFFF3601_*",
+        for (int a = 0; a < 10; ++a) {
+            char gdDir[320];
+            _snprintf(gdDir, sizeof(gdDir) - 1u, "%s\\%s\\Data\\GameData",
                       roots[r], kAuroraFolders[a]);
-            pattern[sizeof(pattern) - 1u] = '\0';
-            WIN32_FIND_DATAA fd;
-            HANDLE hFind = FindFirstFileA(pattern, &fd);
-            if (hFind == INVALID_HANDLE_VALUE) continue;
-            do {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
-                for (int i = 0; i < 3; ++i) {
-                    if (!FileExists(srcPath[i])) continue;
-                    char dst[340];
-                    _snprintf(dst, sizeof(dst) - 1u, "%s\\%s\\Data\\GameData\\%s\\%s",
-                              roots[r], kAuroraFolders[a], fd.cFileName, kAssetNames[i]);
-                    dst[sizeof(dst) - 1u] = '\0';
-                    CopyFileBinary(srcPath[i], dst);
-                }
-                ++syncedFolders;
-            } while (FindNextFileA(hFind, &fd));
-            FindClose(hFind);
+            gdDir[sizeof(gdDir) - 1u] = '\0';
+            SyncOneAuroraGameDataDir(gdDir, srcPath, kAssetNames, syncedFolders);
         }
     }
     if (syncedFolders > 0u) {
@@ -262,7 +364,8 @@ static void SyncAuroraGameDataCovers(const char* driveRoot, const char* mgrDir) 
 
 static void EnsureAndInstallManagerAssets(const char* driveRoot, const char* appsDir,
                                           const char* mgrDir, const char* curMgrPath,
-                                          const char* cachedManifest, bool allowOnline) {
+                                          const char* cachedManifest, bool allowOnline,
+                                          bool updateUiSnap = true) {
     char auroraDir[280];
     _snprintf(auroraDir, sizeof(auroraDir) - 1u, "%s\\aurora_assets", mgrDir);
     auroraDir[sizeof(auroraDir) - 1u] = '\0';
@@ -311,13 +414,13 @@ static void EnsureAndInstallManagerAssets(const char* driveRoot, const char* app
         }
     }
 
-    // 2) Verificar si falta alguno de los 5 archivos (portadas Aurora, nxeart o xw.presets).
+    // 2) Verificar si falta o esta obsoleto alguno de los 5 archivos (portadas Aurora, nxeart o xw.presets).
     bool anyMissing = false;
     for (int i = 0; i < 3; ++i) {
         char p[300];
         _snprintf(p, sizeof(p) - 1u, "%s\\%s", auroraDir, kAssetNames[i]);
         p[sizeof(p) - 1u] = '\0';
-        if (!FileExists(p)) anyMissing = true;
+        if (!IsValidAuroraAssetFile(p)) anyMissing = true;
     }
     char pNxe[300], pPre[300];
     _snprintf(pNxe, sizeof(pNxe) - 1u, "%s\\nxeart", mgrDir);
@@ -326,9 +429,11 @@ static void EnsureAndInstallManagerAssets(const char* driveRoot, const char* app
     pPre[sizeof(pPre) - 1u] = '\0';
     if (!FileExists(pNxe) || !FileExists(pPre)) anyMissing = true;
 
-    // 3) Si falta alguno y hay conexion, descargar AnyLink360_assets.pack desde GitHub con SHA-256.
+    // 3) Si falta alguno o tiene formato antiguo/invalido y hay conexion, descargar AnyLink360_assets.pack con SHA-256.
     if (anyMissing && allowOnline) {
-        SetSnap(ANYLINK_INSTALL_WORKING, 94u, "5/5 Manager Assets", "Downloading covers & assets from GitHub...");
+        if (updateUiSnap) {
+            SetSnap(ANYLINK_INSTALL_WORKING, 94u, "5/5 Manager Assets", "Downloading covers & assets from GitHub...");
+        }
         static char s_fallbackMan[4096];
         const char* man = (cachedManifest && cachedManifest[0] != '\0') ? cachedManifest : NULL;
         char err[256];
@@ -1117,6 +1222,27 @@ static DWORD WINAPI StartupUpdateCheckThread(LPVOID /*param*/) {
         LeaveCriticalSection(&g_lock);
         ManagerLog("[INSTALLER] Startup update check: local=%s remote=%s newer=%d",
                    ANYLINK_RELEASE_VERSION_STR, verStr[0] ? verStr : "?", isNewer ? 1 : 0);
+
+        // Auto-reparar portadas Aurora / nxeart en segundo plano si faltan o
+        // tienen el formato DXT1 antiguo (v5.1 inicial), y sincronizar GameData.
+        if (InterlockedCompareExchange(&g_busy, 0, 0) == 0) {
+            char selfPath[260];
+            selfPath[0] = '\0';
+            AnyLinkUpdate_GetManagerPath(selfPath, sizeof(selfPath));
+            const char* bgRoot = "Hdd1:";
+            if (_strnicmp(selfPath, "Usb0:", 5u) == 0) bgRoot = "Usb0:";
+            else if (!DriveWritable("Hdd1:") && DriveWritable("Usb0:")) bgRoot = "Usb0:";
+            if (DriveWritable(bgRoot)) {
+                char bgApps[260], bgMgr[260];
+                _snprintf(bgApps, sizeof(bgApps) - 1u, "%s\\Apps\\AnyLink 360", bgRoot);
+                _snprintf(bgMgr,  sizeof(bgMgr)  - 1u, "%s\\Apps\\AnyLink 360 Manager", bgRoot);
+                bgApps[sizeof(bgApps) - 1u] = '\0';
+                bgMgr[sizeof(bgMgr) - 1u] = '\0';
+                if (FileExists(bgMgr) || GetFileAttributesA(bgMgr) != 0xFFFFFFFFu) {
+                    EnsureAndInstallManagerAssets(bgRoot, bgApps, bgMgr, NULL, manifest, true, false);
+                }
+            }
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         EnsureLock();
         EnterCriticalSection(&g_lock);

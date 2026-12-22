@@ -11,8 +11,9 @@
 
 #include "../core/compat.h"
 
-/* hud_state.visible. HUD_BADGE: only the small persistent mute mark (hud_state.badge) */
-enum { HUD_HIDDEN = 0, HUD_TOAST = 1, HUD_PANEL = 2, HUD_BADGE = 3 };
+/* hud_state.visible. HUD_BADGE: only the small persistent mute mark (hud_state.badge)
+ * HUD_ANYLINK_VOL: AnyLink 360 Xbox-green live volume bar overlay (BT / USB / Mic). */
+enum { HUD_HIDDEN = 0, HUD_TOAST = 1, HUD_PANEL = 2, HUD_BADGE = 3, HUD_ANYLINK_VOL = 4 };
 
 /* The rows. The numbers are bit positions in hud_rows() and indexes of per-row tables and
  * XWPN counters, so they never move; rows 8 and up have their bit in rows_hi (rows is a u8):
@@ -120,8 +121,16 @@ static inline u32 hud_rows(const struct hud_state *s)
 	return (u32)s->rows | (u32)s->rows_hi << 8;
 }
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* driver thread: the new state (copied) */
 void hud_publish(const struct hud_state *s);
+
+/* AnyLink 360 Xbox-green live volume overlay (overrides regular panel_360 publishes while open) */
+void hud_publish_overlay(const struct hud_state *s);
+int  hud_is_ready(void);
 
 /* driver thread, once at start-up (installs nothing by itself; gated and delayed like the
  * other hooks) */
@@ -140,5 +149,9 @@ void hud_poll(void);
 void hud_quiesce(void);
 void hud_resume(void);
 void hud_shutdown(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

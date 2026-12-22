@@ -97,6 +97,10 @@ static XamInputGetState_t  g_pfnGetState = NULL;
 static XamUserBindDeviceCallback_t g_bind = NULL;
 static XamInputSendXenonButtonPress_t g_pfnSendXenon = NULL;
 static volatile LONG g_suppressGuide = 0;
+static volatile LONG g_overlayCapture = 0;
+static volatile LONG g_overlayButtons = 0;
+static volatile LONG g_overlayThumbLX = 0;
+static volatile LONG g_overlaySeenMs  = 0;
 
 static const int kMaxXvSlots = 4;
 
@@ -799,6 +803,32 @@ static DWORD Hook_XamInputGetState(DWORD user, DWORD flags, XINPUT_STATE* state)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         InterlockedExchange(&g_hookFault, 1);
         result = ERROR_DEVICE_NOT_CONNECTED;
+    }
+    if (result == ERROR_SUCCESS &&
+        InterlockedCompareExchange(&g_overlayCapture, 0, 0) != 0) {
+        __try {
+            const WORD btns = state->Gamepad.wButtons;
+            const SHORT lx = state->Gamepad.sThumbLX;
+            const WORD kOverlayMask =
+                XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN |
+                XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT |
+                XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_X |
+                XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER;
+            const bool hasOverlayInput =
+                ((btns & kOverlayMask) != 0u) || (lx < -12000) || (lx > 12000);
+            const DWORD nowMs = AnyLink_NowMs();
+            const DWORD prevSeen = static_cast<DWORD>(InterlockedCompareExchange(&g_overlaySeenMs, 0, 0));
+            if (hasOverlayInput || (nowMs - prevSeen) >= 35u) {
+                InterlockedExchange(&g_overlayButtons, static_cast<LONG>(btns));
+                InterlockedExchange(&g_overlayThumbLX, static_cast<LONG>(lx));
+                InterlockedExchange(&g_overlaySeenMs, static_cast<LONG>(nowMs ? nowMs : 1u));
+            }
+            state->Gamepad.wButtons = static_cast<WORD>(btns & ~kOverlayMask);
+            if (lx < -8000 || lx > 8000) {
+                state->Gamepad.sThumbLX = 0;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
     }
     LeaveGuard(g_reentGetState, reentSlot);
     return result;
@@ -1576,6 +1606,67 @@ void Xv_TestVibration(u16 left, u16 right, u32 /*ms*/) {
     }
 }
 
+void Xv_SetOverlayInputCapture(bool active) {
+    InterlockedExchange(&g_overlayCapture, active ? 1 : 0);
+    if (!active) {
+        InterlockedExchange(&g_overlayButtons, 0);
+        InterlockedExchange(&g_overlayThumbLX, 0);
+        InterlockedExchange(&g_overlaySeenMs, 0);
+    }
+}
+
+bool Xv_PollOverlayInput(u16& outButtons, short& outThumbLX) {
+    outButtons = 0u;
+    outThumbLX = 0;
+    bool gotAny = false;
+
+    const DWORD nowMs = AnyLink_NowMs();
+    const DWORD seenMs = static_cast<DWORD>(InterlockedCompareExchange(&g_overlaySeenMs, 0, 0));
+    if (seenMs != 0u && (nowMs - seenMs) <= 80u) {
+        outButtons = static_cast<u16>(InterlockedCompareExchange(&g_overlayButtons, 0, 0) & 0xFFFF);
+        outThumbLX = static_cast<short>(InterlockedCompareExchange(&g_overlayThumbLX, 0, 0));
+        gotAny = true;
+    }
+
+    // Sondeo directo de mandos fisicos originales (0..3) si el titulo/dash no
+    // llamo a XamInputGetState recientemente (o para sumar ambos origenes).
+    XamInputGetState_t probeFn = g_origGetState ? g_origGetState : g_pfnGetState;
+    if (probeFn) {
+        for (DWORD u = 0u; u < 4u; ++u) {
+            XINPUT_STATE st;
+            memset(&st, 0, sizeof(st));
+            DWORD rc = ERROR_DEVICE_NOT_CONNECTED;
+            __try {
+                rc = probeFn(u, 0u, &st);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                rc = ERROR_DEVICE_NOT_CONNECTED;
+            }
+            if (rc == ERROR_SUCCESS && !StateLooksInactive(st)) {
+                outButtons |= static_cast<u16>(st.Gamepad.wButtons);
+                if (st.Gamepad.sThumbLX < -12000 || st.Gamepad.sThumbLX > 12000) {
+                    outThumbLX = static_cast<short>(st.Gamepad.sThumbLX);
+                }
+                gotAny = true;
+            }
+        }
+    }
+
+    // Sumar todos los mandos virtuales activos (USB/BT/BLE/AmpJack) directamente.
+    for (int i = 0; i < kMaxXvSlots; ++i) {
+        if (InterlockedCompareExchange(&g_vslots[i].active, 0, 0) == 0) continue;
+        HidPadState pad;
+        if (GetSourcePadState(i, pad)) {
+            outButtons |= static_cast<u16>(pad.buttons & 0xFFFFu);
+            const short lx = ApplyDeadzone(pad.leftX, kStickDeadzone);
+            if (lx < -12000 || lx > 12000) {
+                outThumbLX = lx;
+            }
+            gotAny = true;
+        }
+    }
+    return gotAny;
+}
+
 #else // !_XBOX
 
 bool Xv_Initialize() { return false; }
@@ -1596,5 +1687,7 @@ u32 Xv_GetActiveCount() { return 0; }
 u16 Xv_GetLeftMotor() { return 0; }
 u16 Xv_GetRightMotor() { return 0; }
 void Xv_TestVibration(u16, u16, u32) {}
+void Xv_SetOverlayInputCapture(bool) {}
+bool Xv_PollOverlayInput(u16& outButtons, short& outThumbLX) { outButtons = 0u; outThumbLX = 0; return false; }
 
 #endif

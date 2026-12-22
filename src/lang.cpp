@@ -99,7 +99,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"no adapter",
         L"< D-Pad Left / Right: Adjust >",
         L"Done",
-        L"Disconnect BT Pads"
+        L"Disconnect BT Pads",
+        L"Audio / Mic",
+        L"Open Manager",
+        L"AnyLink 360 Manager not found on HDD/USB."
     },
     // ------------------------------------------------------------------ ES
     {
@@ -194,7 +197,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"sin adaptador",
         L"< Cruceta Izq / Der: Ajustar >",
         L"Listo",
-        L"Desconectar mandos BT"
+        L"Desconectar mandos BT",
+        L"Sonido / Mic",
+        L"Abrir Manager",
+        L"No se encontr\u00F3 AnyLink 360 Manager en HDD/USB."
     },
     // ------------------------------------------------------------------ PT
     {
@@ -289,7 +295,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"sem adaptador",
         L"< Direcional Esq / Dir: Ajustar >",
         L"Pronto",
-        L"Desligar comandos BT"
+        L"Desligar comandos BT",
+        L"Som / Mic",
+        L"Abrir Manager",
+        L"AnyLink 360 Manager n\u00E3o encontrado em HDD/USB."
     },
     // ------------------------------------------------------------------ FR
     {
@@ -384,7 +393,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"pas d adaptateur",
         L"< Croix Gauche / Droite : Regler >",
         L"Termine",
-        L"Deconnecter manettes BT"
+        L"Deconnecter manettes BT",
+        L"Son / Micro",
+        L"Ouvrir Manager",
+        L"AnyLink 360 Manager introuvable sur HDD/USB."
     },
     // ------------------------------------------------------------------ RU
     {
@@ -479,7 +491,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"net adaptera",
         L"< Krestovina Vlevo / Vpravo >",
         L"Gotovo",
-        L"Otklyuchit gejmpady BT"
+        L"Otklyuchit gejmpady BT",
+        L"Zvuk / Mik",
+        L"Otkryt Manager",
+        L"AnyLink 360 Manager ne nayden na HDD/USB."
     },
     // ------------------------------------------------------------------ PL
     {
@@ -574,7 +589,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"brak adaptera",
         L"< Krzyzak Lewo / Prawo: Reguluj >",
         L"Gotowe",
-        L"Rozlacz pady BT"
+        L"Rozlacz pady BT",
+        L"Dzwiek / Mik",
+        L"Otworz Manager",
+        L"Nie znaleziono AnyLink 360 Manager na HDD/USB."
     },
     // ------------------------------------------------------------------ DE
     {
@@ -669,7 +687,10 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"kein Adapter",
         L"< Steuerkreuz Links / Rechts >",
         L"Fertig",
-        L"BT-Controller trennen"
+        L"BT-Controller trennen",
+        L"Ton / Mikro",
+        L"Manager \u00F6ffnen",
+        L"AnyLink 360 Manager auf HDD/USB nicht gefunden."
     }
 };
 

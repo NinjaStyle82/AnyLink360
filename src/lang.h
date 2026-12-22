@@ -112,6 +112,9 @@ enum LangText {
     LT_GP_SLIDER_HINT,
     LT_GP_DONE,
     LT_GP_DISCONNECT_PADS,
+    LT_GP_AUDIO_MIC,
+    LT_GP_OPEN_MANAGER,
+    LT_GP_MGR_NOT_FOUND,
     LT_COUNT
 };
 

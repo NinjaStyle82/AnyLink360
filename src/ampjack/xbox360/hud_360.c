@@ -1825,8 +1825,12 @@ static void window(void)
 
 /* ---- the interface (hud_360.h) ----------------------------------------------------------------- */
 
+static volatile u32 g_overlay_active = 0;
+
 void hud_publish(const struct hud_state *s)
 {
+	if (g_overlay_active)
+		return;
 	g_pub.seq++;
 	BARRIER();
 	g_pub.s = *s;
@@ -1834,6 +1838,44 @@ void hud_publish(const struct hud_state *s)
 	g_pub.seq++;
 	g_xh.publishes++;
 	g_xh.pub_visible = s->visible;
+}
+
+void hud_publish_overlay(const struct hud_state *s)
+{
+	struct hud_state hidden;
+
+	if (!s || s->visible == HUD_HIDDEN) {
+		memset(&hidden, 0, sizeof(hidden));
+		hidden.visible = HUD_HIDDEN;
+		g_overlay_active = 0;
+		BARRIER();
+		g_pub.seq++;
+		BARRIER();
+		g_pub.s = hidden;
+		BARRIER();
+		g_pub.seq++;
+		g_xh.publishes++;
+		g_xh.pub_visible = HUD_HIDDEN;
+		return;
+	}
+	g_overlay_active = 1;
+	BARRIER();
+	g_pub.seq++;
+	BARRIER();
+	g_pub.s = *s;
+	BARRIER();
+	g_pub.seq++;
+	g_xh.publishes++;
+	g_xh.pub_visible = s->visible;
+#ifndef HUD_HOST_TEST
+	if (g_wake_ready && g_xh.thread)
+		KeSetEvent((KEVENT *)&g_draw_wake, 0, 0);
+#endif
+}
+
+int hud_is_ready(void)
+{
+	return (g_inited && g_mem && g_stage >= 3 && g_xh.hooked == HK_INSTALLED && g_xh.sig_ok == 1) ? 1 : 0;
 }
 
 void hud_init(void)
