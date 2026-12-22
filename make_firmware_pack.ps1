@@ -12,7 +12,7 @@
 # firmware\. Se excluyen los binarios propietarios del Xbox Wireless Adapter
 # (02FE/02E6); esos siguen siendo exclusivos del instalador de PC.
 param(
-    [string]$FirmwareVersion = "5.0.0"
+    [string]$FirmwareVersion = "5.1.0"
 )
 
 $ErrorActionPreference = "Stop"

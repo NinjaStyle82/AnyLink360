@@ -15,6 +15,7 @@
 #include "src/bt_stack.h"
 #include "src/bt_hid.h"
 #include "src/lang.h"
+#include "src/launch_ini_editor.h"
 #include "src/logger.h"
 #include "src/config_store.h"
 #include "src/ampjack/core/gip_rsa.h"
@@ -1036,6 +1037,142 @@ static void TestEasySmxFlydigiSwapAndSwitchPro() {
     }
 }
 
+static void TestGuidePanelTranslations() {
+    // Cada texto nuevo del panel de la Guia existe y no esta vacio en los 7
+    // idiomas; los formatos conservan los mismos especificadores en el mismo orden.
+    for (int lang = 0; lang < LANG_COUNT; ++lang) {
+        Lang_Set(static_cast<u8>(lang));
+        bool allFilled = true;
+        for (int id = LT_GP_SOUND; id <= LT_GP_ST_NO_ADAPTER; ++id) {
+            const wchar_t* s = LT(static_cast<LangText>(id));
+            if (!s || s[0] == L'\0') allFilled = false;
+        }
+        ck(allFilled, "panel Guia: todos los textos presentes en el idioma");
+        wchar_t sig[3][32];
+        const LangText fmts[3] = { LT_GP_DEVICE_FMT, LT_GP_MIC_FMT, LT_GP_MAIN_FMT };
+        for (int f = 0; f < 3; ++f) {
+            int n = 0;
+            const wchar_t* s = LT(fmts[f]);
+            for (; *s && n < 30; ++s) {
+                if (*s == L'%' && s[1] == L'%') { ++s; continue; }
+                if (*s == L'%') { sig[f][n++] = s[1]; }
+            }
+            sig[f][n] = L'\0';
+        }
+        ck(wcscmp(sig[0], L"ddssss") == 0, "formato Dispositivo: %d %d %s %s %s %s");
+        ck(wcscmp(sig[1], L"us") == 0, "formato Microfono: %u %s");
+        ck(wcscmp(sig[2], L"suuus") == 0, "formato panel principal: %s %u %u %u %s");
+    }
+    Lang_Set(LANG_EN);
+}
+
+static void TestLaunchIniEditorAndSmartHackDetection() {
+    // 1) Deteccion de conflictos incluyendo Blue360, BT360, UsbdSecPatch, hiddriver, AmpJack, NetUSB360:
+    ck(LaunchIni_IsConflictingPlugin("Hdd:\\bt360.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\Blue360.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\Apps\\Blue360\\Blue360Plugin.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\UsbdSecPatch.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\XInputCapsPatch.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\hiddriver.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\hiddriver360.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\AmpJack.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\xw.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\xa.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\NetUsb360.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\NetUsb360-acksmall.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\UsbNet360.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\UsbNet360-acksmall.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\CUsbEnet.xex") &&
+       LaunchIni_IsConflictingPlugin("Hdd:\\CUsbEnet-acksmall.xex"),
+       "detecta todos los .xex reales de Blue360/BT360, AmpJack, NetUsb360/UsbNet360, CUsbEnet, UsbdSecPatch, XInputCapsPatch y hiddriver");
+    ck(!LaunchIni_IsConflictingPlugin("Hdd:\\AnyLink360.xex") &&
+       !LaunchIni_IsConflictingPlugin("Hdd:\\Omni360\\Omni360.xex") &&
+       !LaunchIni_IsConflictingPlugin("Hdd:\\xbdm.xex") &&
+       !LaunchIni_IsConflictingPlugin("Hdd:\\Proto.xex"),
+       "no marca AnyLink360, Omni360 ni plugins ajenos (xbdm/Proto) como conflicto");
+    ck(strcmp(LaunchIni_ConflictLabel("Hdd:\\Blue360.xex"), "Blue360/BT360") == 0 &&
+       strcmp(LaunchIni_ConflictLabel("Hdd:\\bt360.xex"), "Blue360/BT360") == 0,
+       "etiqueta humana de Blue360/BT360 correcta");
+
+    // 2) Edicion de launch.ini preservando [Paths] Default = Aurora y plugins ajenos:
+    const char* sampleIni =
+        "[Paths]\r\n"
+        "Default = Hdd:\\Apps\\Aurora\\Aurora.xex\r\n"
+        "[Plugins]\r\n"
+        "plugin1 = Hdd:\\xbdm.xex\r\n"
+        "plugin2 = Hdd:\\bt360.xex\r\n"
+        "plugin3 = Hdd:\\UsbdSecPatch.xex\r\n"
+        "plugin4 = \r\n"
+        "plugin5 = Hdd:\\Proto.xex\r\n"
+        "[Settings]\r\n"
+        "noupdater = true\r\n";
+    LaunchIniSlots parsed;
+    LaunchIni_ParseSlots(sampleIni, parsed);
+    ck(parsed.hasDefault && strcmp(parsed.defaultPath, "Hdd:\\Apps\\Aurora\\Aurora.xex") == 0,
+       "parsea Default = Aurora correctamente");
+    ck(!parsed.slots[0].isConflict && parsed.slots[1].isConflict && parsed.slots[2].isConflict &&
+       parsed.slots[3].isEmpty && !parsed.slots[4].isConflict,
+       "clasifica slots libres, ajenos y conflictos (Blue360 + UsbdSecPatch)");
+
+    char edited[4096];
+    int chosenSlot = 0, removed = 0;
+    ck(LaunchIni_Edit(sampleIni, "Hdd:\\AnyLink360.xex", 0, true, edited, sizeof(edited), &chosenSlot, &removed),
+       "LaunchIni_Edit limpia conflictos y coloca AnyLink360 en el primer hueco libre");
+    ck(chosenSlot == 2 && removed == 2, "reutiliza plugin2 liberado y reporta 2 conflictos eliminados");
+    ck(strstr(edited, "Default = Hdd:\\Apps\\Aurora\\Aurora.xex") != NULL &&
+       strstr(edited, "plugin1 = Hdd:\\xbdm.xex") != NULL &&
+       strstr(edited, "plugin2 = Hdd:\\AnyLink360.xex") != NULL &&
+       strstr(edited, "plugin5 = Hdd:\\Proto.xex") != NULL &&
+       strstr(edited, "bt360.xex") == NULL &&
+       strstr(edited, "UsbdSecPatch.xex") == NULL &&
+       strstr(edited, "noupdater = true") != NULL,
+       "preserva Aurora, xbdm, Proto y Settings mientras elimina Blue360 y UsbdSecPatch");
+
+    // 3) Reemplazo limpio de version antigua de AnyLink en su mismo slot:
+    const char* oldAnyLinkIni =
+        "[Plugins]\r\n"
+        "plugin1 = Hdd:\\xbdm.xex\r\n"
+        "plugin2 = Hdd:\\AnyLink360.xex\r\n"
+        "plugin3 = Hdd:\\Blue360.xex\r\n";
+    ck(LaunchIni_Edit(oldAnyLinkIni, "Hdd:\\AnyLink360.xex", 0, true, edited, sizeof(edited), &chosenSlot, &removed) &&
+       chosenSlot == 2 && removed == 1 && strstr(edited, "Blue360") == NULL,
+       "mantiene el slot previo de AnyLink y limpia Blue360");
+
+    // 4) Fail-closed cuando los 5 slots estan ocupados por plugins no conflictivos en modo auto:
+    const char* fullIni =
+        "[Plugins]\r\n"
+        "plugin1 = Hdd:\\a.xex\r\nplugin2 = Hdd:\\b.xex\r\nplugin3 = Hdd:\\c.xex\r\n"
+        "plugin4 = Hdd:\\d.xex\r\nplugin5 = Hdd:\\e.xex\r\n";
+    ck(!LaunchIni_Edit(fullIni, "Hdd:\\AnyLink360.xex", 0, true, edited, sizeof(edited), &chosenSlot, &removed),
+       "auto fail-closed si los 5 slots tienen plugins ajenos");
+    ck(LaunchIni_Edit(fullIni, "Hdd:\\AnyLink360.xex", 4, true, edited, sizeof(edited), &chosenSlot, &removed) &&
+       chosenSlot == 4 && strstr(edited, "plugin4 = Hdd:\\AnyLink360.xex") != NULL,
+       "slot explicito reemplaza el slot seleccionado por el usuario");
+
+    // 5) Deteccion inteligente del hack (RGH vs ABadAvatar vs Peer Pressure):
+    HackDetectSignals s;
+    bool conf = false;
+    memset(&s, 0, sizeof(s)); s.filePpLoaderExists = true;
+    ck(LaunchIni_DetectHackFromSignals(s, &conf) == 2 && conf, "detecta Peer Pressure por pploader");
+    memset(&s, 0, sizeof(s)); s.fileXeUnshackleOnUsb = true; s.fileHddLaunchIniExists = true;
+    ck(LaunchIni_DetectHackFromSignals(s, &conf) == 1 && conf, "detecta ABadAvatar por XeUnshackle en Usb0:");
+    memset(&s, 0, sizeof(s)); s.fileUsbLaunchIniExists = true; s.fileHddLaunchIniExists = false;
+    ck(LaunchIni_DetectHackFromSignals(s, &conf) == 1 && conf, "detecta ABadAvatar por launch.ini exclusivo en Usb0:");
+    memset(&s, 0, sizeof(s)); s.fileHddLaunchIniExists = true;
+    ck(LaunchIni_DetectHackFromSignals(s, &conf) == 0 && conf, "detecta RGH/JTAG por launch.ini en Hdd1:");
+    memset(&s, 0, sizeof(s));
+    ck(LaunchIni_DetectHackFromSignals(s, &conf) == 0 && !conf, "fallback seguro a RGH con baja confianza sin senales");
+
+    // 6) Comparacion SemVer para comprobacion opcional de actualizacion al inicio:
+    ck(LaunchIni_ParseSemVer("5.1.0") == 0x00050100u && LaunchIni_ParseSemVer("v5.2.3") == 0x00050203u,
+       "ParseSemVer convierte 5.1.0 y v5.2.3 correctamente");
+    ck(LaunchIni_IsNewerVersion(0x00050200u, 0x00050100u, true, 0x00050100u) &&
+       LaunchIni_IsNewerVersion(0x00050100u, 0x00050100u, true, 0x00050000u) &&
+       !LaunchIni_IsNewerVersion(0x00050100u, 0x00050100u, true, 0x00050100u) &&
+       !LaunchIni_IsNewerVersion(0x00050000u, 0x00050100u, false, 0u),
+       "IsNewerVersion detecta versiones nuevas de Manager o plugin sin falsos positivos");
+}
+
 int main() {
     TestShanWan0575VsDs3();
     TestDs4OgXboxStartAndGuide();
@@ -1048,6 +1185,8 @@ int main() {
     TestDefAndIpcOrdinalsMatch();
     TestReconnectNotificationTexts();
     TestEasySmxFlydigiSwapAndSwitchPro();
+    TestGuidePanelTranslations();
+    TestLaunchIniEditorAndSmartHackDetection();
     printf("test_v5_fixes: checks=%d fails=%d\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

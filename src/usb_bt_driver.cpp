@@ -27,6 +27,7 @@
 #include "bt_boot_guard.h"
 #include "bt_usbd_state.h"
 #include "bt_recover_policy.h"
+#include "audio_drift_policy.h"
 #include "bt_notify_policy.h"
 #include "bt_a2dp_policy.h"
 #include "audio_capture_policy.h"
@@ -545,6 +546,7 @@ struct DriverGlobalState {
     u32                a2dpCredStalls;
     u32                a2dpPcmStalls;
     u32                a2dpLatencyTrims;
+    u32                a2dpDriftDrops;
     u32                a2dpYieldStreak;
     u16                a2dpPeakPcm;
     u32                resamplePhase;
@@ -554,6 +556,8 @@ struct DriverGlobalState {
     volatile LONG      testToneContinuous;
     volatile LONG      audioExitPauseUntilMs;
     bool               a2dpInTitlePause;
+    bool               a2dpPrebufPending;
+    DWORD              a2dpPrebufStartMs;
     DWORD              a2dpLastTelemetryMs;
     bool               a2dpSilenceReady;
     u16                a2dpSilenceFrameBytes;
@@ -4571,70 +4575,79 @@ static LONGLONG GetPerfNow() {
     return c.QuadPart;
 }
 
+static u32 CaptureHighWatermarkFrames();
+static u32 CaptureTargetFrames();
+
 static void AppendAudioToStage(int targetSampleRate, int wantShorts = 2048) {
     if (g_drv.audioCapture == NULL) {
         return;
     }
+    if (g_drv.pcmStageShorts < 0) g_drv.pcmStageShorts = 0;
     int availShorts = (kPcmStageCap - g_drv.pcmStageShorts) & ~1;
     if (availShorts < 2) {
         return;
     }
     if (wantShorts < 2) return;
+    wantShorts &= ~1;
     if (wantShorts > availShorts) wantShorts = availShorts;
 
-    if (g_drv.pcmStageShorts < 0) g_drv.pcmStageShorts = 0;
-    if (targetSampleRate == 48000) {
+    const u32 curBuf = g_drv.audioCapture->GetBufferedFrames(AUDIO_READER_A2DP);
+    const u32 targetFrames = CaptureTargetFrames();
+    const u32 stepQ16 = AudioDriftPolicy::DriftStepQ16(
+        targetSampleRate, curBuf, AudioDriftPolicy::SoftMark(targetFrames),
+        CaptureHighWatermarkFrames());
+
+    // Camino rapido bit-exacto a 48 kHz sin deriva activa ni fase fraccional pendiente.
+    // resamplePhase == AUDIO_DRIFT_Q16_ONE indica que ioPrevL/R ya fue emitido y la
+    // siguiente muestra a emitir es in[0] (transicion 100% continua, cero repeticiones).
+    if (targetSampleRate == 48000 &&
+        stepQ16 == AUDIO_DRIFT_Q16_ONE &&
+        g_drv.resamplePhase == AUDIO_DRIFT_Q16_ONE) {
         size_t toRead = static_cast<size_t>((wantShorts < 2048) ? wantShorts : 2048);
         size_t got = g_drv.audioCapture->ReadPcmStereo16(
             AUDIO_READER_A2DP, g_drv.pcmStage + g_drv.pcmStageShorts, toRead
         );
-        g_drv.pcmStageShorts += static_cast<int>(got & ~static_cast<size_t>(1));
+        const int gotEven = static_cast<int>(got & ~static_cast<size_t>(1));
+        if (gotEven >= 2) {
+            g_drv.pcmStageShorts += gotEven;
+            g_drv.resamplePrevL = g_drv.pcmStage[g_drv.pcmStageShorts - 2];
+            g_drv.resamplePrevR = g_drv.pcmStage[g_drv.pcmStageShorts - 1];
+        }
         return;
     }
 
-    // Resampleo lineal 48000 Hz -> 44100 Hz (PCM 16-bit nativo estéreo)
-    short inNative[1024];
-    int maxInInt = (wantShorts * 48) / 44 + 8;
-    if (maxInInt > 1024) maxInInt = 1024;
-    if (maxInInt > availShorts) maxInInt = availShorts;
-    size_t maxIn = static_cast<size_t>(maxInInt & ~1);
-    size_t got = g_drv.audioCapture->ReadPcmStereo16(AUDIO_READER_A2DP, inNative, maxIn);
-    int inFrames = static_cast<int>(got / 2u);
-    if (inFrames <= 0) {
-        return;
-    }
+    // Remuestreo lineal continuo Q16: sirve tanto para 48->44.1/32 kHz como para
+    // micro-remuestreo de deriva a 48 kHz (sin descartar muestras crudas).
+    const int targetStageShorts = g_drv.pcmStageShorts + wantShorts;
+    short inNative[2048];
+    for (int chunk = 0; chunk < 4 && g_drv.pcmStageShorts + 2 <= targetStageShorts; ++chunk) {
+        const int outFramesLeft = (targetStageShorts - g_drv.pcmStageShorts) / 2;
+        if (outFramesLeft <= 0) break;
 
-    static const u32 kStep48To44 = 71332u; // (48000 << 16) / 44100 redondeado
-    u32 phase = g_drv.resamplePhase;
-    for (;;) {
-        int idx = static_cast<int>(phase >> 16);
-        if (idx >= inFrames || g_drv.pcmStageShorts + 2 > kPcmStageCap) {
+        int inFramesWant = AudioDriftPolicy::InputFramesNeeded(
+            outFramesLeft, g_drv.resamplePhase, stepQ16);
+        if (inFramesWant < 1) inFramesWant = 1;
+        if (inFramesWant > 1024) inFramesWant = 1024;
+
+        const size_t got = g_drv.audioCapture->ReadPcmStereo16(
+            AUDIO_READER_A2DP, inNative, static_cast<size_t>(inFramesWant) * 2u);
+        const int inFrames = static_cast<int>(got / 2u);
+        if (inFrames <= 0) {
             break;
         }
-        int frac = static_cast<int>(phase & 0xFFFFu);
-        int invF = 65536 - frac;
 
-        short l0 = (idx == 0) ? g_drv.resamplePrevL : inNative[(idx - 1) * 2];
-        short r0 = (idx == 0) ? g_drv.resamplePrevR : inNative[(idx - 1) * 2 + 1];
-        short l1 = inNative[idx * 2];
-        short r1 = inNative[idx * 2 + 1];
-
-        int lOut = (static_cast<int>(l0) * invF + static_cast<int>(l1) * frac) >> 16;
-        int rOut = (static_cast<int>(r0) * invF + static_cast<int>(r1) * frac) >> 16;
-        if (lOut > 32767) lOut = 32767;
-        if (lOut < -32768) lOut = -32768;
-        if (rOut > 32767) rOut = 32767;
-        if (rOut < -32768) rOut = -32768;
-
-        g_drv.pcmStage[g_drv.pcmStageShorts++] = static_cast<short>(lOut);
-        g_drv.pcmStage[g_drv.pcmStageShorts++] = static_cast<short>(rOut);
-        phase += kStep48To44;
+        const int produced = AudioDriftPolicy::ResampleLinearQ16(
+            inNative, inFrames,
+            g_drv.pcmStage + g_drv.pcmStageShorts, outFramesLeft,
+            stepQ16, g_drv.resamplePhase, g_drv.resamplePrevL, g_drv.resamplePrevR);
+        g_drv.pcmStageShorts += produced * 2;
+        if (targetSampleRate == 48000 && stepQ16 > AUDIO_DRIFT_Q16_ONE && inFrames > produced) {
+            g_drv.a2dpDriftDrops += static_cast<u32>(inFrames - produced);
+        }
+        if (inFrames < inFramesWant) {
+            break;
+        }
     }
-
-    g_drv.resamplePrevL = inNative[(inFrames - 1) * 2];
-    g_drv.resamplePrevR = inNative[(inFrames - 1) * 2 + 1];
-    const u32 consumedPhase = static_cast<u32>(inFrames) << 16;
-    g_drv.resamplePhase = (phase >= consumedPhase) ? (phase - consumedPhase) : 0u;
 }
 
 // Only trim capture ring on genuine overflow (e.g. after a title switch/loading stall),
@@ -4662,7 +4675,10 @@ static void TrimCaptureBacklog() {
         return;
     }
     u32 buffered = g_drv.audioCapture->GetBufferedFrames(AUDIO_READER_A2DP);
-    if (buffered <= CaptureHighWatermarkFrames()) {
+    const u32 hardMark = CaptureHighWatermarkFrames();
+    if (buffered <= hardMark) {
+        // Por debajo de hardMark la deriva se absorbe suavemente por micro-remuestreo
+        // lineal Q16 dentro de AppendAudioToStage() (cero cortes y cero zumbido a 53 Hz).
         return;
     }
     const u32 targetFrames = CaptureTargetFrames();
@@ -7866,12 +7882,15 @@ void UsbBtDriver::WorkerThreadLoop() {
                         g_drv.a2dpCredStalls     = 0;
                         g_drv.a2dpPcmStalls      = 0;
                         g_drv.a2dpLatencyTrims   = 0;
+                        g_drv.a2dpDriftDrops     = 0;
                         g_drv.a2dpYieldStreak    = 0;
                         g_drv.a2dpStreamStartMs  = AnyLink_NowMs();
                         g_drv.a2dpPeakPcm        = 0;
                         g_drv.a2dpLastTelemetryMs = 0;
                         g_drv.a2dpInTitlePause   = false;
-                        g_drv.resamplePhase      = 0;
+                        g_drv.a2dpPrebufPending  = true;
+                        g_drv.a2dpPrebufStartMs  = g_drv.a2dpStreamStartMs;
+                        g_drv.resamplePhase      = AUDIO_DRIFT_Q16_ONE;
                         g_drv.resamplePrevL      = 0;
                         g_drv.resamplePrevR      = 0;
                         g_drv.lastA2dpTickMs     = g_drv.a2dpStreamStartMs;
@@ -7901,7 +7920,7 @@ void UsbBtDriver::WorkerThreadLoop() {
                         g_drv.a2dpInTitlePause = false;
                         InterlockedExchange(&g_drv.audioExitPauseUntilMs, 0);
                         g_drv.pcmStageShorts = 0;
-                        g_drv.resamplePhase = 0u;
+                        g_drv.resamplePhase = AUDIO_DRIFT_Q16_ONE;
                         g_drv.resamplePrevL = 0;
                         g_drv.resamplePrevR = 0;
                         if (g_drv.audioCapture != NULL) {
@@ -7910,6 +7929,8 @@ void UsbBtDriver::WorkerThreadLoop() {
                             g_drv.audioCapture->ResetReader(AUDIO_READER_A2DP);
                         }
                         g_drv.a2dpNextSendQpc = GetPerfNow();
+                        g_drv.a2dpPrebufPending = true;
+                        g_drv.a2dpPrebufStartMs = nowMs;
                         LogInfo("[BT-AUDIO] Transicion de titulo completada -> audio A2DP real "
                                 "reanudado (RTP/timestamp continuos).");
                     }
@@ -7918,7 +7939,23 @@ void UsbBtDriver::WorkerThreadLoop() {
                     if (dtMs > 100u) dtMs = 100u;
                     g_drv.lastA2dpTickMs = nowMs;
                     g_drv.btStack.Tick(dtMs);
-                    const bool useSilence = A2dpTitleTransitionPolicy::UseSilenceSbc(inTitlePause);
+
+                    const bool toneMode =
+                        (InterlockedCompareExchange(&g_drv.testToneContinuous, 0, 0) != 0) ||
+                        (InterlockedCompareExchange(&g_drv.testToneRemainingSamples, 0, 0) > 0);
+                    bool prebufSilence = false;
+                    if (!inTitlePause && !toneMode && g_drv.a2dpPrebufPending) {
+                        const u32 curBuf = g_drv.audioCapture
+                            ? g_drv.audioCapture->GetBufferedFrames(AUDIO_READER_A2DP) : 0u;
+                        const u32 elapsedPrebuf = static_cast<u32>(nowMs - g_drv.a2dpPrebufStartMs);
+                        if (AudioDriftPolicy::ShouldPrebuffer(curBuf, AUDIO_PREBUF_TARGET_FRAMES,
+                                                              elapsedPrebuf, AUDIO_PREBUF_MAX_WAIT_MS)) {
+                            prebufSilence = true;
+                        } else {
+                            g_drv.a2dpPrebufPending = false;
+                        }
+                    }
+                    const bool useSilence = A2dpTitleTransitionPolicy::UseSilenceSbc(inTitlePause) || prebufSilence;
 
                     const int negRate    = g_drv.btStack.GetNegotiatedSampleRate();
                     const u16 maxAcl     = g_drv.btStack.GetMaxAclDataLen();
@@ -7945,12 +7982,15 @@ void UsbBtDriver::WorkerThreadLoop() {
                         g_drv.a2dpNextSendQpc = qpcNow;
                     }
 
-                    // Telemetria ligera periodica (cada 5 s) mientras stream=1.
-                    if (A2dpTelemetryPolicy::IsDue(static_cast<uint32_t>(nowMs),
+                    // Telemetria periodica solo con diag_verbose=1 para evitar
+                    // escrituras sincronas a disco desde el hilo de audio A2DP
+                    // cada 5 s (causa de microcortes cuando el HDD esta ocupado).
+                    if (Config_GetDiagVerbose() &&
+                        A2dpTelemetryPolicy::IsDue(static_cast<uint32_t>(nowMs),
                                                    static_cast<uint32_t>(g_drv.a2dpLastTelemetryMs))) {
                         g_drv.a2dpLastTelemetryMs = nowMs;
                         LogInfo("[BT-A2DP] vivo: pkts=%u fail=%u credW=%u credDone=%u pcmW=%u latTrim=%u "
-                                "ring=%u state=%d pause=%d cred=%u/%u seq=%u ts=%u peakPcm=%u",
+                                "ring=%u state=%d pause=%d cred=%u/%u seq=%u ts=%u peakPcm=%u drift=%u",
                                 static_cast<unsigned>(g_drv.a2dpPktsSent),
                                 static_cast<unsigned>(g_drv.a2dpPktsFailed),
                                 static_cast<unsigned>(g_drv.a2dpCredStalls),
@@ -7965,12 +8005,9 @@ void UsbBtDriver::WorkerThreadLoop() {
                                 static_cast<unsigned>(g_drv.btStack.GetAclCreditsMax()),
                                 static_cast<unsigned>(g_drv.btStack.GetRtpSeqNum()),
                                 static_cast<unsigned>(g_drv.btStack.GetRtpTimestamp()),
-                                static_cast<unsigned>(g_drv.a2dpPeakPcm));
+                                static_cast<unsigned>(g_drv.a2dpPeakPcm),
+                                static_cast<unsigned>(g_drv.a2dpDriftDrops));
                     }
-
-                    const bool toneMode =
-                        (InterlockedCompareExchange(&g_drv.testToneContinuous, 0, 0) != 0) ||
-                        (InterlockedCompareExchange(&g_drv.testToneRemainingSamples, 0, 0) > 0);
 
                     // Watchdog: if MEC capture stalls across a title switch (e.g. Manager -> Aurora -> Game),
                     // transparently re-register MEC while keeping the A2DP stream alive.

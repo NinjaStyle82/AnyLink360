@@ -305,15 +305,39 @@ struct xv_ldr_entry {
 static bool dashboard_title(void)
 {
 	static const char *const names[] = {
-		"aurora.xex", "dashlaunch", "dash_launch", "xexmenu",
-		"freestyle", "fsd", "nxe", "dash.xex"
+		"aurora", "omni360", "omni", "series360",
+		"dashlaunch", "dash_launch", "xexmenu",
+		"freestyle", "fsd", "nxe", "blades", "dash.xex",
+		"dashboard", "anylink"
 	};
+	typedef u32 (*xam_tid_fn)(void);
+	static xam_tid_fn pGetTid;
+	static int tidResolved;
 	struct xv_ldr_entry *e = (struct xv_ldr_entry *)cur_title();
 	char path[260];
 	u16 chars, i;
 
 	if (!e)
 		return true; /* todavia no hay titulo: el loader/dashboard esta tomando el control */
+	/* Compatibilidad universal con cualquier dashboard homebrew/sistema
+	 * (Omni360 0xFFFF0360, Aurora, FSD3 0xF5D2xxxx, Stock 0xFFFE07D1, etc.). */
+	if (!tidResolved) {
+		HANDLE xam = NULL;
+		void *addr = NULL;
+		tidResolved = 1;
+		if (XexGetModuleHandle("xam.xex", &xam) == 0 && xam != NULL &&
+		    XexGetProcedureAddress(xam, 463, &addr) == 0 && addr != NULL) {
+			pGetTid = (xam_tid_fn)addr;
+		}
+	}
+	if (pGetTid) {
+		u32 tid = pGetTid();
+		u32 hi = tid >> 16;
+		if (tid == 0u || hi == 0xFFFEu || hi == 0xFFFFu ||
+		    hi == 0xF5D2u || hi == 0x0000u) {
+			return true;
+		}
+	}
 	if (!mapped(e, sizeof(*e)) || !e->full_name || !e->full_name_length ||
 	    e->full_name_length > 519 || !mapped(e->full_name, e->full_name_length))
 		return false;
@@ -504,6 +528,8 @@ static u32 peak_of(s32 v)
 
 u32 XvPresentHook(u32 *ctx)
 {
+	if (!ctx || !mapped(ctx, 4))
+		return ((present_t)d_present.trampoline)(ctx);
 	u32 tag = ctx[0]; /* the kernel reads it unconditionally too */
 	int pad = pad_of_tag(tag);
 	u32 irql, r;
@@ -571,6 +597,8 @@ static void watch_stock(u32 *ctx, u32 now)
 
 long XvSubmitHook(u32 *ctx, u32 dir, u32 *pkt)
 {
+	if (!ctx || !mapped(ctx, 4) || !pkt || !mapped(pkt, 24))
+		return ((submit_t)d_submit.trampoline)(ctx, dir, pkt);
 	u32 tag = ctx[0];
 	int pad = pad_of_tag(tag);
 	struct xv_pad *p;
@@ -682,6 +710,10 @@ long XvSubmitHook(u32 *ctx, u32 dir, u32 *pkt)
 
 void XvCloseHook(u32 *ctx)
 {
+	if (!ctx || !mapped(ctx, 4)) {
+		((close_t)d_close.trampoline)(ctx);
+		return;
+	}
 	u32 tag = ctx[0];
 	int pad = pad_of_tag(tag);
 	u32 irql, n = 0;

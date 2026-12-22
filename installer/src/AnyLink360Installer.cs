@@ -27,6 +27,8 @@ namespace AnyLink360Installer
 
         private Panel pnlContent;
         private Button btnNext, btnBack, btnCancel;
+        private Button btnUninstallMode;
+        private bool isUninstallMode = false;
         private Label lblTitle, lblSub;
         private int currentPage = 0;
 
@@ -95,7 +97,7 @@ namespace AnyLink360Installer
         // auto, empty, conflict
         private static readonly string[][] kTr = new string[7][] {
             // EN
-            new[] { "AnyLink 360 v5.0 - Installer", "Back", "Next >", "Install", "Exit",
+            new[] { "AnyLink 360 v5.1 - Installer", "Back", "Next >", "Install", "Exit",
                 "Select your console's hack type:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (or BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "The installer will copy the correct plugin variant for your choice.",
@@ -143,7 +145,7 @@ namespace AnyLink360Installer
                 "Local files included in this installer (offline)",
                 "GitHub downloads the newest plugin and Manager and verifies SHA256. If there is no connection, the local files are used. Local uses the files included in this installer without internet." },
             // ES
-            new[] { "AnyLink 360 v5.0 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
+            new[] { "AnyLink 360 v5.1 - Instalador", "Atras", "Siguiente >", "Instalar", "Salir",
                 "Selecciona el tipo de hack de tu consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (o BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "El instalador copiara la variante correcta del plugin segun tu eleccion.",
@@ -191,7 +193,7 @@ namespace AnyLink360Installer
                 "Archivos locales incluidos en el instalador (sin conexion)",
                 "GitHub descarga el plugin y el Manager mas recientes y verifica su SHA256. Si no hay conexion, se usan los archivos locales. Local usa los archivos incluidos en este instalador sin internet." },
             // PT
-            new[] { "AnyLink 360 v5.0 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
+            new[] { "AnyLink 360 v5.1 - Instalador", "Voltar", "Avancar >", "Instalar", "Sair",
                 "Selecione o tipo de hack da sua consola:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "O instalador copiara a variante correta do plugin conforme sua escolha.",
@@ -239,7 +241,7 @@ namespace AnyLink360Installer
                 "Arquivos locais incluidos no instalador (sem conexao)",
                 "GitHub baixa o plugin e o Manager mais recentes e verifica o SHA256. Sem conexao, sao usados os arquivos locais. Local usa os arquivos incluidos neste instalador sem internet." },
             // FR
-            new[] { "AnyLink 360 v5.0 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
+            new[] { "AnyLink 360 v5.1 - Installateur", "Retour", "Suivant >", "Installer", "Quitter",
                 "Selectionnez le type de hack de votre console :", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ou BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "L'installateur copiera la bonne variante du plugin selon votre choix.",
@@ -287,7 +289,7 @@ namespace AnyLink360Installer
                 "Fichiers locaux inclus dans l'installateur (hors ligne)",
                 "GitHub telecharge le plugin et le Manager les plus recents et verifie le SHA256. Sans connexion, les fichiers locaux sont utilises. Local utilise les fichiers inclus dans cet installateur sans internet." },
             // RU
-            new[] { "AnyLink 360 v5.0 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
+            new[] { "AnyLink 360 v5.1 - Ustanovshchik", "Nazad", "Daleye >", "Ustanovit", "Vykhod",
                 "Vyberite tip vzloma vashey konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (ili BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Ustanovshchik skopiruyet pravilnyy variant plagina.",
@@ -335,7 +337,7 @@ namespace AnyLink360Installer
                 "Lokalnye fayly vnutri ustanovshchika (bez seti)",
                 "GitHub skachivayet noveyshiy plagin i Manager i proveryayet SHA256. Bez soedineniya ispolzuyutsya lokalnye fayly. Local ustanavlivayet fayly iz etogo ustanovshchika bez interneta." },
             // PL
-            new[] { "AnyLink 360 v5.0 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
+            new[] { "AnyLink 360 v5.1 - Instalator", "Wstecz", "Dalej >", "Zainstaluj", "Wyjdź",
                 "Wybierz typ hacka swojej konsoli:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (lub BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Instalator skopiuje właściwy wariant pluginu zgodnie z wyborem.",
@@ -383,7 +385,7 @@ namespace AnyLink360Installer
                 "Pliki lokalne dolaczone do instalatora (offline)",
                 "GitHub pobiera najnowszy plugin i Manager oraz sprawdza SHA256. Bez polaczenia uzywane sa pliki lokalne. Local uzywa plikow dolaczonych do tego instalatora bez internetu." },
             // DE
-            new[] { "AnyLink 360 v5.0 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
+            new[] { "AnyLink 360 v5.1 - Installationsprogramm", "Zurück", "Weiter >", "Installieren", "Beenden",
                 "Wählen Sie den Hack-Typ Ihrer Konsole:", "RGH / JTAG  ->  AnyLink360_RGH.xex",
                 "ABadAvatar + XeUnshackle (oder BadUpdate)  ->  AnyLink360_XeUnshackle.xex",
                 "Das Installationsprogramm kopiert die richtige Plugin-Variante.",
@@ -526,9 +528,170 @@ namespace AnyLink360Installer
         private string P(int key) { return kPpTr[currentLang][key]; }
         private string Pf(int key, params object[] args) { return string.Format(P(key), args); }
 
+        // Textos del modo Desinstalador Completo (7 idiomas).
+        private static readonly string[][] kUnTr = new string[7][] {
+            // EN
+            new[] {
+                "Uninstall AnyLink 360 (remove plugin, Manager, configs & all traces)",
+                "AnyLink 360 v5.1 - Complete Uninstaller",
+                "Removes AnyLink plugin, Manager, configs, firmwares, logs, and launch.ini / pploader.ini entries.",
+                "Uninstall",
+                "Uninstall progress:",
+                "This will permanently remove ALL traces of AnyLink 360 from the selected target:\n\n" +
+                " - AnyLink360.xex plugin files and backups\n" +
+                " - Apps\\AnyLink 360\\ (configs, remaps, firmwares, logs)\n" +
+                " - Apps\\AnyLink 360 Manager\\ and Aurora covers (FFFF3601)\n" +
+                " - AnyLink360 lines inside launch.ini and pploader.ini (.bak backup saved)\n\n" +
+                "Your dashboard (Default =) and all other plugins will NOT be touched.\n\n" +
+                "Do you want to completely uninstall AnyLink 360?",
+                "Confirm Complete Uninstall",
+                "Starting complete uninstall of AnyLink 360...",
+                "Removed AnyLink360 entry ({0} line(s)) from {1} (backup saved).",
+                "Removed file: {0}",
+                "Removed folder: {0}",
+                "Complete uninstall finished ({0} item(s) removed). Reboot your Xbox 360.",
+                "No AnyLink 360 files or entries were found on the selected target."
+            },
+            // ES
+            new[] {
+                "Desinstalar AnyLink 360 (eliminar plugin, Manager, configs y todo rastro)",
+                "AnyLink 360 v5.1 - Desinstalador Completo",
+                "Elimina el plugin, Manager, configuraciones, firmwares, logs y entradas de launch.ini / pploader.ini.",
+                "Desinstalar",
+                "Progreso de desinstalacion:",
+                "Esto eliminara permanentemente TODO rastro de AnyLink 360 en el destino seleccionado:\n\n" +
+                " - Archivos AnyLink360.xex y respaldos del plugin\n" +
+                " - Apps\\AnyLink 360\\ (configuraciones, remapeos, firmwares, logs)\n" +
+                " - Apps\\AnyLink 360 Manager\\ y portadas de Aurora (FFFF3601)\n" +
+                " - Entradas de AnyLink360 en launch.ini y pploader.ini (se guarda respaldo .bak)\n\n" +
+                "Tu dashboard (Default =) y los demas plugins NO se tocaran.\n\n" +
+                "Quieres desinstalar por completo AnyLink 360?",
+                "Confirmar Desinstalacion Completa",
+                "Iniciando desinstalacion completa de AnyLink 360...",
+                "Entrada AnyLink360 quitada ({0} linea(s)) de {1} (respaldo guardado).",
+                "Archivo eliminado: {0}",
+                "Carpeta eliminada: {0}",
+                "Desinstalacion completa terminada ({0} elemento(s) eliminados). Reinicia tu Xbox 360.",
+                "No se encontraron archivos ni entradas de AnyLink 360 en el destino seleccionado."
+            },
+            // PT
+            new[] {
+                "Desinstalar AnyLink 360 (remover plugin, Manager, configs e todos os vestigios)",
+                "AnyLink 360 v5.1 - Desinstalador Completo",
+                "Remove o plugin, Manager, configuracoes, firmwares, logs e entradas do launch.ini / pploader.ini.",
+                "Desinstalar",
+                "Progresso da desinstalacao:",
+                "Isto removera permanentemente TODOS os vestigios do AnyLink 360 no destino selecionado:\n\n" +
+                " - Arquivos AnyLink360.xex e backups do plugin\n" +
+                " - Apps\\AnyLink 360\\ (configuracoes, remapeamentos, firmwares, logs)\n" +
+                " - Apps\\AnyLink 360 Manager\\ e capas do Aurora (FFFF3601)\n" +
+                " - Entradas do AnyLink360 em launch.ini e pploader.ini (backup .bak salvo)\n\n" +
+                "Seu dashboard (Default =) e outros plugins NAO serao alterados.\n\n" +
+                "Deseja desinstalar completamente o AnyLink 360?",
+                "Confirmar Desinstalacao Completa",
+                "Iniciando desinstalacao completa do AnyLink 360...",
+                "Entrada AnyLink360 removida ({0} linha(s)) de {1} (backup salvo).",
+                "Arquivo removido: {0}",
+                "Pasta removida: {0}",
+                "Desinstalacao completa concluida ({0} item(ns) removidos). Reinicie o Xbox 360.",
+                "Nenhum arquivo ou entrada do AnyLink 360 foi encontrado no destino selecionado."
+            },
+            // FR
+            new[] {
+                "Desinstaller AnyLink 360 (supprimer plugin, Manager, configs et toutes traces)",
+                "AnyLink 360 v5.1 - Desinstallateur Complet",
+                "Supprime le plugin, Manager, configurations, firmwares, logs et entrees launch.ini / pploader.ini.",
+                "Desinstaller",
+                "Progression de la desinstallation :",
+                "Ceci supprimera definitivement TOUTES les traces de AnyLink 360 sur la cible :\n\n" +
+                " - Fichiers AnyLink360.xex et sauvegardes du plugin\n" +
+                " - Apps\\AnyLink 360\\ (configs, remaps, firmwares, logs)\n" +
+                " - Apps\\AnyLink 360 Manager\\ et jaquettes Aurora (FFFF3601)\n" +
+                " - Entrees AnyLink360 dans launch.ini et pploader.ini (sauvegarde .bak creee)\n\n" +
+                "Votre dashboard (Default =) et vos autres plugins NE seront PAS modifies.\n\n" +
+                "Voulez-vous desinstaller completement AnyLink 360 ?",
+                "Confirmer la Desinstallation Complete",
+                "Demarrage de la desinstallation complete de AnyLink 360...",
+                "Entree AnyLink360 retiree ({0} ligne(s)) de {1} (sauvegarde creee).",
+                "Fichier supprime : {0}",
+                "Dossier supprime : {0}",
+                "Desinstallation complete terminee ({0} element(s) supprimes). Redemarrez votre Xbox 360.",
+                "Aucun fichier ni entree AnyLink 360 trouve sur la cible selectionnee."
+            },
+            // RU
+            new[] {
+                "Udalit AnyLink 360 (plagin, Manager, nastroyki i vse sledy)",
+                "AnyLink 360 v5.1 - Polnoye Udaleniye",
+                "Udalyaet plagin, Manager, nastroyki, proshivki, logi i zapisi v launch.ini / pploader.ini.",
+                "Udalit",
+                "Progress udaleniya:",
+                "Eto navsegda udalit VSE sledy AnyLink 360 s vybrannogo diska:\n\n" +
+                " - Fayly plagina AnyLink360.xex i rezervnye kopii\n" +
+                " - Apps\\AnyLink 360\\ (nastroyki, proshivki, logi)\n" +
+                " - Apps\\AnyLink 360 Manager\\ i oblozhki Aurora (FFFF3601)\n" +
+                " - Stroki AnyLink360 v launch.ini i pploader.ini (sohranyayetsya .bak)\n\n" +
+                "Vash dashboard (Default =) i drugie plaginy NE budut zatronuty.\n\n" +
+                "Polnostyu udalit AnyLink 360?",
+                "Podtverzhdeniye Udaleniya",
+                "Zapusk polnogo udaleniya AnyLink 360...",
+                "Zapis AnyLink360 udalena ({0} strok) iz {1} (kopiya sohranena).",
+                "Udalen fayl: {0}",
+                "Udalena papka: {0}",
+                "Polnoye udaleniye zaversheno ({0} elementov udaleno). Perezagruzite Xbox 360.",
+                "Fayly ili zapisi AnyLink 360 ne naydeny."
+            },
+            // PL
+            new[] {
+                "Odinstaluj AnyLink 360 (usun plugin, Manager, konfiguracje i wszystkie slady)",
+                "AnyLink 360 v5.1 - Pelny Deinstalator",
+                "Usuwa plugin, Manager, konfiguracje, firmware, logi oraz wpisy launch.ini / pploader.ini.",
+                "Odinstaluj",
+                "Postep deinstalacji:",
+                "To trwale usunie WSZYSTKIE slady AnyLink 360 z wybranego celu:\n\n" +
+                " - Pliki AnyLink360.xex i kopie zapasowe pluginu\n" +
+                " - Apps\\AnyLink 360\\ (konfiguracje, firmware, logi)\n" +
+                " - Apps\\AnyLink 360 Manager\\ i okladki Aurora (FFFF3601)\n" +
+                " - Wpisy AnyLink360 w launch.ini i pploader.ini (zapisana kopia .bak)\n\n" +
+                "Twoj dashboard (Default =) i inne pluginy NIE zostana naruszone.\n\n" +
+                "Czy chcesz calkowicie odinstalowac AnyLink 360?",
+                "Potwierdz Pelna Deinstalacje",
+                "Rozpoczynanie pelnej deinstalacji AnyLink 360...",
+                "Usunieto wpis AnyLink360 ({0} linii) z {1} (zapisano kopie .bak).",
+                "Usunieto plik: {0}",
+                "Usunieto folder: {0}",
+                "Pelna deinstalacja zakonczona ({0} elementow usunieto). Uruchom ponownie Xbox 360.",
+                "Nie znaleziono zadnych plikow ani wpisow AnyLink 360."
+            },
+            // DE
+            new[] {
+                "AnyLink 360 deinstallieren (Plugin, Manager, Konfigs & alle Spuren entfernen)",
+                "AnyLink 360 v5.1 - Vollstaendige Deinstallation",
+                "Entfernt Plugin, Manager, Einstellungen, Firmware, Logs sowie launch.ini / pploader.ini Eintraege.",
+                "Deinstallieren",
+                "Deinstallationsfortschritt:",
+                "Dadurch werden ALLE Spuren von AnyLink 360 dauerhaft entfernt:\n\n" +
+                " - AnyLink360.xex Plugin-Dateien und Backups\n" +
+                " - Apps\\AnyLink 360\\ (Konfigs, Firmware, Logs)\n" +
+                " - Apps\\AnyLink 360 Manager\\ und Aurora-Cover (FFFF3601)\n" +
+                " - AnyLink360-Eintraege in launch.ini und pploader.ini (.bak Backup gespeichert)\n\n" +
+                "Dein Dashboard (Default =) und andere Plugins bleiben UNVERAENDERT.\n\n" +
+                "Moechtest du AnyLink 360 vollstaendig deinstallieren?",
+                "Vollstaendige Deinstallation bestaetigen",
+                "Starte vollstaendige Deinstallation von AnyLink 360...",
+                "AnyLink360-Eintrag ({0} Zeile(n)) aus {1} entfernt (Backup gespeichert).",
+                "Datei entfernt: {0}",
+                "Ordner entfernt: {0}",
+                "Deinstallation abgeschlossen ({0} Element(e) entfernt). Starte die Xbox 360 neu.",
+                "Keine AnyLink 360 Dateien oder Eintraege auf dem gewaehlten Ziel gefunden."
+            }
+        };
+
+        private string U(int key) { return kUnTr[currentLang][key]; }
+        private string Uf(int key, params object[] args) { return string.Format(U(key), args); }
+
         public InstallerForm()
         {
-            Text = "AnyLink 360 v5.0 - Installer";
+            Text = "AnyLink 360 v5.1 - Installer";
             Size = new Size(680, 670);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -858,7 +1021,22 @@ namespace AnyLink360Installer
             pnlContent = new Panel { Location = new Point(24, 92), Size = new Size(620, 465) };
 
             btnBack = MakeButton(T(1), new Point(24, 572), 110, Color.FromArgb(45, 52, 66), Color.White);
-            btnBack.Click += (s, e) => ShowPage(currentPage - 1);
+            btnBack.Click += (s, e) =>
+            {
+                if (isUninstallMode && currentPage == 1)
+                {
+                    isUninstallMode = false;
+                    ShowPage(0);
+                }
+                else if (isUninstallMode && currentPage == 3)
+                {
+                    ShowPage(1);
+                }
+                else
+                {
+                    ShowPage(currentPage - 1);
+                }
+            };
             btnNext = MakeButton(T(2), new Point(534, 572), 110, Green, Color.Black);
             btnNext.Click += (s, e) => OnNext();
             btnCancel = MakeButton(T(4), new Point(144, 572), 110, Color.FromArgb(60, 26, 26), Color.White);
@@ -878,11 +1056,25 @@ namespace AnyLink360Installer
 
         private void ApplyLanguage()
         {
-            Text = T(0);
-            lblTitle.Text = T(0);
+            Text = isUninstallMode ? U(1) : T(0);
+            lblTitle.Text = isUninstallMode ? U(1) : T(0);
+            lblTitle.ForeColor = isUninstallMode ? Red : Green;
+            lblSub.Text = isUninstallMode ? U(2) : "";
             btnBack.Text = T(1);
-            btnNext.Text = currentPage == pages.Length - 1 ? T(3) : T(2);
+            if (isUninstallMode)
+            {
+                btnNext.Text = (currentPage == 1) ? U(3) : T(4);
+                btnNext.BackColor = (currentPage == 1) ? Red : Green;
+                btnNext.ForeColor = (currentPage == 1) ? Color.White : Color.Black;
+            }
+            else
+            {
+                btnNext.Text = currentPage == pages.Length - 1 ? T(3) : T(2);
+                btnNext.BackColor = Green;
+                btnNext.ForeColor = Color.Black;
+            }
             btnCancel.Text = T(4);
+            if (btnUninstallMode != null) btnUninstallMode.Text = U(0);
 
             // Actualizar textos sin reconstruir (conserva el estado del usuario).
             if (lblP1Title != null) lblP1Title.Text = T(5);
@@ -905,7 +1097,7 @@ namespace AnyLink360Installer
             if (chkRemove != null) chkRemove.Text = T(17);
             if (lblConflictInfo != null) lblConflictInfo.Text = ConflictInfoText();
 
-            if (lblP4Title != null) lblP4Title.Text = T(19);
+            if (lblP4Title != null) lblP4Title.Text = isUninstallMode ? U(4) : T(19);
             if (lblSource != null) lblSource.Text = T(64);
             if (rbSrcGitHub != null) rbSrcGitHub.Text = T(65);
             if (rbSrcLocal != null) rbSrcLocal.Text = T(66);
@@ -942,12 +1134,13 @@ namespace AnyLink360Installer
         private void ShowPage(int idx)
         {
             currentPage = idx;
+            if (idx == 0) isUninstallMode = false;
             pnlContent.Controls.Clear();
             Panel p = pages[idx];
             p.Location = Point.Empty;
             pnlContent.Controls.Add(p);
             btnBack.Visible = idx > 0;
-            btnNext.Text = idx == pages.Length - 1 ? T(3) : T(2);
+            ApplyLanguage();
         }
 
         private Panel[] pages;
@@ -1024,8 +1217,27 @@ namespace AnyLink360Installer
             rbRgh.CheckedChanged += refreshVariantHint;
             rbXeu.CheckedChanged += refreshVariantHint;
             rbPP.CheckedChanged += refreshVariantHint;
+
+            btnUninstallMode = new Button
+            {
+                Text = U(0),
+                Location = new Point(16, 398),
+                Size = new Size(588, 38),
+                BackColor = Color.FromArgb(130, 32, 36),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnUninstallMode.FlatAppearance.BorderColor = Red;
+            btnUninstallMode.Click += (s, e) =>
+            {
+                isUninstallMode = true;
+                ShowPage(1);
+            };
+
             pages = new Panel[4];
-            pages[0] = WrapPage(new Control[] { lblP1Title, pnlVariants, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, pnlSourceGroup });
+            pages[0] = WrapPage(new Control[] { lblP1Title, pnlVariants, lblP1Hint, chkXboxWirelessFw, lblP1FwHint, pnlSourceGroup, btnUninstallMode });
         }
 
         private void RefreshVariantHint()
@@ -1357,10 +1569,33 @@ namespace AnyLink360Installer
                         slotConflict[slotNum] = true;
                         conflicts.Add(Tuple.Create(slotName, "xa.xex (AmpJack)"));
                     }
-                    else if (path.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0)
+                    else if (path.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             path.IndexOf("Blue360", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         slotConflict[slotNum] = true;
-                        conflicts.Add(Tuple.Create(slotName, "BT360.xex (legacy)"));
+                        conflicts.Add(Tuple.Create(slotName, "Blue360 / BT360"));
+                    }
+                    else if (path.IndexOf("XInputCapsPatch", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "XInputCapsPatch"));
+                    }
+                    else if (path.IndexOf("NetUsb360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             path.IndexOf("UsbNet360", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "NetUsb360 / UsbNet360"));
+                    }
+                    else if (path.IndexOf("CUsbEnet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             path.IndexOf("UsbEnet", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "CUsbEnet"));
+                    }
+                    else if (path.IndexOf("AmpJack", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        slotConflict[slotNum] = true;
+                        conflicts.Add(Tuple.Create(slotName, "AmpJack"));
                     }
                 }
             }
@@ -1441,6 +1676,54 @@ namespace AnyLink360Installer
                 useFtp = rbFtp.Checked;
                 ftpDiscoveredRoots.Clear();
                 isUpdatingExisting = false;
+                if (isUninstallMode)
+                {
+                    if (useFtp)
+                    {
+                        ftpHost = txtIp.Text.Trim();
+                        ftpUser = txtUser.Text.Trim();
+                        ftpPass = txtPass.Text;
+                        if (string.IsNullOrEmpty(ftpHost)) { MessageBox.Show(T(41)); return; }
+                        try
+                        {
+                            FtpTestConnection(6000);
+                            ftpDiscoveredRoots = FtpListNames("/", 4000);
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show("FTP connection failed (" + ftpHost + "): " + ex.Message,
+                                T(44), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        if (cmbDrive.SelectedIndex < 0)
+                        {
+                            MessageBox.Show("No external / Xbox drive selected. Connect an Xbox drive or select FTP.",
+                                T(44), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+                        string driveName = cmbDrive.SelectedItem.ToString().Substring(0, 2);
+                        string candidateRoot = driveName + "\\";
+                        string sysRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+                        bool isOsDrive = string.Equals(candidateRoot, sysRoot, StringComparison.OrdinalIgnoreCase);
+                        try { if (Directory.Exists(Path.Combine(candidateRoot, "Windows", "System32"))) isOsDrive = true; } catch { }
+                        if (isOsDrive)
+                        {
+                            MessageBox.Show("Cannot operate on your Windows system drive (" + candidateRoot + "). Connect an Xbox drive or select FTP.",
+                                T(44), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            return;
+                        }
+                        driveRoot = candidateRoot;
+                    }
+
+                    var confirm = MessageBox.Show(U(5), U(6), MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (confirm != DialogResult.Yes) return;
+                    ShowPage(3);
+                    RunUninstall();
+                    return;
+                }
                 if (useFtp)
                 {
                     ftpHost = txtIp.Text.Trim();
@@ -1547,7 +1830,7 @@ namespace AnyLink360Installer
             if (currentPage == 2) { ShowPage(3); RunInstall(); return; }
             if (currentPage == 3)
             {
-                if (progress.Value >= 100) Close();
+                if (progress.Value >= 100 || isUninstallMode) Close();
                 else RunInstall();
             }
         }
@@ -1959,6 +2242,13 @@ namespace AnyLink360Installer
                     (l.IndexOf("UsbdSecPatch.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      l.IndexOf("hiddriver", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      l.IndexOf("BT360.xex", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("Blue360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("XInputCapsPatch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("NetUsb360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("UsbNet360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("CUsbEnet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("UsbEnet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     l.IndexOf("AmpJack", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      Regex.IsMatch(l, @"(?:^|[\\/= \t""])xw\.xex(?:[""\s;]|$)", RegexOptions.IgnoreCase) ||
                      Regex.IsMatch(l, @"(?:^|[\\/= \t""])xa\.xex(?:[""\s;]|$)", RegexOptions.IgnoreCase))) continue;
                 keep.Add(l);
@@ -3188,6 +3478,377 @@ namespace AnyLink360Installer
                 });
             }
             catch { }
+        }
+
+        private bool FtpDeleteFileChecked(string path)
+        {
+            try
+            {
+                FtpWithPassiveFallback(passive =>
+                {
+                    var req = MakeFtp(path, WebRequestMethods.Ftp.DeleteFile, passive, 6000);
+                    using (var r = (FtpWebResponse)req.GetResponse()) { }
+                    return true;
+                });
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private bool FtpRemoveDirectoryChecked(string path)
+        {
+            try
+            {
+                FtpWithPassiveFallback(passive =>
+                {
+                    var req = MakeFtp(path, WebRequestMethods.Ftp.RemoveDirectory, passive, 6000);
+                    using (var r = (FtpWebResponse)req.GetResponse()) { }
+                    return true;
+                });
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsSafeUninstallDirPath(string p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return false;
+            string n = p.Replace('\\', '/');
+            if (n.Contains("..")) return false;
+            return n.IndexOf("/Apps/AnyLink 360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   n.IndexOf("/Apps/BT360", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   n.IndexOf("/FFFF3601_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private int FtpDeleteDirectoryRecursive(string ftpDir, int depth)
+        {
+            if (depth > 5 || !IsSafeUninstallDirPath(ftpDir)) return 0;
+            string cleanDir = ftpDir.TrimEnd('/');
+            int removed = 0;
+            List<string> entries;
+            try
+            {
+                entries = FtpListNamesStrict(cleanDir + "/", 6000);
+            }
+            catch
+            {
+                return 0;
+            }
+            foreach (var name in entries)
+            {
+                if (string.IsNullOrWhiteSpace(name) || name == "." || name == "..") continue;
+                string child = cleanDir + "/" + name;
+                if (FtpDeleteFileChecked(child))
+                {
+                    removed++;
+                }
+                else
+                {
+                    removed += FtpDeleteDirectoryRecursive(child, depth + 1);
+                }
+            }
+            if (FtpRemoveDirectoryChecked(cleanDir))
+                removed++;
+            return removed;
+        }
+
+        private static bool DeleteLocalDirectoryForce(string path)
+        {
+            if (!Directory.Exists(path)) return false;
+            try
+            {
+                foreach (var f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                }
+                Directory.Delete(path, true);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string StripAnyLinkFromIniText(string raw, bool isPploader, out int removedLines)
+        {
+            removedLines = 0;
+            if (string.IsNullOrEmpty(raw)) return raw;
+            bool useCrlf = raw.Contains("\r\n");
+            string nl = useCrlf ? "\r\n" : "\n";
+            var lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            var outLines = new List<string>(lines.Length);
+            foreach (var line in lines)
+            {
+                string trimmed = line.Trim();
+                if (trimmed.Length > 0 && trimmed[0] != ';' && trimmed[0] != '#')
+                {
+                    var m = Regex.Match(trimmed, @"^(plugin\s*[1-5])\s*=\s*(.*)$", RegexOptions.IgnoreCase);
+                    if (m.Success)
+                    {
+                        string val = m.Groups[2].Value;
+                        int cmt = val.IndexOfAny(new[] { ';', '#' });
+                        if (cmt >= 0) val = val.Substring(0, cmt);
+                        if (val.IndexOf("AnyLink360", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            removedLines++;
+                            if (isPploader)
+                            {
+                                // En pploader.ini se omite la linea del plugin AnyLink.
+                                continue;
+                            }
+                            outLines.Add(m.Groups[1].Value.Trim() + " = ");
+                            continue;
+                        }
+                    }
+                }
+                outLines.Add(line);
+            }
+            return string.Join(nl, outLines);
+        }
+
+        private void RunUninstall()
+        {
+            isInstalling = true;
+            btnBack.Enabled = false;
+            btnNext.Enabled = false;
+            btnCancel.Enabled = false;
+            progress.Value = 0;
+            if (txtLog != null) txtLog.Clear();
+
+            int totalRemoved = 0;
+            try
+            {
+                Log(U(7));
+                SetProgress(8);
+
+                var utf8NoBom = new UTF8Encoding(false);
+                var ftpRoots = new List<string>();
+                if (useFtp)
+                {
+                    Action<string> addRoot = (r) =>
+                    {
+                        if (string.IsNullOrWhiteSpace(r)) return;
+                        string norm = "/" + r.Trim().Trim('/', '\\');
+                        if (norm == "/" ||
+                            norm.Equals("/Flash", StringComparison.OrdinalIgnoreCase) ||
+                            norm.Equals("/Game", StringComparison.OrdinalIgnoreCase) ||
+                            norm.Equals("/DVD", StringComparison.OrdinalIgnoreCase) ||
+                            norm.Equals("/System", StringComparison.OrdinalIgnoreCase) ||
+                            norm.Equals("/SysExt", StringComparison.OrdinalIgnoreCase) ||
+                            norm.Equals("/HddX", StringComparison.OrdinalIgnoreCase)) return;
+                        if (!ftpRoots.Any(x => string.Equals(x, norm, StringComparison.OrdinalIgnoreCase)))
+                            ftpRoots.Add(norm);
+                    };
+                    foreach (var d in ftpDiscoveredRoots) addRoot(d);
+                    foreach (var fb in new[] { "/Hdd1", "/Usb0", "/Usb1", "/Usb2", "/Usb3", "/IntMu", "/OnBoardMU" }) addRoot(fb);
+                }
+
+                // 1. Limpiar entradas AnyLink360 de launch.ini y pploader.ini (conservando Default = y otros plugins).
+                SetProgress(18);
+                if (useFtp)
+                {
+                    foreach (var root in ftpRoots)
+                    {
+                        foreach (var iniPair in new[] {
+                            Tuple.Create(root + "/launch.ini", false),
+                            Tuple.Create(root + "/PeerPressure/pploader.ini", true),
+                            Tuple.Create(root + "/pploader.ini", true)
+                        })
+                        {
+                            string iniPath = iniPair.Item1;
+                            bool isPp = iniPair.Item2;
+                            try
+                            {
+                                if (!FtpFileExists(iniPath, 2500)) continue;
+                                byte[] rawBytes = FtpDownload(iniPath, 6000);
+                                string text = DecodeTextSmart(rawBytes);
+                                int removed = 0;
+                                string cleaned = StripAnyLinkFromIniText(text, isPp, out removed);
+                                if (removed > 0)
+                                {
+                                    try { FtpUpload(iniPath + ".bak", rawBytes); } catch { }
+                                    FtpUpload(iniPath, utf8NoBom.GetBytes(cleaned));
+                                    totalRemoved += removed;
+                                    Log(Uf(8, removed, iniPath));
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var iniPair in new[] {
+                        Tuple.Create(Path.Combine(driveRoot, "launch.ini"), false),
+                        Tuple.Create(Path.Combine(driveRoot, "PeerPressure", "pploader.ini"), true),
+                        Tuple.Create(Path.Combine(driveRoot, "pploader.ini"), true)
+                    })
+                    {
+                        string iniPath = iniPair.Item1;
+                        bool isPp = iniPair.Item2;
+                        if (!File.Exists(iniPath)) continue;
+                        try
+                        {
+                            byte[] rawBytes = File.ReadAllBytes(iniPath);
+                            string text = DecodeTextSmart(rawBytes);
+                            int removed = 0;
+                            string cleaned = StripAnyLinkFromIniText(text, isPp, out removed);
+                            if (removed > 0)
+                            {
+                                try { File.WriteAllBytes(iniPath + ".bak", rawBytes); } catch { }
+                                File.WriteAllText(iniPath, cleaned, utf8NoBom);
+                                totalRemoved += removed;
+                                Log(Uf(8, removed, iniPath));
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                // 2. Eliminar todos los binarios, respaldos y logs sueltos de AnyLink.
+                SetProgress(42);
+                string[] pluginAndRootFiles = {
+                    "AnyLink360.xex", "AnyLink360.xex.bak", "AnyLink360.xex.old", "AnyLink360.xex.tmp", "AnyLink360.xex.new",
+                    "AnyLink360_RGH.xex", "AnyLink360_RGH_JTAG.xex", "AnyLink360_XeUnshackle.xex", "AnyLink360_PeerPressure.xex",
+                    "Plugins/AnyLink360.xex", "Plugins/AnyLink360.xex.bak",
+                    "Plugins/AnyLink360_RGH.xex", "Plugins/AnyLink360_RGH_JTAG.xex", "Plugins/AnyLink360_XeUnshackle.xex",
+                    "PeerPressure/AnyLink360.xex", "PeerPressure/AnyLink360.xex.bak", "PeerPressure/AnyLink360_PeerPressure.xex",
+                    "AnyLink360.log", "AnyLink360.log.old", "manager.log", "manager.log.old", "boot.lock"
+                };
+
+                if (useFtp)
+                {
+                    foreach (var root in ftpRoots)
+                    {
+                        foreach (var rel in pluginAndRootFiles)
+                        {
+                            string p = root + "/" + rel;
+                            if (FtpDeleteFileChecked(p))
+                            {
+                                totalRemoved++;
+                                Log(Uf(9, p));
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var rel in pluginAndRootFiles)
+                    {
+                        string fp = Path.Combine(driveRoot, rel.Replace('/', '\\'));
+                        if (!File.Exists(fp)) continue;
+                        try
+                        {
+                            File.SetAttributes(fp, FileAttributes.Normal);
+                            File.Delete(fp);
+                            totalRemoved++;
+                            Log(Uf(9, fp));
+                        }
+                        catch { }
+                    }
+                }
+
+                // 3. Eliminar carpetas completas Apps\AnyLink 360 y Apps\AnyLink 360 Manager (incluye firmware, configs, logs).
+                SetProgress(68);
+                string[] anylinkFolders = {
+                    "Apps/AnyLink 360",
+                    "Apps/AnyLink 360 Manager"
+                };
+                if (useFtp)
+                {
+                    foreach (var root in ftpRoots)
+                    {
+                        foreach (var rel in anylinkFolders)
+                        {
+                            string dir = root + "/" + rel;
+                            int n = FtpDeleteDirectoryRecursive(dir, 0);
+                            if (n > 0)
+                            {
+                                totalRemoved += n;
+                                Log(Uf(10, dir + " (" + n + ")"));
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var rel in anylinkFolders)
+                    {
+                        string dp = Path.Combine(driveRoot, rel.Replace('/', '\\'));
+                        if (DeleteLocalDirectoryForce(dp))
+                        {
+                            totalRemoved++;
+                            Log(Uf(10, dp));
+                        }
+                    }
+                }
+
+                // 4. Limpiar portadas de Aurora (GameData/FFFF3601_*) si existen.
+                SetProgress(88);
+                string[] auroraRoots = { "AuroraLaunch", "Aurora", "Apps/Aurora", "Dashboard/Aurora", "Aurora 0.7b", "Aurora 0.7b.2" };
+                if (useFtp)
+                {
+                    foreach (var root in ftpRoots)
+                    {
+                        foreach (var ar in auroraRoots)
+                        {
+                            string gd = root + "/" + ar + "/Data/GameData";
+                            foreach (var entry in FtpListNames(gd + "/", 3500))
+                            {
+                                if (!entry.StartsWith("FFFF3601_", StringComparison.OrdinalIgnoreCase)) continue;
+                                string sub = gd + "/" + entry;
+                                int n = FtpDeleteDirectoryRecursive(sub, 0);
+                                if (n > 0)
+                                {
+                                    totalRemoved += n;
+                                    Log(Uf(10, sub));
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var ar in auroraRoots)
+                    {
+                        string gd = Path.Combine(driveRoot, ar.Replace('/', '\\'), "Data", "GameData");
+                        if (!Directory.Exists(gd)) continue;
+                        try
+                        {
+                            foreach (var sub in Directory.GetDirectories(gd, "FFFF3601_*"))
+                            {
+                                if (DeleteLocalDirectoryForce(sub))
+                                {
+                                    totalRemoved++;
+                                    Log(Uf(10, sub));
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                SetProgress(100);
+                if (totalRemoved > 0)
+                    Log(Uf(11, totalRemoved));
+                else
+                    Log(U(12));
+            }
+            catch (Exception ex)
+            {
+                Log(Tf(35, ex.Message));
+            }
+            finally
+            {
+                isInstalling = false;
+                btnBack.Enabled = true;
+                btnNext.Enabled = true;
+                btnCancel.Enabled = true;
+                btnNext.Text = T(4);
+                btnNext.BackColor = Green;
+                btnNext.ForeColor = Color.Black;
+            }
         }
 
         private void SetProgress(int value)

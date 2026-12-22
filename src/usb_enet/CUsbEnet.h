@@ -238,6 +238,8 @@ public:
     VOID        __fastcall PauseInterruptLinkStatus();
     BOOL        __fastcall IsInterruptLinkStatusInFlight();
     VOID        __fastcall ResetTransportEndpoint(USBENET_TRANSPORT_PIPE Pipe);
+    VOID        __fastcall SchedulePipeResetOnUsbCpu(DWORD PipeMask, BOOL RefillReceive);
+    static VOID __fastcall DpcPipeResetSwitchProcsRoutine(PKDPC Dpc, PVOID DeferredContext, PVOID SystemArgument1, PVOID SystemArgument2);
     VOID        __fastcall ResetUsbDevice();
     VOID        __fastcall CompleteInterruptLinkStatus(NTSTATUS Status);
     VOID        __fastcall SubmitReceivePacket(PRECV_TRANSFER Packet);

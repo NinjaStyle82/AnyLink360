@@ -16,7 +16,7 @@ echo === spac (recursos SPA) ===
 if errorlevel 1 goto fail
 
 echo === cl (Manager) ===
-"%BIN%\cl.exe" /c /nologo /W3 /WX- /O2 /GF /Gm- /EHsc /MT /GS /Gy /fp:fast /fp:except- /Zc:wchar_t /Zc:forScope /GR- /openmp- /D NDEBUG /D _XBOX /D XBOX /I. /I..\src /I..\third_party\XboxTLS /I..\third_party\XboxTLS\SSL /FI"%XEDK%\include\xbox\xbox_intellisense_platform.h" /Fo%OUT%\ /TP ftp_server.cpp i18n.cpp ipc_client.cpp manager_app.cpp manager_firmware.cpp manager_https.cpp manager_speedtest.cpp manager_update.cpp renderer.cpp stb_image_impl.cpp ui_audio.cpp
+"%BIN%\cl.exe" /c /nologo /W3 /WX- /O2 /GF /Gm- /EHsc /MT /GS /Gy /fp:fast /fp:except- /Zc:wchar_t /Zc:forScope /GR- /openmp- /D NDEBUG /D _XBOX /D XBOX /I. /I..\src /I..\third_party\XboxTLS /I..\third_party\XboxTLS\SSL /FI"%XEDK%\include\xbox\xbox_intellisense_platform.h" /Fo%OUT%\ /TP ftp_server.cpp i18n.cpp ipc_client.cpp manager_app.cpp manager_firmware.cpp manager_https.cpp manager_installer.cpp manager_speedtest.cpp manager_update.cpp renderer.cpp stb_image_impl.cpp ui_audio.cpp
 if errorlevel 1 goto fail
 
 echo === link (Manager) ===

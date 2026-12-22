@@ -544,9 +544,11 @@ bool UsbEnetHooks_VerifyAndDegrade(char* conflictOut, size_t conflictCap) {
         if (!ReadHookWords(reinterpret_cast<u32>(g_slots[i].record.targetAddress), w) ||
             !UsbEnetLogic_IsJump16To(w, reinterpret_cast<u32>(g_slots[i].detour))) {
             SetConflict(conflictOut, conflictCap, g_slots[i].name);
-            LogError("[ENET] Verificacion pasiva: hook %s sobrescrito; degradando USB Ethernet.",
+            LogError("[ENET] Verificacion pasiva: hook %s sobrescrito por otro plugin; desactivando interfaz USB Ethernet en modo pasivo seguro.",
                      g_slots[i].name);
-            UsbEnetHooks_Remove();
+            // No desparchear en caliente los trampolines (otro plugin como GodStixTools
+            // o NexusLink puede encadenar hacia nosotros): degradar a passthrough seguro.
+            UsbEnetHooks_DeactivateInterface();
             return false;
         }
     }

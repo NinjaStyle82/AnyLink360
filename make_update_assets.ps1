@@ -10,7 +10,7 @@
 #   build\AnyLink360Manager\default.xex
 param(
     [string]$Version = "",
-    [string]$FirmwareVersion = "5.0.0",
+    [string]$FirmwareVersion = "5.1.0",
     [string]$BuildId = "",
     [switch]$TestPackage
 )

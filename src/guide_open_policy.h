@@ -96,3 +96,65 @@ struct GuidePanelOpenPolicy {
         return GUIDE_PANEL_OPEN_WAIT;
     }
 };
+
+// Politica pura del control deslizante visual de volumen en el panel de la Guia.
+// Usa solo caracteres Basic Latin garantizados en Convection.ttf (todas las
+// regiones Xbox 360) para evitar rectangulos de glifo faltante.
+static const unsigned int GUIDE_VOL_BAR_WIDTH       = 20u;
+static const int          GUIDE_VOL_STEP_FINE       = 5;
+static const int          GUIDE_VOL_STEP_COARSE     = 10;
+static const uint32_t     GUIDE_VOL_KEY_DEBOUNCE_MS = 65u;
+
+struct GuideVolumeBarPolicy {
+    static unsigned int ApplyDelta(unsigned int current, int delta) {
+        int next = static_cast<int>(current) + delta;
+        if (next < 0) next = 0;
+        if (next > 100) next = 100;
+        return static_cast<unsigned int>(next);
+    }
+
+    // Convierte codigos VK_PAD_* de XAM/XUI (xam.h) a delta de volumen.
+    // Izquierda/Derecha (cruceta o stick) = +-5%, LB/RB = +-10%, resto = 0.
+    static int KeyCodeToDelta(uint32_t vk) {
+        switch (vk) {
+            case 0x5812u: // VK_PAD_DPAD_LEFT
+            case 0x5823u: // VK_PAD_LTHUMB_LEFT
+                return -GUIDE_VOL_STEP_FINE;
+            case 0x5813u: // VK_PAD_DPAD_RIGHT
+            case 0x5822u: // VK_PAD_LTHUMB_RIGHT
+                return GUIDE_VOL_STEP_FINE;
+            case 0x5805u: // VK_PAD_LSHOULDER
+                return -GUIDE_VOL_STEP_COARSE;
+            case 0x5804u: // VK_PAD_RSHOULDER
+                return GUIDE_VOL_STEP_COARSE;
+            default:
+                return 0;
+        }
+    }
+
+    // Formatea barra visual de 20 segmentos: p.ej. "[================|---]".
+    static void FormatBar(unsigned int percent, wchar_t* out, unsigned int cap) {
+        if (!out || cap < GUIDE_VOL_BAR_WIDTH + 3u) {
+            if (out && cap > 0u) out[0] = L'\0';
+            return;
+        }
+        if (percent > 100u) percent = 100u;
+        const unsigned int filled = (percent * GUIDE_VOL_BAR_WIDTH + 50u) / 100u;
+        out[0] = L'[';
+        for (unsigned int i = 0u; i < GUIDE_VOL_BAR_WIDTH; ++i) {
+            if (filled == 0u) {
+                out[1u + i] = (i == 0u) ? L'|' : L'-';
+            } else if (filled >= GUIDE_VOL_BAR_WIDTH) {
+                out[1u + i] = L'=';
+            } else if (i < filled) {
+                out[1u + i] = L'=';
+            } else if (i == filled) {
+                out[1u + i] = L'|';
+            } else {
+                out[1u + i] = L'-';
+            }
+        }
+        out[1u + GUIDE_VOL_BAR_WIDTH] = L']';
+        out[2u + GUIDE_VOL_BAR_WIDTH] = L'\0';
+    }
+};

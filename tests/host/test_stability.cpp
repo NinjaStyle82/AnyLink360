@@ -10,8 +10,11 @@
 #include "bt_xw_filter.h"
 #include "bt_a2dp_policy.h"
 #include "audio_capture_policy.h"
+#include "audio_drift_policy.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
+#include <wchar.h>
 
 // Stubs de enlace para compilar usb_hci_core.cpp en host (sin I/O de Xbox).
 void DongleIni_ResetCache() {}
@@ -932,6 +935,108 @@ static void TestGuideSubmenuRetryAndBtColdUnrecAndBleDuty() {
        "BLE scan en reposo pausa al cumplir 4000 ms para no saturar chips Realtek");
 }
 
+static void TestAudioDriftPolicy() {
+    const uint32_t soft = AudioDriftPolicy::SoftMark(2048u); // calidad
+    const uint32_t hard = 6144u;
+    ck(soft == 3072u, "marca suave = objetivo + 1024 tramas");
+    ck(AudioDriftPolicy::BaseStepQ16(48000) == AUDIO_DRIFT_Q16_ONE &&
+       AudioDriftPolicy::BaseStepQ16(44100) == AUDIO_DRIFT_Q16_48_TO_44 &&
+       AudioDriftPolicy::BaseStepQ16(32000) == AUDIO_DRIFT_Q16_48_TO_32,
+       "pasos base Q16 exactos para 48/44.1/32 kHz");
+    ck(AudioDriftPolicy::DriftStepQ16(48000, 2000u, soft, hard) == AUDIO_DRIFT_Q16_ONE &&
+       AudioDriftPolicy::DriftStepQ16(48000, soft, soft, hard) == AUDIO_DRIFT_Q16_ONE,
+       "sin deriva el paso es exactamente 1.0 (copia bit-exacta)");
+    ck(AudioDriftPolicy::DriftStepQ16(48000, soft + 1u, soft, hard) ==
+           AUDIO_DRIFT_Q16_ONE + AUDIO_DRIFT_MIN_DELTA_Q16,
+       "exceso minimo activa micro-remuestreo minimo (+0.024%)");
+    ck(AudioDriftPolicy::DriftStepQ16(48000, hard, soft, hard) ==
+           AUDIO_DRIFT_Q16_ONE + AUDIO_DRIFT_MAX_DELTA_Q16,
+       "nunca supera +0.586% (< 10 cents, inaudible)");
+    ck(AudioDriftPolicy::DriftStepQ16(48000, hard + 1u, soft, hard) == AUDIO_DRIFT_Q16_ONE,
+       "sobre la marca alta lo resuelve el recorte por bloques");
+
+    // Simulacion real de 60 s con deriva sostenida (+4.5 tramas/paquete ~= +240 tramas/s)
+    // usando el remuestreador Q16 real: 0 recortes por bloques y onda 440 Hz 100% continua
+    // (sin saltos periodicos a 53.6 Hz).
+    uint32_t ring = 2048u;
+    uint32_t bulk = 0u;
+    uint32_t phase = AUDIO_DRIFT_Q16_ONE;
+    short prevL = 0, prevR = 0;
+    short inBuf[2048];
+    short outBuf[2048];
+    double srcIdx = 0.0;
+    const double omega = 2.0 * 3.14159265358979323846 * 440.0 / 48000.0;
+    // Maximo salto teorico muestra-a-muestra de seno 440 Hz ampl 20000 a paso 1.006:
+    // 20000 * omega * 1.01 ~= 1164. Un salto crudo de 4 muestras saltaria ~4600+.
+    int maxJump = 0;
+    bool havePrevOut = false;
+    short lastOutL = 0;
+    for (int pkt = 0; pkt < 60 * 53; ++pkt) {
+        const uint32_t step = AudioDriftPolicy::DriftStepQ16(48000, ring, soft, hard);
+        const int needIn = AudioDriftPolicy::InputFramesNeeded(896, phase, step);
+        ck(needIn >= 896 && needIn <= 910, "InputFramesNeeded acotado para 896 tramas");
+        for (int i = 0; i < needIn; ++i) {
+            const short s = static_cast<short>(20000.0 * sin(srcIdx * omega));
+            inBuf[i * 2] = s;
+            inBuf[i * 2 + 1] = s;
+            srcIdx += 1.0;
+        }
+        const int got = AudioDriftPolicy::ResampleLinearQ16(
+            inBuf, needIn, outBuf, 896, step, phase, prevL, prevR);
+        if (got != 896) {
+            ck(false, "ResampleLinearQ16 produce exactamente 896 tramas");
+            break;
+        }
+        for (int i = 0; i < got; ++i) {
+            if (havePrevOut) {
+                int diff = static_cast<int>(outBuf[i * 2]) - static_cast<int>(lastOutL);
+                if (diff < 0) diff = -diff;
+                if (diff > maxJump) maxJump = diff;
+            }
+            lastOutL = outBuf[i * 2];
+            havePrevOut = true;
+        }
+        // Simulacion de llegada de 900 tramas del reloj MEC por cada paquete de 896 tramas (+214 tramas/s)
+        ring += 900u;
+        ring = (ring > static_cast<uint32_t>(needIn)) ? (ring - static_cast<uint32_t>(needIn)) : 0u;
+        if (ring > hard) { bulk++; ring = 2048u; }
+    }
+    ck(bulk == 0u && ring <= hard, "deriva sostenida (+214 tramas/s) no provoca recortes por bloques");
+    ck(maxJump < 1300, "onda 440 Hz remuestreada sin saltos de fase ni zumbido periodico a 53 Hz");
+
+    ck(AudioDriftPolicy::ShouldPrebuffer(0u, AUDIO_PREBUF_TARGET_FRAMES, 0u, AUDIO_PREBUF_MAX_WAIT_MS) &&
+       AudioDriftPolicy::ShouldPrebuffer(512u, AUDIO_PREBUF_TARGET_FRAMES, 100u, AUDIO_PREBUF_MAX_WAIT_MS),
+       "pre-buffer A2DP espera mientras el anillo esta por debajo de 1024 tramas dentro del limite");
+    ck(!AudioDriftPolicy::ShouldPrebuffer(AUDIO_PREBUF_TARGET_FRAMES, AUDIO_PREBUF_TARGET_FRAMES, 20u, AUDIO_PREBUF_MAX_WAIT_MS) &&
+       !AudioDriftPolicy::ShouldPrebuffer(0u, AUDIO_PREBUF_TARGET_FRAMES, AUDIO_PREBUF_MAX_WAIT_MS, AUDIO_PREBUF_MAX_WAIT_MS),
+       "pre-buffer A2DP termina al alcanzar 1024 tramas o vencer 250 ms");
+}
+
+static void TestGuideVolumeBarPolicy() {
+    ck(GuideVolumeBarPolicy::ApplyDelta(0u, -5) == 0u, "volumen minimo acotado en 0");
+    ck(GuideVolumeBarPolicy::ApplyDelta(98u, 5) == 100u, "volumen maximo acotado en 100");
+    ck(GuideVolumeBarPolicy::ApplyDelta(50u, -5) == 45u &&
+       GuideVolumeBarPolicy::ApplyDelta(50u, 10) == 60u, "pasos +-5 y +-10 exactos");
+    ck(GuideVolumeBarPolicy::KeyCodeToDelta(0x5812u) == -5 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5823u) == -5 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5813u) == 5 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5822u) == 5 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5805u) == -10 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5804u) == 10 &&
+       GuideVolumeBarPolicy::KeyCodeToDelta(0x5800u) == 0,
+       "mapeo VK_PAD izquierda/derecha/LB/RB correcto");
+
+    wchar_t bar[32];
+    GuideVolumeBarPolicy::FormatBar(0u, bar, 32u);
+    ck(wcscmp(bar, L"[|-------------------]") == 0, "barra visual 0%");
+    GuideVolumeBarPolicy::FormatBar(50u, bar, 32u);
+    ck(wcscmp(bar, L"[==========|---------]") == 0, "barra visual 50%");
+    GuideVolumeBarPolicy::FormatBar(80u, bar, 32u);
+    ck(wcscmp(bar, L"[================|---]") == 0, "barra visual 80%");
+    GuideVolumeBarPolicy::FormatBar(100u, bar, 32u);
+    ck(wcscmp(bar, L"[====================]") == 0, "barra visual 100%");
+}
+
 int main() {
     TestAclReassemblerZeroPadding();
     TestEvtReassemblerPadding();
@@ -951,6 +1056,8 @@ int main() {
     TestA2dpTransitionAndDuplicateGuard();
     TestColdEp0OwnershipAndWarmRebootPolicy();
     TestGuideSubmenuRetryAndBtColdUnrecAndBleDuty();
+    TestAudioDriftPolicy();
+    TestGuideVolumeBarPolicy();
     printf("checks=%d fails=%d\n", checks, fails);
     return fails ? 1 : 0;
 }

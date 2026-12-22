@@ -1,4 +1,5 @@
 #include "ble_link.h"
+#include "config_store.h"
 #include "logger.h"
 
 #include <stdio.h>
@@ -16,6 +17,8 @@ static bool (*g_sendHciCmd)(u16, const u8*, u8) = 0;
 static BleLinkSendWaitFn g_sendWait = 0;
 static volatile bool g_scanning = false;
 static bool g_extended = false;
+static bool g_loggedScanStartOnce = false;
+static bool g_loggedScanStopOnce = false;
 
 static BleAdvInfo g_found[8];
 static int g_foundCount = 0;
@@ -23,6 +26,8 @@ static int g_foundCount = 0;
 void BleLink_SetTransport(bool (*sendHciCmd)(u16, const u8*, u8), BleLinkSendWaitFn sendWait) {
     g_sendHciCmd = sendHciCmd;
     g_sendWait = sendWait;
+    g_loggedScanStartOnce = false;
+    g_loggedScanStopOnce = false;
 }
 
 void BleLink_Reset() {
@@ -84,7 +89,10 @@ void BleLink_StartScan() {
     }
     g_scanning = true;
     BleLink_Reset();
-    LogInfo("[BLE] Escaneo LE legacy activado.");
+    if (!g_loggedScanStartOnce || Config_GetDiagVerbose()) {
+        g_loggedScanStartOnce = true;
+        LogInfo("[BLE] Escaneo LE legacy activado.");
+    }
 }
 
 void BleLink_StopScan() {
@@ -102,7 +110,10 @@ void BleLink_StopScan() {
         else g_sendHciCmd(HCI_OP_LE_SET_SCAN_ENABLE, enable, sizeof(enable));
     }
     g_scanning = false;
-    LogInfo("[BLE] Escaneo LE detenido.");
+    if (!g_loggedScanStopOnce || Config_GetDiagVerbose()) {
+        g_loggedScanStopOnce = true;
+        LogInfo("[BLE] Escaneo LE detenido.");
+    }
 }
 
 bool BleLink_IsScanning() {

@@ -991,19 +991,18 @@ VOID CRtl8153::RunTimer(CUsbEnet* Device) {
             const DWORD PendingMask = m_PipeResetMask;
             m_PipeResetMask = 0;
             for (DWORD Index = 0; Index < 3; ++Index) {
-                if ((PendingMask & (1u << Index)) == 0)
-                    continue;
-                m_LastPipeResetTick[Index] = CurrentTick;
-                Device->ResetTransportEndpoint(static_cast<USBENET_TRANSPORT_PIPE>(Index));
-                UsbEnetNotePipeReset();
-                if (Index == static_cast<DWORD>(UsbEnetTransportReceive) &&
-                    (Device->Flags & ReceiveRunning) != 0) {
-                    Device->SubmitReceive();
-                }
+                if ((PendingMask & (1u << Index)) != 0)
+                    m_LastPipeResetTick[Index] = CurrentTick;
             }
+            const BOOL NeedRefill =
+                ((PendingMask & (1u << static_cast<DWORD>(UsbEnetTransportReceive))) != 0) &&
+                ((Device->Flags & ReceiveRunning) != 0);
+            // Ejecutar UsbdResetEndpoint y SubmitReceive estrictamente en CPU 2
+            // (DPC de USBD) y sin mantener NicLock para evitar deadlock recursivo.
+            Device->SchedulePipeResetOnUsbCpu(PendingMask, NeedRefill);
         } else if ((Device->Flags & ReceiveRunning) != 0 &&
                    Device->GetReceiveInFlightCount() < RECV_PACKET_COUNT) {
-            Device->SubmitReceive();
+            Device->SchedulePipeResetOnUsbCpu(0, TRUE);
         }
 
         if (CurrentTick - m_LastLinkPollTick >= 1000) {

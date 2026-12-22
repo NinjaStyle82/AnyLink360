@@ -735,7 +735,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // entre automaticamente en Modo Seguro.
     const DWORD bootDoneTick = AnyLink_NowMs();
     DWORD nextStorageRetryTick = bootDoneTick + 2000u;
-    LogInfo("Inicializacion headless completada sin errores. IPC v5.0 lista (AnyLink 360 v5.0).");
+    LogInfo("Inicializacion headless completada sin errores. IPC v5.0 lista (AnyLink 360 v5.1).");
     ShowConsoleNotification(LT(LT_LOADED));
 
     // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetría

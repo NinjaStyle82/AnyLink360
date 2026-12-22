@@ -820,3 +820,17 @@ static inline bool UsbEnetLogic_ColdProbeAllowed(bool bootGuardConfigured,
     }
     return true;
 }
+
+// Si un dashboard personalizado (ej. 0xFFFF0360) difiere indefinidamente los hooks
+// de voz de AmpJack (voiceBusy=0, voiceDone=0), liberar el gate de ENET-COLD tras
+// fallbackMs (6000 ms) desde la liberacion del boot guard para no bloquear Ethernet.
+static inline bool UsbEnetLogic_VoiceDeferredFallbackReady(bool voiceBusy,
+                                                           bool voiceDoneKnown,
+                                                           bool guardReleaseKnown,
+                                                           uint32_t guardReleaseMs,
+                                                           uint32_t nowMs,
+                                                           uint32_t fallbackMs = 6000u) {
+    if (voiceDoneKnown) return true;
+    if (voiceBusy || !guardReleaseKnown) return false;
+    return static_cast<int32_t>(nowMs - guardReleaseMs) >= static_cast<int32_t>(fallbackMs);
+}

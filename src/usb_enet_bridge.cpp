@@ -1846,10 +1846,18 @@ static void EnetColdTickPassive() {
     const bool voiceBusy = (AmpJack_IsVoiceHooksBusy() != 0);
     const unsigned int voiceDone = AmpJack_GetVoiceHooksDoneAtMs();
     const bool voiceDoneKnown = (voiceDone != 0u && !voiceBusy);
+    const bool voiceFallback = !voiceDoneKnown && UsbEnetLogic_VoiceDeferredFallbackReady(
+        voiceBusy, voiceDoneKnown, g_enetGuardReleaseMs != 0,
+        static_cast<uint32_t>(g_enetGuardReleaseMs), static_cast<uint32_t>(nowCold), 6000u);
+    const bool effectiveVoiceReady = voiceDoneKnown || voiceFallback;
+    const uint32_t effectiveVoiceMs = voiceDoneKnown
+        ? static_cast<uint32_t>(voiceDone)
+        : static_cast<uint32_t>(g_enetGuardReleaseMs);
     const bool coldScanDone = (InterlockedCompareExchange(&g_enetColdScanDone, 0, 0) != 0);
 
     // [ENET-COLD]: una unica pasada pasiva tras boot guard + margen 1500 ms +
-    // hooks de voz cerrados + 2.5 s, y solo si USBD no entrego ya el adaptador.
+    // hooks de voz cerrados + 2.5 s (o fallback 6 s si un dash custom difiere voz),
+    // y solo si USBD no entrego ya el adaptador.
     // La exclusion con BT usa el unico propietario atomico NONE/BT/ENET
     // (UsbColdOwnerPolicy); una operacion de reenumeracion activa la pausa de 1.5 s.
     if (!UsbEnetLogic_ColdProbeAllowed(
@@ -1858,8 +1866,8 @@ static void EnetColdTickPassive() {
             static_cast<uint32_t>(g_enetGuardReleaseMs),
             static_cast<uint32_t>(nowCold),
             1500u,
-            voiceDoneKnown,
-            static_cast<uint32_t>(voiceDone),
+            effectiveVoiceReady,
+            effectiveVoiceMs,
             2500u,
             matchOrAddDelivered)) {
         return;

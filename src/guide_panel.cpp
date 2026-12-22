@@ -6,6 +6,7 @@
 #include "xbox_hooks.h"
 #include "xinput_virtual.h"
 #include "guide_open_policy.h"
+#include "lang.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +37,7 @@ namespace {
 // ---------------------------------------------------------------------------
 static const DWORD XUI_XM_NOTIFY          = 14;
 static const DWORD XUI_XM_SET_SHOWSTATE   = 18;
+static const DWORD XUI_XM_KEYDOWN         = 36;
 static const DWORD XUI_XN_PRESS           = 1;
 static const DWORD XUI_XN_SELCHANGED      = 4;
 static const DWORD XUI_XM_GET_CURSEL      = 2007;
@@ -43,6 +45,13 @@ static const DWORD XUI_XM_GET_SOURCE_TEXT = 2015;
 static const DWORD XUI_XM_SET_SOURCE_TEXT = 2016;
 static const DWORD XUI_XM_PRESS           = 2021;
 static const DWORD XUI_XM_ENTER_TAB       = 2032;
+
+struct XUIMessageInput_Min {
+    DWORD dwKeyCode;
+    WCHAR wch;
+    DWORD dwFlags;
+    BYTE  UserIndex;
+};
 
 struct XUIMessage_Min {
     DWORD  cbSize;
@@ -175,6 +184,135 @@ static void*         g_wmcListObj = NULL;
 static int           g_wmcItemIndex = -1;
 static int           g_wmcCurrentSel = -1;
 
+// Estado del deslizador visual en vivo de volumen (Sonido / Microfono).
+enum SliderMode {
+    SLIDER_NONE  = 0,
+    SLIDER_SOUND = 1,
+    SLIDER_MIC   = 2
+};
+static volatile LONG g_sliderMode         = SLIDER_NONE;
+static volatile LONG g_sliderBtVol        = 80;
+static volatile LONG g_sliderUsbVol       = 80;
+static volatile LONG g_sliderBtMuted      = 0;
+static volatile LONG g_sliderUsbMuted     = 0;
+static volatile LONG g_sliderMicVol       = 80;
+static volatile LONG g_sliderMicMuted     = 0;
+static volatile LONG g_sliderDirty        = 0;
+static volatile LONG g_sliderLastKeyMs    = 0;
+static void*         g_sliderBodyObj      = NULL;
+static bool          g_sliderLoggedCap    = false;
+static bool          g_sliderLoggedKey    = false;
+
+static void FormatSliderBody(wchar_t* out, size_t cap) {
+    if (!out || cap == 0u) return;
+    const LONG mode = InterlockedCompareExchange(&g_sliderMode, 0, 0);
+    if (mode == SLIDER_SOUND) {
+        const unsigned int btVol = static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderBtVol, 0, 0));
+        const unsigned int usbVol = static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderUsbVol, 0, 0));
+        const bool btMuted = (InterlockedCompareExchange(&g_sliderBtMuted, 0, 0) != 0);
+        const bool usbMuted = (InterlockedCompareExchange(&g_sliderUsbMuted, 0, 0) != 0);
+        wchar_t btBar[32];
+        wchar_t usbBar[32];
+        GuideVolumeBarPolicy::FormatBar(btVol, btBar, 32u);
+        GuideVolumeBarPolicy::FormatBar(usbVol, usbBar, 32u);
+        _snwprintf(out, cap - 1u,
+                   L"BT:  %s %u%% %s\nUSB: %s %u%% %s\n\n%s",
+                   btBar, btVol, btMuted ? LT(LT_GP_MUTE) : LT(LT_GP_ON),
+                   usbBar, usbVol, usbMuted ? LT(LT_GP_MUTE) : LT(LT_GP_ON),
+                   LT(LT_GP_SLIDER_HINT));
+        out[cap - 1u] = L'\0';
+    } else if (mode == SLIDER_MIC) {
+        const unsigned int micVol = static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderMicVol, 0, 0));
+        const bool micMuted = (InterlockedCompareExchange(&g_sliderMicMuted, 0, 0) != 0);
+        wchar_t micBar[32];
+        GuideVolumeBarPolicy::FormatBar(micVol, micBar, 32u);
+        _snwprintf(out, cap - 1u,
+                   L"%s: %u%% %s\n%s\n\n%s",
+                   LT(LT_GP_MIC), micVol, micMuted ? LT(LT_GP_MUTE) : LT(LT_GP_ON),
+                   micBar, LT(LT_GP_SLIDER_HINT));
+        out[cap - 1u] = L'\0';
+    } else {
+        out[0] = L'\0';
+    }
+}
+
+static bool IsSliderBarBodyText(LPCWSTR szText) {
+    if (!szText || !IsMemoryAddressValid(szText)) return false;
+    return wcschr(szText, L'[') != NULL && wcschr(szText, L']') != NULL && wcschr(szText, L'%') != NULL;
+}
+
+static bool HandleSliderKeyDown(XUIMessage_Min* pMessage) {
+    if (!pMessage || pMessage->dwMessage != XUI_XM_KEYDOWN ||
+        !pMessage->pvData || !IsMemoryAddressValid(pMessage->pvData)) {
+        return false;
+    }
+    const LONG mode = InterlockedCompareExchange(&g_sliderMode, 0, 0);
+    if (mode == SLIDER_NONE) return false;
+
+    const XUIMessageInput_Min* pIn = reinterpret_cast<const XUIMessageInput_Min*>(pMessage->pvData);
+    const int delta = GuideVolumeBarPolicy::KeyCodeToDelta(static_cast<uint32_t>(pIn->dwKeyCode));
+    if (delta == 0) return false;
+
+    const DWORD now = AnyLink_NowMs();
+    const DWORD prev = static_cast<DWORD>(InterlockedCompareExchange(&g_sliderLastKeyMs, 0, 0));
+    if (prev != 0u && (now - prev) < GUIDE_VOL_KEY_DEBOUNCE_MS) {
+        pMessage->bHandled = TRUE;
+        return true;
+    }
+    InterlockedExchange(&g_sliderLastKeyMs, static_cast<LONG>(now ? now : 1u));
+
+    unsigned int newPrimary = 0u;
+    if (mode == SLIDER_SOUND) {
+        const unsigned int bt = GuideVolumeBarPolicy::ApplyDelta(
+            static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderBtVol, 0, 0)), delta);
+        const unsigned int usb = GuideVolumeBarPolicy::ApplyDelta(
+            static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderUsbVol, 0, 0)), delta);
+        InterlockedExchange(&g_sliderBtVol, static_cast<LONG>(bt));
+        InterlockedExchange(&g_sliderUsbVol, static_cast<LONG>(usb));
+        newPrimary = bt;
+    } else if (mode == SLIDER_MIC) {
+        const unsigned int mic = GuideVolumeBarPolicy::ApplyDelta(
+            static_cast<unsigned int>(InterlockedCompareExchange(&g_sliderMicVol, 0, 0)), delta);
+        InterlockedExchange(&g_sliderMicVol, static_cast<LONG>(mic));
+        newPrimary = mic;
+    }
+    InterlockedExchange(&g_sliderDirty, 1);
+
+    if (!g_sliderLoggedKey) {
+        g_sliderLoggedKey = true;
+        LogInfo("[GUIDE] Barra de volumen activa: key=0x%04X delta=%d vol=%u%% obj=%p.",
+                static_cast<unsigned>(pIn->dwKeyCode), delta, newPrimary, g_sliderBodyObj);
+    }
+
+    if (g_sliderBodyObj != NULL &&
+        g_origAddr[H_XUI_SET_TEXT] != 0u &&
+        IsMemoryAddressValid(reinterpret_cast<void*>(g_origAddr[H_XUI_SET_TEXT]))) {
+        wchar_t liveBody[384];
+        FormatSliderBody(liveBody, sizeof(liveBody) / sizeof(liveBody[0]));
+        XuiTextElementSetText_t origSetText =
+            reinterpret_cast<XuiTextElementSetText_t>(g_origAddr[H_XUI_SET_TEXT]);
+        origSetText(g_sliderBodyObj, liveBody);
+    }
+
+    pMessage->bHandled = TRUE;
+    return true;
+}
+
+static void FlushPendingSliderVolume() {
+    if (InterlockedExchange(&g_sliderDirty, 0) == 0) return;
+    const LONG mode = InterlockedCompareExchange(&g_sliderMode, 0, 0);
+    if (mode == SLIDER_SOUND) {
+        const unsigned long bt = static_cast<unsigned long>(InterlockedCompareExchange(&g_sliderBtVol, 0, 0));
+        const unsigned long usb = static_cast<unsigned long>(InterlockedCompareExchange(&g_sliderUsbVol, 0, 0));
+        AnyLink360_SetVolume(bt);
+        AnyLink360_SetUsbAudioVolume(usb);
+    } else if (mode == SLIDER_MIC) {
+        const unsigned long mic = static_cast<unsigned long>(InterlockedCompareExchange(&g_sliderMicVol, 0, 0));
+        const unsigned long muted = (InterlockedCompareExchange(&g_sliderMicMuted, 0, 0) != 0) ? 1u : 0u;
+        AnyLink360_SetMicControl(mic, muted);
+    }
+}
+
 static bool ContainsCaseInsensitiveA(LPCSTR haystack, LPCSTR needle) {
     if (!haystack || !needle || !IsMemoryAddressValid(haystack)) return false;
     const size_t needleLen = strlen(needle);
@@ -221,7 +359,7 @@ static void MarkWmcActivity() {
 static bool HasRecentWmcActivity() {
     const DWORD last = static_cast<DWORD>(InterlockedCompareExchange(&g_lastWmcInterceptMs, 0, 0));
     if (last == 0u) return false;
-    return (AnyLink_NowMs() - last) < 8000u;
+    return (AnyLink_NowMs() - last) < 3000u;
 }
 
 static int GuideViaIdFromName(const char* via) {
@@ -751,7 +889,15 @@ static HRESULT Hook_XuiTextElementSetText(void* hObj, LPCWSTR szText) {
     LPCWSTR effectiveText = szText;
     if (InterlockedCompareExchange(&g_enabled, 0, 0) != 0) {
         __try {
-            if (IsWindowsMediaCenterText(szText)) {
+            if (InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) != 0 &&
+                InterlockedCompareExchange(&g_sliderMode, 0, 0) != SLIDER_NONE &&
+                hObj != NULL && IsSliderBarBodyText(szText)) {
+                g_sliderBodyObj = hObj;
+                if (!g_sliderLoggedCap) {
+                    g_sliderLoggedCap = true;
+                    LogInfo("[GUIDE] Texto de barra de volumen capturado (obj=%p).", hObj);
+                }
+            } else if (IsWindowsMediaCenterText(szText)) {
                 RememberWmcElement(hObj);
                 effectiveText = kReplacedLabel;
                 LogTextDetourOnce("XuiTextElementSetText@867", hObj, -1);
@@ -773,6 +919,23 @@ static HRESULT Hook_XuiSendMessage(void* hObj, XUIMessage_Min* pMessage) {
     bool shouldWalkOnShow = false;
     const bool enabled = (InterlockedCompareExchange(&g_enabled, 0, 0) != 0);
     const bool inOwnUi = (InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) != 0);
+    if (enabled && inOwnUi && InterlockedCompareExchange(&g_sliderMode, 0, 0) != SLIDER_NONE) {
+        __try {
+            if (pMessage && IsMemoryAddressValid(pMessage)) {
+                if (pMessage->dwMessage == XUI_XM_KEYDOWN && HandleSliderKeyDown(pMessage)) {
+                    return S_OK;
+                }
+                if (pMessage->dwMessage == XUI_XM_SET_SOURCE_TEXT &&
+                    pMessage->pvData && IsMemoryAddressValid(pMessage->pvData)) {
+                    XUIMessageSourceText_Min* pSrc = reinterpret_cast<XUIMessageSourceText_Min*>(pMessage->pvData);
+                    if (hObj != NULL && IsSliderBarBodyText(pSrc->szText)) {
+                        g_sliderBodyObj = hObj;
+                    }
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     if (enabled && !inOwnUi) {
         __try {
             if (pMessage && IsMemoryAddressValid(pMessage)) {
@@ -862,6 +1025,17 @@ static HRESULT Hook_XuiSendMessage(void* hObj, XUIMessage_Min* pMessage) {
 
 static HRESULT Hook_XuiBubbleMessage(void* hObj, XUIMessage_Min* pMessage) {
     if (InterlockedCompareExchange(&g_enabled, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) != 0 &&
+        InterlockedCompareExchange(&g_sliderMode, 0, 0) != SLIDER_NONE) {
+        __try {
+            if (pMessage && IsMemoryAddressValid(pMessage) &&
+                pMessage->dwMessage == XUI_XM_KEYDOWN && HandleSliderKeyDown(pMessage)) {
+                return S_OK;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    if (InterlockedCompareExchange(&g_enabled, 0, 0) != 0 &&
         InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) == 0) {
         __try {
             if (pMessage && IsMemoryAddressValid(pMessage)) {
@@ -898,10 +1072,13 @@ static HRESULT Hook_XuiBubbleMessage(void* hObj, XUIMessage_Min* pMessage) {
 
 static LONG Hook_XamLoaderLaunchTitleEx(LPCSTR szLaunchPath, LPCSTR szMountPath, LPCSTR szCmdLine, DWORD dwFlags) {
     __try {
+        const bool isWmc = IsWindowsMediaCenterPath(szLaunchPath) || IsWindowsMediaCenterPath(szCmdLine);
+        const bool hasExplicitOtherTitle = (szLaunchPath != NULL && IsMemoryAddressValid(szLaunchPath) &&
+                                            szLaunchPath[0] != '\0' && !isWmc);
         if (InterlockedCompareExchange(&g_enabled, 0, 0) != 0 &&
-            (IsWindowsMediaCenterPath(szLaunchPath) || IsWindowsMediaCenterPath(szCmdLine) ||
-             HasRecentWmcActivity() ||
-             InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) != 0)) {
+            (isWmc || (!hasExplicitOtherTitle &&
+                       (HasRecentWmcActivity() ||
+                        InterlockedCompareExchange(&g_inAnyLinkUi, 0, 0) != 0)))) {
             MarkWmcActivity();
             RequestOpenMenuVia("421");
             NotifyGuideLaunchAttempt();
@@ -1005,6 +1182,9 @@ static void UninstallHooks() {
     g_wmcListObj = NULL;
     g_wmcItemIndex = -1;
     g_wmcCurrentSel = -1;
+    InterlockedExchange(&g_sliderMode, SLIDER_NONE);
+    InterlockedExchange(&g_sliderDirty, 0);
+    g_sliderBodyObj = NULL;
     InterlockedExchange(&g_lastOpenTriggerMs, 0);
 }
 
@@ -1033,6 +1213,40 @@ static void CopyWide(wchar_t* dst, size_t cap, const wchar_t* src) {
         }
     }
     dst[n] = L'\0';
+}
+
+// Convierte texto UTF-8/ASCII (nombres de dispositivo y MAC del IPC, tipo char)
+// a UTF-16 para mostrarlo en el dialogo. Antes se pasaba un char* a un %s de
+// _snwprintf (que espera wchar_t*), lo que mostraba texto ilegible en el panel
+// Bluetooth. Solo BMP; secuencias invalidas o caracteres de control -> '?'.
+static void Utf8ToWideSafe(wchar_t* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0u) return;
+    size_t o = 0u;
+    if (src) {
+        const unsigned char* p = reinterpret_cast<const unsigned char*>(src);
+        while (*p != 0u && o + 1u < cap) {
+            unsigned long cp = 0xFFFDu;
+            unsigned len = 1u;
+            const unsigned char c = *p;
+            if (c < 0x80u) {
+                cp = c;
+            } else if ((c & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u) {
+                cp = ((c & 0x1Fu) << 6) | (p[1] & 0x3Fu);
+                len = 2u;
+            } else if ((c & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) {
+                cp = ((c & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+                len = 3u;
+            } else if ((c & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u &&
+                       (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
+                cp = 0xFFFDu; // fuera del BMP: no representable en un wchar_t
+                len = 4u;
+            }
+            if (cp < 0x20u || cp == 0xFFFDu || cp > 0xFFFFu) cp = L'?';
+            dst[o++] = static_cast<wchar_t>(cp);
+            p += len;
+        }
+    }
+    dst[o] = L'\0';
 }
 
 static const char* PanelRcName(int rc) {
@@ -1192,8 +1406,10 @@ static int ShowPanelDialog(const wchar_t* title, const wchar_t* text,
             LogPanelEnd("tiempo_agotado", kPanelTimeout, 0u, pendingMs, AnyLink_NowMs() - startMs);
             return kPanelTimeout;
         }
+        FlushPendingSliderVolume();
         Sleep(15);
     }
+    FlushPendingSliderVolume();
     const DWORD pendingMs = AnyLink_NowMs() - pendingStart;
     s_pending = false;
 
@@ -1228,7 +1444,7 @@ static bool RunBluetoothFlow() {
     memset(&st, 0, sizeof(st));
     if (!AnyLink360_GetStatus(&st)) {
         const wchar_t* onlyOk[1] = { L"OK" };
-        const int r0 = ShowPanelDialog(kTitle, L"Estado Bluetooth no disponible.", onlyOk, 1);
+        const int r0 = ShowPanelDialog(kTitle, LT(LT_GP_BT_UNAVAILABLE), onlyOk, 1);
         return r0 >= 0 || GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r0);
     }
 
@@ -1240,8 +1456,12 @@ static bool RunBluetoothFlow() {
         if (st.devices[i].isSaved != 0u) savedPos[savedCount++] = static_cast<int>(i);
     }
     if (savedCount <= 0) {
-        const wchar_t* onlyOk[1] = { L"OK" };
-        const int r0 = ShowPanelDialog(kTitle, L"No hay dispositivos guardados.", onlyOk, 1);
+        const wchar_t* buttons[2] = { LT(LT_GP_DISCONNECT_PADS), L"OK" };
+        const int r0 = ShowPanelDialog(kTitle, LT(LT_GP_NO_SAVED), buttons, 2);
+        if (r0 == 0) {
+            AnyLink360_DisconnectControllers();
+            return true;
+        }
         return r0 >= 0 || GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r0);
     }
     if (g_panelDevIndex < 0 || g_panelDevIndex >= savedCount) g_panelDevIndex = 0;
@@ -1259,21 +1479,30 @@ static bool RunBluetoothFlow() {
         if (g_panelDevIndex >= savedCount) g_panelDevIndex = 0;
         const AnyLinkIpcDevice& d = st.devices[savedPos[g_panelDevIndex]];
 
-        const wchar_t* buttons[2];
-        int btnCount = 1;
-        buttons[0] = (d.isConnected != 0u) ? L"Desconectar" : L"Conectar";
+        const wchar_t* buttons[3];
+        int btnCount = 0;
+        int switchBtn = -1;
+        int disconnectPadsBtn = -1;
+        buttons[btnCount++] = (d.isConnected != 0u) ? LT(LT_GP_DISCONNECT) : LT(LT_GP_CONNECT);
         if (savedCount > 1) {
-            buttons[1] = L"Cambiar";
-            btnCount = 2;
+            switchBtn = btnCount;
+            buttons[btnCount++] = LT(LT_GP_CHANGE);
         }
+        disconnectPadsBtn = btnCount;
+        buttons[btnCount++] = LT(LT_GP_DISCONNECT_PADS);
+
+        wchar_t wName[64];
+        wchar_t wMac[20];
+        Utf8ToWideSafe(wName, sizeof(wName) / sizeof(wName[0]), d.name[0] ? d.name : d.macStr);
+        Utf8ToWideSafe(wMac, sizeof(wMac) / sizeof(wMac[0]), d.macStr);
         wchar_t body[512];
         _snwprintf(body, 511,
-                   L"Dispositivo %d/%d\n%s\n%s\nEstado: %s\nTipo: %s",
+                   LT(LT_GP_DEVICE_FMT),
                    g_panelDevIndex + 1, savedCount,
-                   d.name[0] ? d.name : d.macStr,
-                   d.macStr,
-                   (d.isConnected != 0u) ? L"Conectado" : L"Desconectado",
-                   IsHidSavedDevice(d) ? L"HID" : L"Audio");
+                   wName,
+                   wMac,
+                   (d.isConnected != 0u) ? LT(LT_GP_CONNECTED) : LT(LT_GP_DISCONNECTED),
+                   IsHidSavedDevice(d) ? L"HID" : LT(LT_GP_TYPE_AUDIO));
         body[511] = L'\0';
 
         int r = ShowPanelDialog(kTitle, body, buttons, btnCount);
@@ -1289,9 +1518,13 @@ static bool RunBluetoothFlow() {
             }
             return true;
         }
-        if (r == 1) {
+        if (switchBtn >= 0 && r == switchBtn) {
             g_panelDevIndex = (g_panelDevIndex + 1) % savedCount;
             continue;
+        }
+        if (disconnectPadsBtn >= 0 && r == disconnectPadsBtn) {
+            AnyLink360_DisconnectControllers();
+            return true;
         }
         return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
@@ -1310,40 +1543,32 @@ static bool RunSoundFlow() {
         AnyLink360_GetStatus(&st);
         AnyLink360_GetUsbAudioStatus(&ust);
 
-        const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
-        wchar_t body[384];
-        _snwprintf(body, 383,
-                   L"BT:  %u%%  %s\nUSB: %u%%  %s",
-                   static_cast<unsigned>(st.volumePercent),
-                   st.muted ? L"MUTE" : L"ON",
-                   static_cast<unsigned>(ust.volumePercent),
-                   ust.muted ? L"MUTE" : L"ON");
-        body[383] = L'\0';
+        InterlockedExchange(&g_sliderBtVol, static_cast<LONG>(st.volumePercent));
+        InterlockedExchange(&g_sliderUsbVol, static_cast<LONG>(ust.volumePercent));
+        InterlockedExchange(&g_sliderBtMuted, st.muted ? 1 : 0);
+        InterlockedExchange(&g_sliderUsbMuted, ust.muted ? 1 : 0);
+        InterlockedExchange(&g_sliderDirty, 0);
+        InterlockedExchange(&g_sliderLastKeyMs, 0);
+        g_sliderBodyObj = NULL;
+        InterlockedExchange(&g_sliderMode, SLIDER_SOUND);
 
-        int r = ShowPanelDialog(L"Volumen de Sonido", body, buttons, 3);
+        const wchar_t* buttons[2] = { LT(LT_GP_MUTE), LT(LT_GP_DONE) };
+        wchar_t body[384];
+        FormatSliderBody(body, sizeof(body) / sizeof(body[0]));
+
+        int r = ShowPanelDialog(LT(LT_GP_VOL_TITLE), body, buttons, 2);
+        FlushPendingSliderVolume();
+        InterlockedExchange(&g_sliderMode, SLIDER_NONE);
+        g_sliderBodyObj = NULL;
+
         if (r == 0) {
-            unsigned int bt = static_cast<unsigned>(st.volumePercent);
-            unsigned int usb = static_cast<unsigned>(ust.volumePercent);
-            bt = (bt + 10u > 100u) ? 100u : (bt + 10u);
-            usb = (usb + 10u > 100u) ? 100u : (usb + 10u);
-            AnyLink360_SetVolume(static_cast<unsigned long>(bt));
-            AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
-            continue;
-        }
-        if (r == 1) {
-            unsigned int bt = static_cast<unsigned>(st.volumePercent);
-            unsigned int usb = static_cast<unsigned>(ust.volumePercent);
-            bt = (bt < 10u) ? 0u : (bt - 10u);
-            usb = (usb < 10u) ? 0u : (usb - 10u);
-            AnyLink360_SetVolume(static_cast<unsigned long>(bt));
-            AnyLink360_SetUsbAudioVolume(static_cast<unsigned long>(usb));
-            continue;
-        }
-        if (r == 2) {
             const bool muteAll = !(st.muted != 0u && ust.muted != 0u);
             AnyLink360_SetMute(muteAll ? 1u : 0u);
             AnyLink360_SetUsbAudioMute(muteAll ? 1u : 0u);
             continue;
+        }
+        if (r == 1) {
+            return true;
         }
         return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
@@ -1359,31 +1584,29 @@ static bool RunMicFlow() {
         memset(&st, 0, sizeof(st));
         AnyLink360_GetStatus(&st);
 
-        const wchar_t* buttons[3] = { L"Subir +10", L"Bajar -10", L"Mute" };
-        wchar_t body[256];
-        _snwprintf(body, 255,
-                   L"Micr\x00F3" L"fono: %u%%  %s",
-                   static_cast<unsigned>(st.micVolumePercent),
-                   st.micMuted ? L"MUTE" : L"ON");
-        body[255] = L'\0';
+        InterlockedExchange(&g_sliderMicVol, static_cast<LONG>(st.micVolumePercent));
+        InterlockedExchange(&g_sliderMicMuted, st.micMuted ? 1 : 0);
+        InterlockedExchange(&g_sliderDirty, 0);
+        InterlockedExchange(&g_sliderLastKeyMs, 0);
+        g_sliderBodyObj = NULL;
+        InterlockedExchange(&g_sliderMode, SLIDER_MIC);
 
-        int r = ShowPanelDialog(L"Micr\x00F3" L"fono", body, buttons, 3);
+        const wchar_t* buttons[2] = { LT(LT_GP_MUTE), LT(LT_GP_DONE) };
+        wchar_t body[384];
+        FormatSliderBody(body, sizeof(body) / sizeof(body[0]));
+
+        int r = ShowPanelDialog(LT(LT_GP_MIC), body, buttons, 2);
+        FlushPendingSliderVolume();
+        InterlockedExchange(&g_sliderMode, SLIDER_NONE);
+        g_sliderBodyObj = NULL;
+
         if (r == 0) {
-            unsigned int v = static_cast<unsigned>(st.micVolumePercent);
-            v = (v + 10u > 100u) ? 100u : (v + 10u);
-            AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
+            const unsigned long curMic = static_cast<unsigned long>(InterlockedCompareExchange(&g_sliderMicVol, 0, 0));
+            AnyLink360_SetMicControl(curMic, (st.micMuted != 0u) ? 0u : 1u);
             continue;
         }
         if (r == 1) {
-            unsigned int v = static_cast<unsigned>(st.micVolumePercent);
-            v = (v < 10u) ? 0u : (v - 10u);
-            AnyLink360_SetMicControl(static_cast<unsigned long>(v), st.micMuted ? 1u : 0u);
-            continue;
-        }
-        if (r == 2) {
-            AnyLink360_SetMicControl(static_cast<unsigned long>(st.micVolumePercent),
-                                     (st.micMuted != 0u) ? 0u : 1u);
-            continue;
+            return true;
         }
         return GuidePanelDialogRetryPolicy::ShouldReturnToMainPanel(r);
     }
@@ -1404,17 +1627,24 @@ static int RunPanelSession() {
         memset(&ust, 0, sizeof(ust));
         AnyLink360_GetUsbAudioStatus(&ust);
 
+        wchar_t muteSuffix[48];
+        if (st.micMuted) {
+            _snwprintf(muteSuffix, 47, L" (%s)", LT(LT_GP_MUTE));
+            muteSuffix[47] = L'\0';
+        } else {
+            muteSuffix[0] = L'\0';
+        }
         wchar_t body[512];
         _snwprintf(body, 511,
-                   L"BT: %s\nSonido: BT %u%% / USB %u%%\nMicr\x00F3" L"fono: %u%%%s",
-                   st.dongleConnected ? (st.connectedName[0] ? L"conectado" : L"listo") : L"sin adaptador",
+                   LT(LT_GP_MAIN_FMT),
+                   st.dongleConnected ? (st.connectedName[0] ? LT(LT_GP_ST_CONNECTED) : LT(LT_GP_ST_READY)) : LT(LT_GP_ST_NO_ADAPTER),
                    static_cast<unsigned>(st.volumePercent),
                    static_cast<unsigned>(ust.volumePercent),
                    static_cast<unsigned>(st.micVolumePercent),
-                   st.micMuted ? L" (MUTE)" : L"");
+                   muteSuffix);
         body[511] = L'\0';
 
-        const wchar_t* buttons[3] = { L"Bluetooth", L"Sonido", L"Micr\x00F3" L"fono" };
+        const wchar_t* buttons[3] = { L"Bluetooth", LT(LT_GP_SOUND), LT(LT_GP_MIC) };
         const int r = ShowPanelDialog(L"AnyLink 360", body, buttons, 3, true);
         if (firstDialog) {
             firstResult = r;
@@ -1583,6 +1813,12 @@ bool GuidePanel_Initialize() {
         g_wmcItemIndex = -1;
         g_wmcCurrentSel = -1;
         g_panelDevIndex = 0;
+        InterlockedExchange(&g_sliderMode, SLIDER_NONE);
+        InterlockedExchange(&g_sliderDirty, 0);
+        InterlockedExchange(&g_sliderLastKeyMs, 0);
+        g_sliderBodyObj = NULL;
+        g_sliderLoggedCap = false;
+        g_sliderLoggedKey = false;
         g_workerRunning = 0;
         g_thread = NULL;
         memset(g_hooks, 0, sizeof(g_hooks));

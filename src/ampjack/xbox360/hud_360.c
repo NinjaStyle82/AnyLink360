@@ -464,7 +464,7 @@ HOOK u32 XhSwapC(u32 cmd, const u32 *fetch, u32 fence_addr, const volatile u32 *
 		 u32 fence_val, u32 out_fb, u32 out_fmt, u32 out_cs)
 {
 	(void)cmd;
-	if (g_xh.enable >= 2 && !g_quiesced && info) {
+	if (g_xh.enable >= 2 && !g_quiesced && info && hook_readable((u32)info, 28)) {
 		u32 t = __sync_fetch_and_add(&g_rec_head, 1);
 		struct swap_rec *r = &g_rec[t & (RECS - 1)];
 
@@ -501,8 +501,10 @@ HOOK u32 XhSwapC(u32 cmd, const u32 *fetch, u32 fence_addr, const volatile u32 *
 			r->fetch[i] = 0;
 		r->info[0] = info[0];
 		if (r->info[0]) {
-			for (int i = 0; i < 6; i++)
-				r->fetch[i] = fetch[i];
+			if (r->copied & 1) {
+				for (int i = 0; i < 6; i++)
+					r->fetch[i] = r->sfetch[i];
+			}
 			r->info[1] = info[1];
 			r->info[2] = info[2];
 			if (r->info[2])

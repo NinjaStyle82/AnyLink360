@@ -55,6 +55,9 @@ static NTSTATUS g_UsbEnetInterruptLastCompletionStatus;
 static BOOL g_UsbEnetInterruptLastCompletionStatusValid;
 static NTSTATUS g_UsbEnetBulkRecvLastCompletionStatus;
 static BOOL g_UsbEnetBulkRecvLastCompletionStatusValid;
+static KDPC g_UsbEnetPipeResetDpc;
+static volatile LONG g_UsbEnetPipeResetMask;
+static volatile LONG g_UsbEnetRxRefillPending;
 
 static const DWORD UsbEnetUserAttachLogSlotCount = 4;
 
@@ -1791,8 +1794,91 @@ VOID __fastcall CUsbEnet::ResetTransportEndpoint(USBENET_TRANSPORT_PIPE Pipe) {
 	else if (Pipe == UsbEnetTransportInterrupt)
 		Endpoint = g_UsbEnetInterruptEndpoint;
 
+	if (GetCurrentProcessorNumber() != 2) {
+		SchedulePipeResetOnUsbCpu(1u << static_cast<DWORD>(Pipe), FALSE);
+		return;
+	}
+
 	if (ResetEndpoint != NULL && DeviceNode != NULL && Endpoint != NULL)
 		ResetEndpoint(DeviceNode, Endpoint, TRUE);
+}
+
+VOID __fastcall CUsbEnet::SchedulePipeResetOnUsbCpu(DWORD PipeMask, BOOL RefillReceive) {
+	if (PipeMask != 0) {
+		for (;;) {
+			LONG cur = InterlockedCompareExchange(&g_UsbEnetPipeResetMask, 0, 0);
+			LONG next = cur | static_cast<LONG>(PipeMask);
+			if (InterlockedCompareExchange(&g_UsbEnetPipeResetMask, next, cur) == cur)
+				break;
+		}
+	}
+	if (RefillReceive) {
+		InterlockedExchange(&g_UsbEnetRxRefillPending, 1);
+	}
+	KeInsertQueueDpc(&g_UsbEnetPipeResetDpc, NULL, NULL);
+}
+
+VOID __fastcall CUsbEnet::DpcPipeResetSwitchProcsRoutine(PKDPC Dpc, PVOID DeferredContext, PVOID SystemArgument1, PVOID SystemArgument2) {
+	UNREFERENCED_PARAMETER(Dpc);
+	UNREFERENCED_PARAMETER(SystemArgument1);
+	UNREFERENCED_PARAMETER(SystemArgument2);
+	CUsbEnet* Self = static_cast<CUsbEnet*>(DeferredContext);
+	if (Self == NULL)
+		return;
+
+	NicBaseTakeLockAtRaisedIrql(Self);
+	if (Self->DeviceAttached == 0 || (Self->Flags & (USBENET_STATE_RESETTING | USBENET_STATE_STOPPING)) != 0) {
+		InterlockedExchange(&g_UsbEnetPipeResetMask, 0);
+		InterlockedExchange(&g_UsbEnetRxRefillPending, 0);
+		TRAP_ASSERT(Self->PreviousIrql == 0xEE);
+		TRAP_THREAD(Self->LockOwnerThread);
+		NULL_OWNER_THREAD(Self);
+		KeReleaseSpinLockFromRaisedIrql(&Self->NicLock);
+		return;
+	}
+
+	const DWORD PendingMask = static_cast<DWORD>(InterlockedExchange(&g_UsbEnetPipeResetMask, 0));
+	BOOL NeedRefill = (InterlockedExchange(&g_UsbEnetRxRefillPending, 0) != 0);
+
+	if (PendingMask != 0) {
+		// Soltar NicLock antes de UsbdResetEndpoint (en CPU 2): si USBD completa
+		// sincronicamente transfers cancelados, sus callbacks pueden tomar NicLock
+		// en esta misma CPU sin deadlock recursivo (anillo rojo).
+		TRAP_ASSERT(Self->PreviousIrql == 0xEE);
+		TRAP_THREAD(Self->LockOwnerThread);
+		NULL_OWNER_THREAD(Self);
+		KeReleaseSpinLockFromRaisedIrql(&Self->NicLock);
+
+		for (DWORD Index = 0; Index < 3; ++Index) {
+			if ((PendingMask & (1u << Index)) == 0)
+				continue;
+			Self->ResetTransportEndpoint(static_cast<USBENET_TRANSPORT_PIPE>(Index));
+			UsbEnetNotePipeReset();
+		}
+
+		NicBaseTakeLockAtRaisedIrql(Self);
+		if (Self->DeviceAttached == 0 || (Self->Flags & (USBENET_STATE_RESETTING | USBENET_STATE_STOPPING)) != 0) {
+			TRAP_ASSERT(Self->PreviousIrql == 0xEE);
+			TRAP_THREAD(Self->LockOwnerThread);
+			NULL_OWNER_THREAD(Self);
+			KeReleaseSpinLockFromRaisedIrql(&Self->NicLock);
+			return;
+		}
+		if ((PendingMask & (1u << static_cast<DWORD>(UsbEnetTransportReceive))) != 0 &&
+		    (Self->Flags & ReceiveRunning) != 0) {
+			NeedRefill = TRUE;
+		}
+	}
+
+	if (NeedRefill && (Self->Flags & ReceiveRunning) != 0 &&
+	    Self->GetReceiveInFlightCount() < RECV_PACKET_COUNT) {
+		Self->SubmitReceive();
+	}
+
+	TRAP_ASSERT(Self->PreviousIrql == 0xEE);
+	TRAP_THREAD(Self->LockOwnerThread);
+	NULL_OWNER_THREAD(Self);
+	KeReleaseSpinLockFromRaisedIrql(&Self->NicLock);
 }
 
 VOID __fastcall CUsbEnet::ResetUsbDevice() {
@@ -1962,12 +2048,20 @@ VOID __fastcall CUsbEnet::BeginPowerDownAndClose() {
 	Flags |= USBENET_STATE_STOPPING;
 	Flags &= ~(ReceiveRunning | USBENET_STATE_LINK_STATE_UPDATE_PENDING);
 	NicBaseShutdown(this);
+	KeRemoveQueueDpc(&g_UsbEnetPipeResetDpc);
+	InterlockedExchange(&g_UsbEnetPipeResetMask, 0);
+	InterlockedExchange(&g_UsbEnetRxRefillPending, 0);
 	LinkState = NIC_LINK_STATE_NEGOTIATION_COMPLETE;
 
-	for (PLIST_ENTRY Entry = m_UserList.Flink; Entry != &m_UserList; Entry = Entry->Flink) {
+	CNicUser* Users[16];
+	DWORD UserCount = 0;
+	KIRQL UserListIrql = KfAcquireSpinLock(&m_UserListLock);
+	for (PLIST_ENTRY Entry = m_UserList.Flink; Entry != &m_UserList && UserCount < ARRAYSIZE(Users); Entry = Entry->Flink) {
 		PUSB_ENET_USER_ENTRY UserEntry = CONTAINING_RECORD(Entry, USB_ENET_USER_ENTRY, Link);
-		UserEntry->User->NotifyLinkStateChanged();
+		if (UserEntry->User != NULL)
+			Users[UserCount++] = UserEntry->User;
 	}
+	KfReleaseSpinLock(&m_UserListLock, UserListIrql);
 
 	DWORD CancelledReceiveCount = 0;
 	DWORD CancelledTransmitCount = 0;
@@ -1998,6 +2092,9 @@ VOID __fastcall CUsbEnet::BeginPowerDownAndClose() {
 	DbgPrint("[usbenet]: Power-down close started: RX inFlight=%u cancelled=%u TX pending=%u cancelled=%u flags=0x%08X.\n", RxInFlightCount, CancelledReceiveCount, PendingXmitCount, CancelledTransmitCount, Flags);
 
 	ContinueAsyncCloseAndDropLock();
+
+	for (DWORD Index = 0; Index < UserCount; ++Index)
+		Users[Index]->NotifyLinkStateChanged();
 }
 
 BOOL __fastcall CUsbEnet::IsPowerDownComplete() {
@@ -2025,6 +2122,9 @@ VOID __fastcall CUsbEnet::BeginRemove() {
 	Flags |= USBENET_STATE_STOPPING;
 
 	NicBaseShutdown(this);
+	KeRemoveQueueDpc(&g_UsbEnetPipeResetDpc);
+	InterlockedExchange(&g_UsbEnetPipeResetMask, 0);
+	InterlockedExchange(&g_UsbEnetRxRefillPending, 0);
 	if (KeRemoveQueueDpc(&ControlDpc))
 		CompleteControlTransfer();
 
@@ -2038,23 +2138,27 @@ VOID __fastcall CUsbEnet::BeginRemove() {
 
 	TRAP_THREAD(LockOwnerThread);
 
-	PLIST_ENTRY Entry = m_UserList.Flink;
-	while (Entry != &m_UserList) {
+	CNicUser* Users[16];
+	DWORD UserCount = 0;
+	KIRQL UserListIrql = KfAcquireSpinLock(&m_UserListLock);
+	for (PLIST_ENTRY Entry = m_UserList.Flink; Entry != &m_UserList && UserCount < ARRAYSIZE(Users); Entry = Entry->Flink) {
 		PUSB_ENET_USER_ENTRY UserEntry = CONTAINING_RECORD(Entry, USB_ENET_USER_ENTRY, Link);
-		CNicUser* User = UserEntry->User;
-		User->NotifyLinkStateChanged();
-		Entry = Entry->Flink;
+		if (UserEntry->User != NULL)
+			Users[UserCount++] = UserEntry->User;
 	}
+	KfReleaseSpinLock(&m_UserListLock, UserListIrql);
 
 	if (!(Flags & USBENET_STATE_RESETTING)) {
 		ContinueAsyncCloseAndDropLock();
-		return;
+	} else {
+		// Un fallo de Init ya pudo iniciar el cierre. Su completado continuara
+		// con STOPPING; no volver a enviar el mismo CloseRequest.
+		NULL_OWNER_THREAD(this);
+		KfReleaseSpinLock(&NicLock, PreviousIrql);
 	}
 
-	// Un fallo de Init ya pudo iniciar el cierre. Su completado continuara
-	// con STOPPING; no volver a enviar el mismo CloseRequest.
-	NULL_OWNER_THREAD(this);
-	KfReleaseSpinLock(&NicLock, PreviousIrql);
+	for (DWORD Index = 0; Index < UserCount; ++Index)
+		Users[Index]->NotifyLinkStateChanged();
 }
 
 VOID __fastcall CUsbEnet::DriverEntry() {
@@ -2636,6 +2740,10 @@ VOID __fastcall CUsbEnet::Init(PUSBD_DEVICE_NODE DeviceNode, const PUSB_ENDPOINT
 
 	KeInitializeDpc(&ControlDpc, (PKDEFERRED_ROUTINE)DpcControlSwitchProcsRoutine, this);
 	ControlDpc.TargetNumber = 3;
+	InterlockedExchange(&g_UsbEnetPipeResetMask, 0);
+	InterlockedExchange(&g_UsbEnetRxRefillPending, 0);
+	KeInitializeDpc(&g_UsbEnetPipeResetDpc, (PKDEFERRED_ROUTINE)DpcPipeResetSwitchProcsRoutine, this);
+	g_UsbEnetPipeResetDpc.TargetNumber = 3;
 
 	memset(&ControlRequest, 0, sizeof(ControlRequest));
 

@@ -7,6 +7,7 @@
 #include "ftp_server.h"
 #include "manager_update.h"
 #include "manager_firmware.h"
+#include "manager_installer.h"
 #include "manager_speedtest.h"
 #include "stb_image.h"
 #include "../src/hid_parse.h"
@@ -277,7 +278,8 @@ SCREEN_LAYOUTS = 11,
 SCREEN_EXCEPTIONS = 12,
 SCREEN_UPDATE = 13,
 SCREEN_FIRMWARE = 14,
-SCREEN_SPEEDTEST = 15
+SCREEN_SPEEDTEST = 15,
+SCREEN_INSTALLER = 16
 };
 
 static DWORD WithAlpha(DWORD col, DWORD a) {
@@ -920,12 +922,20 @@ public:
         m_toastText[0] = '\0';
         m_fwLocalDir[0] = '\0';
         m_fwPluginPath[0] = '\0';
+        m_instStep = 0;
+        m_instCursor = 0;
+        m_instFromFirstRun = false;
+        memset(&m_instOpts, 0, sizeof(m_instOpts));
+        m_instOpts.removeConflicts = true;
+        m_instOpts.installBtFirmware = true;
+        memset(&m_instEnv, 0, sizeof(m_instEnv));
     }
 
     void Run() {
         ManagerLog("[MANAGER] Run enter");
         AnyLinkUpdate_Init();
         AnyLinkFirmware_Init();
+        AnyLinkInstaller_Init();
         AnyLinkSpeedTest_Init();
         __try {
             char updateStartupMessage[320];
@@ -997,6 +1007,20 @@ public:
             SyncLocalFromStatus();
         } else {
             memset(&m_status, 0, sizeof(m_status));
+            __try {
+                int savedLang = -1;
+                const bool needFirstRun = AnyLinkInstaller_CheckFirstRunNeeded(false, &savedLang);
+                if (savedLang >= 0 && savedLang < ML_COUNT) {
+                    m_lang = savedLang;
+                    MSetLang(m_lang);
+                }
+                if (needFirstRun) {
+                    OpenInstallerWizard(true);
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                ManagerLog("[MANAGER] FirstRun check exception: 0x%08X",
+                           static_cast<unsigned>(GetExceptionCode()));
+            }
         }
 
         float ipcAccum = 0.0f;
@@ -1009,6 +1033,7 @@ public:
                        static_cast<unsigned>(GetExceptionCode()));
         }
         bool firstFrameLogged = false;
+        bool startupUpdateTriggered = false;
 
         while (m_running) {
             LARGE_INTEGER nowLi;
@@ -1060,6 +1085,14 @@ public:
             UpdateKbmWizard();
             UpdateAnimations(dt);
             Ftp_Poll();
+            // Lanzar comprobacion opcional de actualizacion DESPUES del primer frame
+            // y de Ftp_Init() (XNet/WSA listos) para no retrasar ni afectar el arranque.
+            if (firstFrameLogged && !startupUpdateTriggered && m_timeSec >= 1.5f) {
+                startupUpdateTriggered = true;
+                unsigned long plugVer = 0u;
+                if (m_attached) m_ipc.GetPluginReleaseVersion(plugVer);
+                AnyLinkInstaller_StartStartupUpdateCheck(m_attached, plugVer);
+            }
             if (AnyLinkUpdate_HasPendingLaunch()) {
                 AnyLinkUpdate_LaunchPending();
             }
@@ -1105,6 +1138,7 @@ public:
             "Usb0:\\launch.ini",
             "Hdd1:\\launch.ini",
             "Hdd:\\launch.ini",
+            "IntMu:\\launch.ini",
             "Usb1:\\launch.ini",
             "Usb2:\\launch.ini",
             "Usb3:\\launch.ini"
@@ -1163,11 +1197,18 @@ public:
         static const char* kDashPathsHdd[] = {
             "Hdd1:\\Aurora\\Aurora.xex",
             "Hdd:\\Aurora\\Aurora.xex",
+            "Hdd1:\\Omni360\\Omni360.xex",
+            "Hdd1:\\Omni360\\default.xex",
+            "Hdd1:\\Apps\\Omni360\\default.xex",
+            "Hdd1:\\Freestyle\\default.xex",
+            "Hdd1:\\FSD\\default.xex",
             "Hdd1:\\Aurora.xex",
             "Hdd:\\Aurora.xex",
             "Hdd1:\\Aurora 0.7b\\Aurora.xex",
             "Hdd:\\Aurora 0.7b\\Aurora.xex",
             "Usb0:\\Aurora\\Aurora.xex",
+            "Usb0:\\Omni360\\Omni360.xex",
+            "Usb0:\\Omni360\\default.xex",
             "Usb0:\\Aurora.xex",
             "Usb1:\\Aurora\\Aurora.xex",
             "Usb0:\\Apps\\Aurora\\Aurora.xex",
@@ -1178,13 +1219,14 @@ public:
             "Hdd1:\\Apps\\Aurora\\Aurora.xex",
             "Hdd:\\Apps\\Aurora\\Aurora.xex"
         };
-        // En ABadAvatar/XeUnshackle la Aurora que el usuario usa normalmente esta en
-        // el USB de arranque. Antes, si no se podia leer launch.ini, se lanzaba
-        // primero Hdd1:\Aurora\Aurora.xex: si existia otra copia ahi, Aurora abria
-        // su base de datos vacia y los juegos/apps "desaparecian" (solo se podian
-        // abrir desde el gestor de archivos). Preferir Usb0 en ese caso.
+        // En ABadAvatar/XeUnshackle el dashboard que el usuario usa normalmente esta en
+        // el USB de arranque. Preferir Usb0 en ese caso antes que Hdd1.
         static const char* kDashPathsUsb[] = {
             "Usb0:\\Aurora\\Aurora.xex",
+            "Usb0:\\Omni360\\Omni360.xex",
+            "Usb0:\\Omni360\\default.xex",
+            "Usb0:\\Apps\\Omni360\\default.xex",
+            "Usb0:\\Freestyle\\default.xex",
             "Usb0:\\Aurora.xex",
             "Usb0:\\Aurora 0.7b\\Aurora.xex",
             "Usb0:\\Aurora 0.7b.2\\Aurora.xex",
@@ -1195,6 +1237,8 @@ public:
             "Usb:\\Apps\\Aurora\\Aurora.xex",
             "Hdd1:\\Aurora\\Aurora.xex",
             "Hdd:\\Aurora\\Aurora.xex",
+            "Hdd1:\\Omni360\\Omni360.xex",
+            "Hdd1:\\Omni360\\default.xex",
             "Hdd1:\\Apps\\Aurora\\Aurora.xex",
             "Hdd:\\Apps\\Aurora\\Aurora.xex",
             "Hdd1:\\AuroraLaunch\\Aurora.xex",
@@ -1358,7 +1402,7 @@ private:
     enum CfgItemId {
         CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
         CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED, CFG_DS4_AUDIO,
-        CFG_USB_ETH, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT, CFG_ITEM_COUNT
+        CFG_USB_ETH, CFG_FACTORY, CFG_INSTALLER, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT, CFG_ITEM_COUNT
     };
 
     const char* Localized(const char* es, const char* en) const {
@@ -1526,22 +1570,22 @@ private:
         return (i < 8) ? kSimple[i] : CTRL_DISCONNECT;
     }
 
-    int CfgItemCount() const { return m_advancedMode ? 15 : 11; }
+    int CfgItemCount() const { return m_advancedMode ? 16 : 12; }
 
     CfgItemId CfgItemAt(int i) const {
-        static const CfgItemId kFull[15] = {
-            CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
+        static const CfgItemId kFull[16] = {
+            CFG_INSTALLER, CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
             CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE,
             CFG_ADVANCED, CFG_DS4_AUDIO, CFG_USB_ETH, CFG_FACTORY,
             CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
-        static const CfgItemId kSimple[11] = {
-            CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED,
+        static const CfgItemId kSimple[12] = {
+            CFG_INSTALLER, CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED,
             CFG_USB_ETH, CFG_SAVE, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
         if (i < 0) i = 0;
-        if (m_advancedMode) return (i < 15) ? kFull[i] : CFG_EXIT;
-        return (i < 11) ? kSimple[i] : CFG_EXIT;
+        if (m_advancedMode) return (i < 16) ? kFull[i] : CFG_EXIT;
+        return (i < 12) ? kSimple[i] : CFG_EXIT;
     }
 
     void ClampModeCursors() {
@@ -1848,6 +1892,48 @@ private:
         }
     }
 
+    unsigned long ActivePluginVariantForInstaller() {
+        unsigned long v = 0u;
+        if (m_attached) m_ipc.GetPluginBuildVariant(v);
+        return v;
+    }
+
+    void OpenInstallerWizard(bool fromFirstRun, bool startAtSlotsOnline = false) {
+        if (AnyLinkFirmware_IsBusy() || AnyLinkUpdate_IsBusy() || AnyLinkSpeedTest_IsBusy()) {
+            ShowToast("Wait for the current operation to finish.");
+            return;
+        }
+        const unsigned long activeVar = ActivePluginVariantForInstaller();
+        bool highConf = false;
+        const int detectedHack = AnyLinkInstaller_DetectHack(activeVar, &highConf);
+
+        m_instFromFirstRun = fromFirstRun;
+        m_instOpts.lang = m_lang;
+        m_instOpts.hackType = detectedHack;
+        m_instOpts.driveMode = ANYLINK_DRIVE_HDD1;
+        m_instOpts.pluginSlot = 0;
+        m_instOpts.removeConflicts = true;
+        m_instOpts.installBtFirmware = true;
+        m_instOpts.enableUsbEth = (m_usbEnetStatus.configured != 0u);
+        AnyLinkInstaller_ScanEnvironment(m_instOpts.hackType, m_instOpts.driveMode, activeVar, m_instEnv);
+        if (!m_instEnv.hddAvailable && m_instEnv.usbAvailable) {
+            m_instOpts.driveMode = ANYLINK_DRIVE_USB0;
+            AnyLinkInstaller_ScanEnvironment(m_instOpts.hackType, m_instOpts.driveMode, activeVar, m_instEnv);
+        }
+        if (startAtSlotsOnline) {
+            m_instOpts.sourceMode = ANYLINK_SRC_ONLINE;
+            m_instStep = 3;
+            m_instCursor = 2; // foco directo en Comenzar Instalacion
+        } else {
+            m_instOpts.sourceMode = (m_instEnv.localRghFound || m_instEnv.localXeFound || m_instEnv.localPpFound)
+                ? ANYLINK_SRC_LOCAL : ANYLINK_SRC_ONLINE;
+            m_instStep = 0;
+            m_instCursor = m_lang;
+        }
+        m_screen = SCREEN_INSTALLER;
+        m_lastSubScreen = SCREEN_INSTALLER;
+    }
+
     void StartUpdateFromUi() {
         if (AnyLinkFirmware_IsBusy() || AnyLinkSpeedTest_IsBusy()) {
             ShowToast("Espera a que termine la operacion actual.");
@@ -1931,7 +2017,33 @@ private:
         m_lastSubScreen = SCREEN_FIRMWARE;
     }
 
+    bool IsStartupUpdateModalVisible() const {
+        if (m_screen == SCREEN_INSTALLER || m_screen == SCREEN_UPDATE ||
+            m_screen == SCREEN_FIRMWARE || m_screen == SCREEN_TESTER ||
+            m_screen == SCREEN_REMAP || m_screen == SCREEN_KBM) {
+            return false;
+        }
+        AnyLinkStartupUpdateInfo info;
+        AnyLinkInstaller_GetStartupUpdate(info);
+        return (info.state == ANYLINK_STARTUP_UPD_AVAILABLE && !info.dismissed);
+    }
+
     void HandleInput(const InputState& in) {
+        // Modal opcional de actualizacion disponible al inicio: [A] instalar, [B] omitir.
+        if (IsStartupUpdateModalVisible()) {
+            if (in.pressA) {
+                m_uiAudio.PlayClick();
+                AnyLinkInstaller_DismissStartupUpdate();
+                OpenInstallerWizard(false, true);
+                return;
+            }
+            if (in.pressB) {
+                m_uiAudio.PlayBack();
+                AnyLinkInstaller_DismissStartupUpdate();
+                return;
+            }
+            return;
+        }
         // Complete navigation lockout during Remap Wizard or single-button capture:
         // NO button (A, B, X, Y, D-Pad, LB/RB, sticks) may move menus or exit.
         // Safe exit during Wizard is START+BACK held 2.0s (handled in UpdateAnimations).
@@ -1987,6 +2099,173 @@ private:
                 if (AnyLinkSpeedTest_Start()) m_uiAudio.PlayClick();
                 else ShowToast(Localized("Espera a que termine la operacion actual.",
                                          "Wait for the current operation to finish."));
+            }
+            return;
+        }
+        if (m_screen == SCREEN_INSTALLER) {
+            if (m_instStep == 4) {
+                if (!AnyLinkInstaller_IsBusy()) {
+                    AnyLinkInstallerSnapshot st;
+                    AnyLinkInstaller_GetSnapshot(st);
+                    if (st.state == ANYLINK_INSTALL_DONE_REBOOT) {
+                        if (in.pressA) {
+                            m_uiAudio.PlayClick();
+                            AnyLinkInstaller_RebootConsole();
+                            return;
+                        }
+                        if (in.pressB) {
+                            m_uiAudio.PlayBack();
+                            m_screen = m_instFromFirstRun ? SCREEN_HUB : SCREEN_CONFIG;
+                            m_lastSubScreen = m_screen;
+                            return;
+                        }
+                    } else {
+                        if (in.pressA) {
+                            m_uiAudio.PlayClick();
+                            AnyLinkInstaller_Start(m_instOpts);
+                            return;
+                        }
+                        if (in.pressB) {
+                            m_uiAudio.PlayBack();
+                            m_instStep = 3;
+                            m_instCursor = 2;
+                            return;
+                        }
+                    }
+                }
+                return;
+            }
+            if (in.up || in.down || in.left || in.right) m_uiAudio.PlayMove();
+            if (m_instStep == 0) {
+                // Paso 1/5: Seleccion de idioma en vivo
+                if (in.up) {
+                    m_instCursor = (m_instCursor + ML_COUNT - 1) % ML_COUNT;
+                    m_lang = m_instCursor;
+                    m_instOpts.lang = m_lang;
+                    MSetLang(m_lang);
+                } else if (in.down) {
+                    m_instCursor = (m_instCursor + 1) % ML_COUNT;
+                    m_lang = m_instCursor;
+                    m_instOpts.lang = m_lang;
+                    MSetLang(m_lang);
+                } else if (in.pressA) {
+                    m_uiAudio.PlayClick();
+                    m_lang = m_instCursor;
+                    m_instOpts.lang = m_lang;
+                    MSetLang(m_lang);
+                    if (m_attached) {
+                        m_ipc.SetLanguage(static_cast<unsigned long>(m_lang));
+                        m_ipc.SaveConfig();
+                    } else {
+                        AnyLinkInstaller_SaveConfigPrefs(m_lang, false, -1, NULL);
+                    }
+                    m_instStep = 1;
+                    m_instCursor = m_instOpts.hackType;
+                } else if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    if (m_instFromFirstRun) {
+                        AnyLinkInstaller_SaveConfigPrefs(m_lang, true, -1, NULL);
+                        m_screen = SCREEN_HUB;
+                        m_lastSubScreen = SCREEN_HUB;
+                    } else {
+                        m_screen = SCREEN_CONFIG;
+                        m_lastSubScreen = SCREEN_CONFIG;
+                    }
+                }
+                return;
+            }
+            if (m_instStep == 1) {
+                // Paso 2/5: Tipo de consola / hack
+                if (in.up)   m_instCursor = (m_instCursor + 2) % 3;
+                if (in.down) m_instCursor = (m_instCursor + 1) % 3;
+                if (in.pressA) {
+                    m_uiAudio.PlayClick();
+                    m_instOpts.hackType = m_instCursor;
+                    AnyLinkInstaller_ScanEnvironment(m_instOpts.hackType, m_instOpts.driveMode,
+                                                     ActivePluginVariantForInstaller(), m_instEnv);
+                    const bool hasLocal = (m_instOpts.hackType == ANYLINK_HACK_RGH && m_instEnv.localRghFound) ||
+                                          (m_instOpts.hackType == ANYLINK_HACK_ABADAVATAR && m_instEnv.localXeFound) ||
+                                          (m_instOpts.hackType == ANYLINK_HACK_PEERPRESSURE && m_instEnv.localPpFound);
+                    m_instOpts.sourceMode = hasLocal ? ANYLINK_SRC_LOCAL : ANYLINK_SRC_ONLINE;
+                    m_instStep = 2;
+                    m_instCursor = 0;
+                } else if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    m_instStep = 0;
+                    m_instCursor = m_lang;
+                }
+                return;
+            }
+            if (m_instStep == 2) {
+                // Paso 3/5: Origen, unidad, firmwares BT, USB Ethernet, Siguiente
+                if (in.up)   m_instCursor = (m_instCursor + 4) % 5;
+                if (in.down) m_instCursor = (m_instCursor + 1) % 5;
+                if (in.left || in.right || in.pressA) {
+                    if (m_instCursor == 0) {
+                        m_instOpts.sourceMode = (m_instOpts.sourceMode == ANYLINK_SRC_ONLINE)
+                            ? ANYLINK_SRC_LOCAL : ANYLINK_SRC_ONLINE;
+                        m_uiAudio.PlayClick();
+                    } else if (m_instCursor == 1) {
+                        m_instOpts.driveMode = (m_instOpts.driveMode == ANYLINK_DRIVE_HDD1)
+                            ? ANYLINK_DRIVE_USB0 : ANYLINK_DRIVE_HDD1;
+                        m_uiAudio.PlayClick();
+                    } else if (m_instCursor == 2) {
+                        m_instOpts.installBtFirmware = !m_instOpts.installBtFirmware;
+                        m_uiAudio.PlayClick();
+                    } else if (m_instCursor == 3) {
+                        m_instOpts.enableUsbEth = !m_instOpts.enableUsbEth;
+                        m_uiAudio.PlayClick();
+                    } else if (m_instCursor == 4 && in.pressA) {
+                        m_uiAudio.PlayClick();
+                        AnyLinkInstaller_ScanEnvironment(m_instOpts.hackType, m_instOpts.driveMode,
+                                                         ActivePluginVariantForInstaller(), m_instEnv);
+                        m_instStep = 3;
+                        m_instCursor = 2; // foco directo en Comenzar Instalacion
+                    }
+                } else if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    m_instStep = 1;
+                    m_instCursor = m_instOpts.hackType;
+                }
+                return;
+            }
+            if (m_instStep == 3) {
+                // Paso 4/5: Slots DashLaunch / pploader y lanzar instalacion
+                const int rows = 3;
+                if (in.up)   m_instCursor = (m_instCursor + rows - 1) % rows;
+                if (in.down) m_instCursor = (m_instCursor + 1) % rows;
+                if (m_instCursor == 0 && (in.left || in.right || in.pressA)) {
+                    const int dir = in.left ? -1 : 1;
+                    m_instOpts.pluginSlot = (m_instOpts.pluginSlot + dir + 6) % 6;
+                    m_uiAudio.PlayClick();
+                } else if (m_instCursor == 1 && (in.left || in.right || in.pressA)) {
+                    m_instOpts.removeConflicts = !m_instOpts.removeConflicts;
+                    m_uiAudio.PlayClick();
+                } else if (m_instCursor == 2 && in.pressA) {
+                    m_uiAudio.PlayClick();
+                    m_instOpts.lang = m_lang;
+                    if (AnyLinkInstaller_Start(m_instOpts)) {
+                        m_instStep = 4;
+                    }
+                } else if (in.pressX && m_instEnv.totalConflicts > 0) {
+                    m_uiAudio.PlayClick();
+                    int removed = 0;
+                    char cleanedIni[260];
+                    if (AnyLinkInstaller_CleanConflictsOnly(m_instOpts.hackType, m_instOpts.driveMode,
+                                                            &removed, cleanedIni, sizeof(cleanedIni))) {
+                        AnyLinkInstaller_ScanEnvironment(m_instOpts.hackType, m_instOpts.driveMode,
+                                                         ActivePluginVariantForInstaller(), m_instEnv);
+                        char msg[128];
+                        _snprintf(msg, sizeof(msg) - 1u, "%s (%d)", MText(MT_TOAST_SAVED), removed);
+                        msg[sizeof(msg) - 1u] = '\0';
+                        ShowToast(msg);
+                    }
+                } else if (in.pressB) {
+                    m_uiAudio.PlayBack();
+                    m_instStep = 2;
+                    m_instCursor = 4;
+                }
+                return;
             }
             return;
         }
@@ -2095,9 +2374,14 @@ private:
         }
 
         if (!m_attached && m_screen != SCREEN_CONFIG && m_screen != SCREEN_UPDATE &&
-            m_screen != SCREEN_FIRMWARE && m_screen != SCREEN_SPEEDTEST) {
-            // Sin plugin el Manager sigue siendo usable para reintentar o
-            // salir; antes B no hacia nada y parecia colgado.
+            m_screen != SCREEN_FIRMWARE && m_screen != SCREEN_SPEEDTEST && m_screen != SCREEN_INSTALLER) {
+            // Sin plugin el Manager sigue siendo usable para reintentar, abrir
+            // el instalador integrado ([Y]) o salir; antes B no hacia nada.
+            if (in.pressY) {
+                m_uiAudio.PlayClick();
+                OpenInstallerWizard(false);
+                return;
+            }
             if (in.pressB) {
                 if (m_screen != SCREEN_HUB) {
                     m_screen = SCREEN_HUB;
@@ -2600,6 +2884,8 @@ private:
                 } else {
                     ShowToast(MText(MT_TOAST_PLUGIN_MISSING));
                 }
+            } else if (item == CFG_INSTALLER && in.pressA) {
+                OpenInstallerWizard(false);
             } else if (item == CFG_UPDATE && in.pressA) {
                 StartUpdateFromUi();
             } else if (item == CFG_FIRMWARE && in.pressA) {
@@ -3094,7 +3380,9 @@ private:
         const float u     = m_renderer.GetUiScale();
         const bool  is4x3 = m_renderer.Is4x3();
 
-        // Dos columnas adaptables reales: en 4:3 columna izquierda 28% / derecha 69.5%; en 16:9 33% / 64.5%
+        // Dos columnas adaptables reales: en 4:3 columna izquierda 28% / derecha 69.5%; en 16:9 33% / 64.5%.
+        // El asistente de instalacion usa el ancho completo seguro para ser 100% legible en 480p 4:3, 720p y 1080p.
+        const bool fullWidthSub = (activeSub == SCREEN_INSTALLER);
         float leftFrac = is4x3 ? 0.28f : 0.33f;
         float gapW     = safeW * 0.025f;
         float leftColW = safeW * leftFrac;
@@ -3102,11 +3390,12 @@ private:
         float leftCenterX = safeL + leftColW * 0.5f;
 
         float contentH = safeH - 54.0f * u;
-        float px = safeL + leftColW + gapW + (1.0f - alpha) * (95.0f * u);
+        float px = (fullWidthSub ? safeL : (safeL + leftColW + gapW)) + (1.0f - alpha) * (95.0f * u);
         float py = safeT;
-        float pw = rightColW;
+        float pw = fullWidthSub ? safeW : rightColW;
         float ph = contentH;
 
+        if (!fullWidthSub) {
         // Icono 3D animado centrado exactamente en la columna izquierda
         m_renderer.SetPerspective3D(0.75f, m_renderer.GetAspect(), 0.1f, 30.0f, 0.0f, 0.0f, -6.5f, 0.0f, 0.0f, 0.0f);
         m_renderer.SetBlendAdditive();
@@ -3170,6 +3459,10 @@ private:
                                m_attached ? D3DCOLOR_ARGB(255, 130, 255, 120) : D3DCOLOR_ARGB(255, 255, 140, 120), line1);
         m_renderer.DrawTextTruncated(safeL + 12.0f * u, capY + 48.0f * u, leftColW - 24.0f * u, capTextScale * 0.92f, g_colTextLight, line2);
         m_renderer.DrawTextTruncated(safeL + 12.0f * u, capY + 78.0f * u, leftColW - 24.0f * u, capTextScale * 0.92f, g_colTextDim, line3);
+        } else {
+            m_renderer.SetOrtho2D();
+            m_renderer.SetBlendAlpha();
+        }
 
         // Panel derecho estilo SETTINGS Xbox Clásica
         m_renderer.DrawBeveledPanel(px, py, pw, ph, 22.0f * u, 22.0f * u,
@@ -3190,6 +3483,7 @@ private:
         else if (activeSub == SCREEN_UPDATE)    title = "ACTUALIZAR";
         else if (activeSub == SCREEN_FIRMWARE)  title = "FIRMWARE";
         else if (activeSub == SCREEN_SPEEDTEST) title = Localized("TEST DE VELOCIDAD", "SPEED TEST");
+        else if (activeSub == SCREEN_INSTALLER) title = MText(MT_INST_TITLE);
 
         float hdrScale = ClampF(2.75f * u, 1.45f, 3.8f);
         float hdrY = py + 18.0f * u;
@@ -3203,7 +3497,8 @@ private:
 
         if (!m_attached && activeSub != SCREEN_TESTER &&
             activeSub != SCREEN_CONFIG && activeSub != SCREEN_UPDATE &&
-            activeSub != SCREEN_FIRMWARE && activeSub != SCREEN_SPEEDTEST) {
+            activeSub != SCREEN_FIRMWARE && activeSub != SCREEN_SPEEDTEST &&
+            activeSub != SCREEN_INSTALLER) {
             float msgScale = ClampF(1.75f * u, 0.95f, 2.3f);
             float msgMaxW = pw - 56.0f * u;
             m_renderer.DrawBeveledPanel(px + 24.0f * u, py + 95.0f * u, pw - 48.0f * u, 128.0f * u,
@@ -3244,6 +3539,8 @@ private:
             RenderSubFirmware(px, py, pw, ph);
         } else if (activeSub == SCREEN_SPEEDTEST) {
             RenderSubSpeedTest(px, py, pw, ph);
+        } else if (activeSub == SCREEN_INSTALLER) {
+            RenderSubInstaller(px, py, pw, ph);
         } else {
             RenderSubConfig(px, py, pw, ph);
         }
@@ -3252,10 +3549,15 @@ private:
         float footerY = safeT + safeH - 18.0f * u;
         if (activeSub != SCREEN_TESTER &&
             !(activeSub == SCREEN_UPDATE && AnyLinkUpdate_IsBusy()) &&
-            !(activeSub == SCREEN_FIRMWARE && AnyLinkFirmware_IsBusy())) {
+            !(activeSub == SCREEN_FIRMWARE && AnyLinkFirmware_IsBusy()) &&
+            !(activeSub == SCREEN_INSTALLER && AnyLinkInstaller_IsBusy())) {
             const char* backLabel = MText(MT_PROMPT_BACK);
             if (activeSub == SCREEN_SPEEDTEST && AnyLinkSpeedTest_IsBusy())
                 backLabel = Localized("CANCELAR", "CANCEL");
+            else if (activeSub == SCREEN_INSTALLER && m_instStep == 0 && m_instFromFirstRun)
+                backLabel = MText(MT_INST_SKIP);
+            else if (activeSub == SCREEN_INSTALLER && m_instStep == 4)
+                backLabel = MText(MT_INST_OPEN_MGR);
             m_renderer.DrawButtonPrompt(safeL + 16.0f * u, footerY, 'B', D3DCOLOR_ARGB(255, 215, 52, 42), backLabel, u);
         }
         float promptRight = safeL + safeW;
@@ -3308,6 +3610,27 @@ private:
                                 retry ? Localized("REPETIR", "RETRY")
                                       : Localized("INICIAR", "START"), u);
             }
+        } else if (activeSub == SCREEN_INSTALLER) {
+            if (!AnyLinkInstaller_IsBusy()) {
+                if (m_instStep == 4) {
+                    AnyLinkInstallerSnapshot st;
+                    AnyLinkInstaller_GetSnapshot(st);
+                    DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48),
+                                    st.state == ANYLINK_INSTALL_DONE_REBOOT
+                                        ? MText(MT_INST_REBOOT)
+                                        : MText(MT_INST_RETRY), u);
+                } else {
+                    DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48),
+                                    MText(MT_PROMPT_SELECT), u);
+                    if (m_instStep == 3 && m_instEnv.totalConflicts > 0) {
+                        DrawPromptRight(promptRight, footerY, 'X', D3DCOLOR_ARGB(255, 45, 130, 230),
+                                        MText(MT_INST_RM_CONFLICTS), u);
+                    }
+                }
+            }
+        } else if (!m_attached && activeSub != SCREEN_CONFIG && activeSub != SCREEN_TESTER) {
+            DrawPromptRight(promptRight, footerY, 'Y', D3DCOLOR_ARGB(255, 225, 190, 38),
+                            MText(MT_INST_MENU_ITEM), u);
         } else if (activeSub != SCREEN_TESTER && m_attached) {
             DrawPromptRight(promptRight, footerY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48), MText(MT_PROMPT_SELECT), u);
         }
@@ -3998,6 +4321,272 @@ private:
         m_renderer.DrawTextTruncated(tx, y, tw, scale * 0.88f, g_colTextDim, l6);
     }
 
+    void RenderSubInstaller(float px, float py, float pw, float ph) {
+        const float u = m_renderer.GetUiScale();
+        const float padX = ClampF(16.0f * u, 10.0f, 24.0f);
+        const float boxX = px + padX;
+        const float boxW = pw - 2.0f * padX;
+        const float topY = py + ClampF(62.0f * u, 40.0f, 76.0f);
+        // Escalas minimas legibles incluso en 640x480 4:3 (u=0.50).
+        const float titleSc = ClampF(1.85f * u, 1.15f, 2.35f);
+        const float bodySc  = ClampF(1.60f * u, 1.05f, 2.05f);
+        const float minSc   = ClampF(1.15f * u, 0.88f, 1.50f);
+
+        const char* stepTitle = MText(MT_INST_STEP_LANG);
+        if (m_instStep == 1) stepTitle = MText(MT_INST_STEP_HACK);
+        else if (m_instStep == 2) stepTitle = MText(MT_INST_STEP_OPTS);
+        else if (m_instStep == 3) stepTitle = MText(MT_INST_STEP_SLOTS);
+        else if (m_instStep == 4) stepTitle = MText(MT_INST_STEP_RUN);
+
+        m_renderer.DrawTextFitted(boxX + 4.0f * u, topY, boxW - 8.0f * u,
+                                  titleSc, minSc, g_colLimeTop, stepTitle);
+
+        const float stepHdrH = ClampF(30.0f * u, 20.0f, 38.0f);
+        const float bodyY = topY + stepHdrH;
+        const float bodyH = (py + ph - ClampF(14.0f * u, 8.0f, 18.0f)) - bodyY;
+
+        if (m_instStep == 0) {
+            const float hintH = ClampF(26.0f * u, 18.0f, 32.0f);
+            m_renderer.DrawTextFitted(boxX + 4.0f * u, bodyY, boxW - 8.0f * u,
+                                      bodySc * 0.92f, minSc, g_colTextDim, MText(MT_INST_LANG_HINT));
+            const float rTop = bodyY + hintH;
+            const float availH = bodyH - hintH;
+            const float rStep = availH / static_cast<float>(ML_COUNT);
+            const float rH = rStep * 0.84f;
+            for (int i = 0; i < ML_COUNT; ++i) {
+                char badge[24];
+                _snprintf(badge, sizeof(badge) - 1u, "[%s]", MLangCode(i));
+                badge[sizeof(badge) - 1u] = '\0';
+                DrawMenuRow(boxX, rTop + rStep * static_cast<float>(i), boxW, rH,
+                            MLangName(i), badge, m_instCursor == i, m_instCursor == i ? 1.0f : 0.0f);
+            }
+        } else if (m_instStep == 1) {
+            const char* labels[3] = {
+                MText(MT_INST_HACK_RGH),
+                MText(MT_INST_HACK_XE),
+                MText(MT_INST_HACK_PP)
+            };
+            const char* defaultBadges[3] = { "RGH/JTAG", "Usb0:", "pploader" };
+            const float listH = bodyH * 0.58f;
+            const float rStep = listH / 3.0f;
+            const float rH = rStep * 0.82f;
+            for (int i = 0; i < 3; ++i) {
+                char badge[64];
+                if (m_instEnv.detectedHackConfident && m_instEnv.detectedHack == i) {
+                    _snprintf(badge, sizeof(badge) - 1u, "[%s]", MText(MT_INST_DETECTED_TAG));
+                } else {
+                    _snprintf(badge, sizeof(badge) - 1u, "%s", defaultBadges[i]);
+                }
+                badge[sizeof(badge) - 1u] = '\0';
+                DrawMenuRow(boxX, bodyY + rStep * static_cast<float>(i), boxW, rH,
+                            labels[i], badge, m_instCursor == i, m_instCursor == i ? 1.0f : 0.0f);
+            }
+            const float infoY = bodyY + listH + ClampF(8.0f * u, 5.0f, 12.0f);
+            const float infoH = (bodyY + bodyH) - infoY;
+            m_renderer.DrawBeveledPanel(boxX, infoY, boxW, infoH, 8.0f * u, 8.0f * u,
+                                        D3DCOLOR_ARGB(200, 8, 34, 14), D3DCOLOR_ARGB(220, 4, 20, 8),
+                                        g_colPanelEdge, g_colPanelSheen);
+            const char* tip = (m_instCursor == ANYLINK_HACK_ABADAVATAR)
+                ? MText(MT_INST_TIP_XE)
+                : ((m_instCursor == ANYLINK_HACK_PEERPRESSURE)
+                    ? MText(MT_INST_TIP_PP)
+                    : MText(MT_INST_TIP_RGH));
+            m_renderer.DrawTextWrapped(boxX + 12.0f * u, infoY + ClampF(10.0f * u, 6.0f, 14.0f),
+                                       boxW - 24.0f * u, bodySc * 0.92f, bodySc * 1.25f,
+                                       g_colTextLight, tip, 3);
+            if (m_instEnv.oldAnyLinkFound) {
+                m_renderer.DrawTextFitted(boxX + 12.0f * u, infoY + infoH - ClampF(26.0f * u, 18.0f, 30.0f),
+                                          boxW - 24.0f * u, bodySc * 0.88f, minSc,
+                                          D3DCOLOR_ARGB(255, 130, 225, 255), MText(MT_INST_OLD_FOUND));
+            }
+        } else if (m_instStep == 2) {
+            const bool hasLocal = (m_instOpts.hackType == ANYLINK_HACK_RGH && m_instEnv.localRghFound) ||
+                                  (m_instOpts.hackType == ANYLINK_HACK_ABADAVATAR && m_instEnv.localXeFound) ||
+                                  (m_instOpts.hackType == ANYLINK_HACK_PEERPRESSURE && m_instEnv.localPpFound);
+            char srcBadge[64];
+            if (m_instOpts.sourceMode == ANYLINK_SRC_ONLINE) {
+                _snprintf(srcBadge, sizeof(srcBadge) - 1u, "%s", MText(MT_INST_SRC_ONLINE));
+            } else {
+                _snprintf(srcBadge, sizeof(srcBadge) - 1u, "%s (%s)", MText(MT_INST_SRC_LOCAL),
+                          hasLocal ? "OK" : "--");
+            }
+            srcBadge[sizeof(srcBadge) - 1u] = '\0';
+
+            char drvBadge[48];
+            _snprintf(drvBadge, sizeof(drvBadge) - 1u, "%s (%s)",
+                      m_instOpts.driveMode == ANYLINK_DRIVE_HDD1 ? "Hdd1:" : "Usb0:",
+                      (m_instOpts.driveMode == ANYLINK_DRIVE_HDD1 ? m_instEnv.hddAvailable : m_instEnv.usbAvailable)
+                          ? "OK" : "N/A");
+            drvBadge[sizeof(drvBadge) - 1u] = '\0';
+
+            const char* labels[5] = {
+                MText(MT_INST_SRC),
+                MText(MT_INST_DRIVE),
+                MText(MT_INST_BT_FW),
+                MText(MT_INST_USB_ETH),
+                MText(MT_INST_NEXT)
+            };
+            const char* badges[5] = {
+                srcBadge,
+                drvBadge,
+                m_instOpts.installBtFirmware ? MText(MT_ON) : MText(MT_OFF),
+                m_instOpts.enableUsbEth ? MText(MT_ON) : MText(MT_OFF),
+                "[A] ->"
+            };
+            const float rStep = bodyH / 5.0f;
+            const float rH = rStep * 0.82f;
+            for (int i = 0; i < 5; ++i) {
+                DrawMenuRow(boxX, bodyY + rStep * static_cast<float>(i), boxW, rH,
+                            labels[i], badges[i], m_instCursor == i, m_instCursor == i ? 1.0f : 0.0f);
+            }
+        } else if (m_instStep == 3) {
+            // Vista previa proporcional de launch.ini / pploader.ini (56% arriba, 44% controles abajo)
+            const float gapMid = ClampF(8.0f * u, 5.0f, 12.0f);
+            const float prevH = bodyH * 0.56f;
+            const float ctrlAreaH = bodyH - prevH - gapMid;
+            m_renderer.DrawBeveledPanel(boxX, bodyY, boxW, prevH, 8.0f * u, 8.0f * u,
+                                        D3DCOLOR_ARGB(205, 6, 28, 10), D3DCOLOR_ARGB(225, 3, 16, 6),
+                                        g_colPanelEdge, g_colPanelSheen);
+            const float innerPad = ClampF(8.0f * u, 5.0f, 12.0f);
+            const float lineSlotH = (prevH - 2.0f * innerPad) / 7.0f; // 1 header + 5 slots + 1 aviso
+            const float slotSc = ClampF(lineSlotH / 12.5f, 0.92f, 1.75f);
+            const float slotMinSc = ClampF(slotSc * 0.78f, 0.80f, 1.35f);
+
+            char hdr[280];
+            if (m_instEnv.slots.hasDefault) {
+                const char* base = m_instEnv.slots.defaultPath;
+                const char* sep1 = strrchr(base, '\\');
+                const char* sep2 = strrchr(base, '/');
+                const char* sep = (sep1 && sep2) ? (sep1 > sep2 ? sep1 : sep2) : (sep1 ? sep1 : sep2);
+                if (sep && sep[1] != '\0') base = sep + 1;
+                _snprintf(hdr, sizeof(hdr) - 1u, "INI: %s  [Default=%s]", m_instEnv.iniPath, base);
+            } else {
+                _snprintf(hdr, sizeof(hdr) - 1u, "INI: %s", m_instEnv.iniPath);
+            }
+            hdr[sizeof(hdr) - 1u] = '\0';
+            m_renderer.DrawTextFitted(boxX + 10.0f * u, bodyY + innerPad, boxW - 20.0f * u,
+                                      slotSc, slotMinSc, g_colLimeTop, hdr);
+
+            if (m_instOpts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+                char ppInfo[160];
+                _snprintf(ppInfo, sizeof(ppInfo) - 1u, "pploader.ini: %d entries -> +AnyLink360.xex",
+                          m_instEnv.pploaderLineCount);
+                ppInfo[sizeof(ppInfo) - 1u] = '\0';
+                m_renderer.DrawTextFitted(boxX + 10.0f * u, bodyY + innerPad + lineSlotH * 2.0f,
+                                          boxW - 20.0f * u, slotSc, slotMinSc, g_colTextLight, ppInfo);
+            } else {
+                for (int s = 0; s < 5; ++s) {
+                    const LaunchIniSlotInfo& si = m_instEnv.slots.slots[s];
+                    char line[220];
+                    D3DCOLOR col = g_colTextLight;
+                    if (si.isEmpty) {
+                        _snprintf(line, sizeof(line) - 1u, "plugin%d = (%s)", s + 1, MText(MT_INST_SLOT_FREE));
+                        col = D3DCOLOR_ARGB(255, 115, 245, 115);
+                    } else if (si.isAnyLink) {
+                        _snprintf(line, sizeof(line) - 1u, "plugin%d = %s [ANYLINK]", s + 1, si.value);
+                        col = D3DCOLOR_ARGB(255, 110, 205, 255);
+                    } else if (si.isConflict) {
+                        _snprintf(line, sizeof(line) - 1u, "plugin%d = %s [%s: %s]",
+                                  s + 1, si.value, MText(MT_INST_SLOT_CONFLICT), LaunchIni_ConflictLabel(si.value));
+                        col = D3DCOLOR_ARGB(255, 255, 125, 105);
+                    } else {
+                        _snprintf(line, sizeof(line) - 1u, "plugin%d = %s", s + 1, si.value);
+                        col = g_colTextDim;
+                    }
+                    line[sizeof(line) - 1u] = '\0';
+                    const float rowY = bodyY + innerPad + lineSlotH * static_cast<float>(s + 1);
+                    if (si.isConflict) {
+                        m_renderer.DrawRectSolid(boxX + 6.0f * u, rowY - 1.0f,
+                                                 boxW - 12.0f * u, lineSlotH - 1.0f,
+                                                 D3DCOLOR_ARGB(145, 145, 18, 18));
+                        m_renderer.DrawLine2D(boxX + 8.0f * u, rowY + lineSlotH - 2.0f,
+                                              boxX + boxW - 8.0f * u, rowY + lineSlotH - 2.0f,
+                                              D3DCOLOR_ARGB(255, 255, 72, 62),
+                                              D3DCOLOR_ARGB(255, 255, 72, 62));
+                    }
+                    m_renderer.DrawTextFitted(boxX + 10.0f * u, rowY + 1.0f,
+                                              boxW - 20.0f * u, slotSc, slotMinSc, col, line);
+                }
+            }
+            const float noteY = bodyY + innerPad + lineSlotH * 6.05f;
+            if (m_instEnv.totalConflicts > 0) {
+                m_renderer.DrawTextFitted(boxX + 10.0f * u, noteY, boxW - 20.0f * u,
+                                          slotSc * 0.95f, slotMinSc, D3DCOLOR_ARGB(255, 255, 165, 115),
+                                          MText(MT_INST_CONFLICTS_FOUND));
+            } else if (m_instEnv.oldAnyLinkFound) {
+                m_renderer.DrawTextFitted(boxX + 10.0f * u, noteY, boxW - 20.0f * u,
+                                          slotSc * 0.95f, slotMinSc, D3DCOLOR_ARGB(255, 130, 225, 255),
+                                          MText(MT_INST_OLD_FOUND));
+            }
+
+            char slotBadge[40];
+            if (m_instOpts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+                _snprintf(slotBadge, sizeof(slotBadge) - 1u, "pploader.ini");
+            } else if (m_instOpts.pluginSlot == 0) {
+                _snprintf(slotBadge, sizeof(slotBadge) - 1u, "%s", MText(MT_INST_SLOT_AUTO));
+            } else {
+                _snprintf(slotBadge, sizeof(slotBadge) - 1u, "plugin%d", m_instOpts.pluginSlot);
+            }
+            slotBadge[sizeof(slotBadge) - 1u] = '\0';
+
+            const float ctrlY = bodyY + prevH + gapMid;
+            const float rStep = ctrlAreaH / 3.0f;
+            const float rH = rStep * 0.84f;
+            DrawMenuRow(boxX, ctrlY, boxW, rH, MText(MT_INST_SLOT_LABEL), slotBadge,
+                        m_instCursor == 0, m_instCursor == 0 ? 1.0f : 0.0f);
+            DrawMenuRow(boxX, ctrlY + rStep, boxW, rH, MText(MT_INST_RM_CONFLICTS),
+                        m_instOpts.removeConflicts ? MText(MT_ON) : MText(MT_OFF),
+                        m_instCursor == 1, m_instCursor == 1 ? 1.0f : 0.0f);
+            DrawMenuRow(boxX, ctrlY + rStep * 2.0f, boxW, rH, MText(MT_INST_START_BTN), "[A]",
+                        m_instCursor == 2, m_instCursor == 2 ? 1.0f : 0.0f);
+        } else {
+            // Paso 5/5: Progreso y resumen final proporcional
+            AnyLinkInstallerSnapshot st;
+            AnyLinkInstaller_GetSnapshot(st);
+            m_renderer.DrawBeveledPanel(boxX, bodyY, boxW, bodyH, 10.0f * u, 10.0f * u,
+                                        D3DCOLOR_ARGB(205, 6, 30, 10), D3DCOLOR_ARGB(225, 3, 18, 6),
+                                        g_colPanelEdge, g_colPanelSheen);
+            const float tx = boxX + ClampF(16.0f * u, 10.0f, 22.0f);
+            const float tw = boxW - ClampF(32.0f * u, 20.0f, 44.0f);
+            float y = bodyY + bodyH * 0.06f;
+
+            m_renderer.DrawTextFitted(tx, y, tw, titleSc, minSc, g_colLimeTop, st.stepText);
+            y += bodyH * 0.14f;
+            D3DCOLOR msgCol = g_colTextLight;
+            if (st.state == ANYLINK_INSTALL_ERROR) msgCol = D3DCOLOR_ARGB(255, 255, 110, 90);
+            else if (st.state == ANYLINK_INSTALL_DONE_REBOOT) msgCol = D3DCOLOR_ARGB(255, 130, 255, 130);
+            m_renderer.DrawTextWrapped(tx, y, tw, bodySc, bodySc * 1.30f, msgCol, st.message, 4);
+            y = bodyY + bodyH * 0.56f;
+
+            const float pctW = ClampF(78.0f * u, 52.0f, 96.0f);
+            const float barW = tw - pctW - 8.0f;
+            const float barH = ClampF(16.0f * u, 12.0f, 20.0f);
+            m_renderer.DrawRectSolid(tx, y, barW, barH, D3DCOLOR_ARGB(255, 12, 38, 18));
+            const float fillW = barW * static_cast<float>(st.progress % 101u) / 100.0f;
+            if (fillW > 0.0f) {
+                m_renderer.DrawRectSolid(tx, y, fillW, barH,
+                                         st.state == ANYLINK_INSTALL_ERROR
+                                             ? D3DCOLOR_ARGB(255, 220, 65, 45)
+                                             : D3DCOLOR_ARGB(255, 80, 215, 70));
+            }
+            char pctBuf[24];
+            _snprintf(pctBuf, sizeof(pctBuf) - 1u, "%lu%%", st.progress);
+            pctBuf[sizeof(pctBuf) - 1u] = '\0';
+            m_renderer.DrawTextFitted(tx + barW + 8.0f, y - 1.0f, pctW, bodySc, minSc, g_colTextLight, pctBuf);
+            y = bodyY + bodyH * 0.72f;
+
+            if (st.pluginDest[0] != '\0') {
+                char p1[300], p2[300];
+                _snprintf(p1, sizeof(p1) - 1u, "PLUGIN: %s", st.pluginDest); p1[sizeof(p1) - 1u] = '\0';
+                _snprintf(p2, sizeof(p2) - 1u, "CONFIG: %s (cleaned: %d)",
+                          st.iniDest, st.conflictsRemoved);
+                p2[sizeof(p2) - 1u] = '\0';
+                m_renderer.DrawTextFitted(tx, y, tw, bodySc * 0.90f, minSc, g_colTextDim, p1);
+                m_renderer.DrawTextFitted(tx, y + bodyH * 0.12f, tw, bodySc * 0.90f, minSc, g_colTextDim, p2);
+            }
+        }
+    }
+
     void RenderSubFirmware(float px, float py, float pw, float ph) {
         const float u = m_renderer.GetUiScale();
         AnyLinkFirmwareSnapshot fs;
@@ -4180,6 +4769,10 @@ private:
                 case CFG_FACTORY:
                     label = MText(MT_CFG_FACTORY_RESET);
                     badge = confirmPending ? "CONFIRM [A]" : "[ALL + BT]";
+                    break;
+                case CFG_INSTALLER:
+                    label = MText(MT_INST_MENU_ITEM);
+                    badge = "v5.1 WIZARD";
                     break;
                 case CFG_UPDATE: {
                     label = "ACTUALIZAR (GITHUB)";
@@ -7051,6 +7644,41 @@ private:
         RenderHubLayer(1.0f - m_subLerp);
         RenderSubmenuLayer(m_subLerp);
 
+        if (IsStartupUpdateModalVisible()) {
+            AnyLinkStartupUpdateInfo info;
+            AnyLinkInstaller_GetStartupUpdate(info);
+            const float W = static_cast<float>(m_renderer.GetWidth());
+            const float H = static_cast<float>(m_renderer.GetHeight());
+            const float u = m_renderer.GetUiScale();
+            m_renderer.SetOrtho2D();
+            m_renderer.SetBlendAlpha();
+            m_renderer.DrawRectSolid(0.0f, 0.0f, W, H, D3DCOLOR_ARGB(165, 0, 8, 2));
+            const float mw = ClampF(W * 0.62f, 440.0f, 760.0f);
+            const float mh = 230.0f * u;
+            const float mx = (W - mw) * 0.5f;
+            const float my = (H - mh) * 0.5f;
+            m_renderer.DrawBeveledPanel(mx, my, mw, mh, 12.0f * u, 12.0f * u,
+                                        g_colPanelTop, g_colPanelBot,
+                                        g_colLimeTop, g_colPanelSheen);
+            const float sc = ClampF(1.85f * u, 1.05f, 2.35f);
+            m_renderer.DrawTextFitted(W * 0.5f, my + 20.0f * u, mw - 40.0f * u, sc, sc * 0.75f,
+                                      g_colLimeTop, MText(MT_INST_UPD_TITLE), TEXT_ALIGN_CENTER);
+            char verLine[96];
+            _snprintf(verLine, sizeof(verLine) - 1u, "v%s  ->  v%s",
+                      info.currentVersionText, info.remoteVersionText);
+            verLine[sizeof(verLine) - 1u] = '\0';
+            m_renderer.DrawTextFitted(W * 0.5f, my + 62.0f * u, mw - 40.0f * u, sc * 0.95f, sc * 0.75f,
+                                      D3DCOLOR_ARGB(255, 255, 240, 140), verLine, TEXT_ALIGN_CENTER);
+            m_renderer.DrawTextWrapped(mx + 26.0f * u, my + 102.0f * u, mw - 52.0f * u,
+                                       sc * 0.80f, sc * 1.15f, g_colTextLight, MText(MT_INST_UPD_BODY), 2);
+            const float btnY = my + mh - 36.0f * u;
+            m_renderer.DrawButtonPrompt(mx + 28.0f * u, btnY, 'A', D3DCOLOR_ARGB(255, 85, 210, 48),
+                                        MText(MT_INST_UPD_NOW), u);
+            float rightX = mx + mw - 24.0f * u;
+            DrawPromptRight(rightX, btnY, 'B', D3DCOLOR_ARGB(255, 215, 52, 42),
+                            MText(MT_INST_UPD_SKIP), u);
+        }
+
         if (m_toastTimer > 0.0f && m_toastText[0] != '\0') {
             const float W = static_cast<float>(m_renderer.GetWidth());
             const float u = m_renderer.GetUiScale();
@@ -7162,6 +7790,11 @@ private:
     bool      m_fwLocalHasRtl;
     char      m_fwLocalDir[260];
     char      m_fwPluginPath[260];
+    int       m_instStep;
+    int       m_instCursor;
+    bool      m_instFromFirstRun;
+    AnyLinkInstallerOptions m_instOpts;
+    AnyLinkInstallerEnv     m_instEnv;
     int       m_vibrationScale;
     bool      m_impulseTriggers;
     bool      m_running;
@@ -7242,8 +7875,11 @@ private:
 } // namespace
 
 static void RunManagerInstance() {
-    ManagerApp app;
-    app.Run();
+    ManagerApp* app = new ManagerApp();
+    if (app) {
+        app->Run();
+        delete app;
+    }
 }
 
 void __cdecl main() {

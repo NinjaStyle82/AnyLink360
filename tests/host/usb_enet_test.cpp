@@ -1150,6 +1150,17 @@ static void TestEnetColdFastBtDeferAndLateHubRecheck() {
     ck(!UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 0xFFFFFF00u, 0x00000100u) &&
        UsbEnetColdRetryPolicy::LateHubRecheckReady(true, 0x00000100u, 0x00000100u),
        "LateHubRecheckReady maneja wrap de 32 bits correctamente");
+
+    // 4) Fallback de ENET-COLD cuando un dashboard custom difiere los hooks de voz:
+    ck(UsbEnetLogic_VoiceDeferredFallbackReady(false, true, true, 1000u, 1100u, 6000u),
+       "si voiceDone ya es conocido, fallback devuelve true de inmediato");
+    ck(!UsbEnetLogic_VoiceDeferredFallbackReady(true, false, true, 1000u, 9000u, 6000u),
+       "mientras voiceBusy=true nunca dispara el fallback");
+    ck(!UsbEnetLogic_VoiceDeferredFallbackReady(false, false, false, 0u, 9000u, 6000u),
+       "sin guardReleaseKnown el fallback permanece fail-closed");
+    ck(!UsbEnetLogic_VoiceDeferredFallbackReady(false, false, true, 10000u, 15999u, 6000u) &&
+       UsbEnetLogic_VoiceDeferredFallbackReady(false, false, true, 10000u, 16000u, 6000u),
+       "tras 6000 ms sin voiceBusy en dash custom, ENET-COLD se desbloquea");
 }
 
 int main() {

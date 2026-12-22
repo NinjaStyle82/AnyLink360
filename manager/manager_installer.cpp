@@ -1,0 +1,1101 @@
+#include "manager_installer.h"
+#include "manager_https.h"
+#include "manager_firmware.h"
+#include "manager_update.h"
+#include "i18n.h"
+#include "../src/anylink_ipc.h"
+
+#include <xtl.h>
+#include <winsockx.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+
+void ManagerLog(const char* fmt, ...);
+
+#define ANYLINK_INSTALL_RELEASE_BASE "https://github.com/Tupapa2712/AnyLink360/releases/latest/download/"
+
+typedef struct _ANSI_STRING_INST {
+    USHORT Length;
+    USHORT MaximumLength;
+    PCHAR  Buffer;
+} ANSI_STRING_INST;
+
+extern "C" {
+    HRESULT __stdcall ObCreateSymbolicLink(ANSI_STRING_INST* linkName, ANSI_STRING_INST* deviceName);
+    VOID    __stdcall HalReturnToFirmware(DWORD dwPowerDownMode);
+    LONG    __stdcall XexGetModuleHandle(LPCSTR moduleName, PHANDLE hand);
+}
+
+namespace {
+
+static volatile LONG g_lockState = 0;
+static CRITICAL_SECTION g_lock;
+static volatile LONG g_busy = 0;
+static volatile LONG g_startupUpdBusy = 0;
+static AnyLinkInstallerSnapshot g_snap;
+static AnyLinkInstallerOptions g_opts;
+static AnyLinkStartupUpdateInfo g_startupUpd;
+static bool g_startupPluginActive = false;
+static unsigned long g_startupPluginVersion = 0u;
+
+static void EnsureLock() {
+    if (InterlockedCompareExchange(&g_lockState, 1, 0) == 0) {
+        InitializeCriticalSection(&g_lock);
+        InterlockedExchange(&g_lockState, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_lockState, 0, 0) == 1) {
+            Sleep(1);
+        }
+    }
+}
+
+static void SetSnap(unsigned long state, unsigned long progress, const char* step, const char* msg) {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    g_snap.state = state;
+    g_snap.progress = progress;
+    if (step) {
+        _snprintf(g_snap.stepText, sizeof(g_snap.stepText) - 1u, "%s", step);
+        g_snap.stepText[sizeof(g_snap.stepText) - 1u] = '\0';
+    }
+    if (msg) {
+        _snprintf(g_snap.message, sizeof(g_snap.message) - 1u, "%s", msg);
+        g_snap.message[sizeof(g_snap.message) - 1u] = '\0';
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+static void SetSnapFmt(unsigned long state, unsigned long progress, const char* step, const char* fmt, ...) {
+    char buf[320];
+    buf[0] = '\0';
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        _vsnprintf(buf, sizeof(buf) - 1u, fmt, ap);
+        va_end(ap);
+        buf[sizeof(buf) - 1u] = '\0';
+    }
+    SetSnap(state, progress, step, buf);
+}
+
+static void MountLink(const char* name, const char* dev) {
+    char linkBuf[32];
+    char devBuf[64];
+    _snprintf(linkBuf, sizeof(linkBuf) - 1u, "\\??\\%s", name);
+    linkBuf[sizeof(linkBuf) - 1u] = '\0';
+    _snprintf(devBuf, sizeof(devBuf) - 1u, "%s", dev);
+    devBuf[sizeof(devBuf) - 1u] = '\0';
+    ANSI_STRING_INST sLink = { static_cast<USHORT>(strlen(linkBuf)), static_cast<USHORT>(strlen(linkBuf) + 1u), linkBuf };
+    ANSI_STRING_INST sDev  = { static_cast<USHORT>(strlen(devBuf)),  static_cast<USHORT>(strlen(devBuf) + 1u),  devBuf };
+    ObCreateSymbolicLink(&sLink, &sDev);
+}
+
+static void EnsureAllDriveLinks() {
+    MountLink("Hdd1:", "\\Device\\Harddisk0\\Partition1");
+    MountLink("Hdd:",  "\\Device\\Harddisk0\\Partition1");
+    MountLink("Usb0:", "\\Device\\Mass0");
+    MountLink("Usb1:", "\\Device\\Mass1");
+    MountLink("Usb2:", "\\Device\\Mass2");
+    MountLink("Usb3:", "\\Device\\Mass3");
+    MountLink("IntMu:", "\\Device\\BuiltInMuSfc");
+}
+
+static bool FileExists(const char* path) {
+    if (!path || !path[0]) return false;
+    const DWORD attrs = GetFileAttributesA(path);
+    return attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u;
+}
+
+static bool DirExists(const char* path) {
+    if (!path || !path[0]) return false;
+    const DWORD attrs = GetFileAttributesA(path);
+    return attrs != 0xFFFFFFFFu && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+}
+
+static bool DriveWritable(const char* driveRoot) {
+    if (!driveRoot || !driveRoot[0]) return false;
+    char probe[128];
+    _snprintf(probe, sizeof(probe) - 1u, "%s\\.__al_probe.tmp", driveRoot);
+    probe[sizeof(probe) - 1u] = '\0';
+    FILE* f = fopen(probe, "wb");
+    if (!f) return false;
+    fclose(f);
+    DeleteFileA(probe);
+    return true;
+}
+
+static bool VerifyXex2Magic(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    unsigned char hdr[4];
+    const bool ok = (fread(hdr, 1, 4, f) == 4 &&
+                     hdr[0] == 'X' && hdr[1] == 'E' && hdr[2] == 'X' && hdr[3] == '2');
+    fclose(f);
+    return ok;
+}
+
+static bool CopyFileBinary(const char* src, const char* dst) {
+    if (!src || !dst || _stricmp(src, dst) == 0) return true;
+    FILE* in = fopen(src, "rb");
+    if (!in) return false;
+    FILE* out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    static unsigned char buf[16384];
+    bool ok = true;
+    for (;;) {
+        const size_t n = fread(buf, 1, sizeof(buf), in);
+        if (n > 0u) {
+            if (fwrite(buf, 1, n, out) != n) {
+                ok = false;
+                break;
+            }
+        }
+        if (n < sizeof(buf)) {
+            if (ferror(in)) ok = false;
+            break;
+        }
+    }
+    fflush(out);
+    fclose(out);
+    fclose(in);
+    if (!ok) DeleteFileA(dst);
+    return ok;
+}
+
+static bool ReplaceFileAtomic(const char* tmpPath, const char* dstPath) {
+    if (!tmpPath || !dstPath) return false;
+    char bakPath[280];
+    _snprintf(bakPath, sizeof(bakPath) - 1u, "%s.bak", dstPath);
+    bakPath[sizeof(bakPath) - 1u] = '\0';
+    if (FileExists(dstPath)) {
+        DeleteFileA(bakPath);
+        MoveFileA(dstPath, bakPath);
+    }
+    if (MoveFileA(tmpPath, dstPath)) {
+        return true;
+    }
+    // Fallback copia directa si MoveFile fallo entre dispositivos/rutas.
+    if (CopyFileBinary(tmpPath, dstPath)) {
+        DeleteFileA(tmpPath);
+        return true;
+    }
+    if (FileExists(bakPath) && !FileExists(dstPath)) {
+        MoveFileA(bakPath, dstPath);
+    }
+    return false;
+}
+
+static bool ReadTextFile(const char* path, char* buf, size_t cap) {
+    if (!path || !buf || cap < 2u) return false;
+    buf[0] = '\0';
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    const size_t n = fread(buf, 1, cap - 1u, f);
+    buf[n] = '\0';
+    fclose(f);
+    return true;
+}
+
+static bool WriteTextFileSafe(const char* dstPath, const char* text) {
+    if (!dstPath || !text) return false;
+    char tmpPath[280];
+    _snprintf(tmpPath, sizeof(tmpPath) - 1u, "%s.tmp", dstPath);
+    tmpPath[sizeof(tmpPath) - 1u] = '\0';
+    FILE* f = fopen(tmpPath, "wb");
+    if (!f) return false;
+    const size_t len = strlen(text);
+    const bool ok = (len == 0u || fwrite(text, 1, len, f) == len);
+    fflush(f);
+    fclose(f);
+    if (!ok) {
+        DeleteFileA(tmpPath);
+        return false;
+    }
+    return ReplaceFileAtomic(tmpPath, dstPath);
+}
+
+static int ParseLangValue(const char* val) {
+    if (!val || !val[0]) return -1;
+    if (LaunchIni_EqualsNoCase(val, "EN") || LaunchIni_EqualsNoCase(val, "0")) return ML_EN;
+    if (LaunchIni_EqualsNoCase(val, "ES") || LaunchIni_EqualsNoCase(val, "1")) return ML_ES;
+    if (LaunchIni_EqualsNoCase(val, "PT") || LaunchIni_EqualsNoCase(val, "2")) return ML_PT;
+    if (LaunchIni_EqualsNoCase(val, "FR") || LaunchIni_EqualsNoCase(val, "3")) return ML_FR;
+    if (LaunchIni_EqualsNoCase(val, "RU") || LaunchIni_EqualsNoCase(val, "4")) return ML_RU;
+    if (LaunchIni_EqualsNoCase(val, "PL") || LaunchIni_EqualsNoCase(val, "5")) return ML_PL;
+    if (LaunchIni_EqualsNoCase(val, "DE") || LaunchIni_EqualsNoCase(val, "6")) return ML_DE;
+    return -1;
+}
+
+static const char* VariantFilename(int hackType) {
+    switch (hackType) {
+        case ANYLINK_HACK_ABADAVATAR:   return "AnyLink360_XeUnshackle.xex";
+        case ANYLINK_HACK_PEERPRESSURE: return "AnyLink360_PeerPressure.xex";
+        default:                        return "AnyLink360_RGH.xex";
+    }
+}
+
+static const char* VariantManifestKey(int hackType) {
+    switch (hackType) {
+        case ANYLINK_HACK_ABADAVATAR:   return "xe";
+        case ANYLINK_HACK_PEERPRESSURE: return "pp";
+        default:                        return "rgh";
+    }
+}
+
+static const char* VariantShaKey(int hackType) {
+    switch (hackType) {
+        case ANYLINK_HACK_ABADAVATAR:   return "sha256_xe";
+        case ANYLINK_HACK_PEERPRESSURE: return "sha256_pp";
+        default:                        return "sha256_rgh";
+    }
+}
+
+static bool FindLocalVariantXex(int hackType, char* outPath, size_t cap) {
+    if (outPath && cap > 0u) outPath[0] = '\0';
+    const char* name = VariantFilename(hackType);
+    static const char* const kDirs[] = {
+        "game:",
+        "game:\\payload",
+        "game:\\plugins",
+        "Usb0:",
+        "Usb0:\\AnyLink360",
+        "Hdd1:",
+        "Hdd1:\\Apps\\AnyLink 360"
+    };
+    char cand[260];
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); ++i) {
+        _snprintf(cand, sizeof(cand) - 1u, "%s\\%s", kDirs[i], name);
+        cand[sizeof(cand) - 1u] = '\0';
+        if (FileExists(cand) && VerifyXex2Magic(cand)) {
+            if (outPath && cap > 0u) {
+                _snprintf(outPath, cap - 1u, "%s", cand);
+                outPath[cap - 1u] = '\0';
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool FindLocalFirmwareDir(char* outDir, size_t cap) {
+    if (outDir && cap > 0u) outDir[0] = '\0';
+    static const char* const kDirs[] = {
+        "game:\\firmware",
+        "game:\\payload\\firmware",
+        "Usb0:\\firmware",
+        "Usb0:\\Apps\\AnyLink 360\\firmware",
+        "Hdd1:\\Apps\\AnyLink 360\\firmware"
+    };
+    char probe[260];
+    for (size_t i = 0; i < sizeof(kDirs) / sizeof(kDirs[0]); ++i) {
+        _snprintf(probe, sizeof(probe) - 1u, "%s\\rtl8761bu_fw.bin", kDirs[i]);
+        probe[sizeof(probe) - 1u] = '\0';
+        if (FileExists(probe)) {
+            if (outDir && cap > 0u) {
+                _snprintf(outDir, cap - 1u, "%s", kDirs[i]);
+                outDir[cap - 1u] = '\0';
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ParseKeyValueLine(const char* text, const char* wantKey, char* outVal, size_t outCap) {
+    if (!text || !wantKey || !outVal || outCap < 2u) return false;
+    outVal[0] = '\0';
+    const char* p = text;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        const size_t len = nl ? static_cast<size_t>(nl - p) : strlen(p);
+        char line[256];
+        LaunchIni_TrimCopy(p, len, line, sizeof(line));
+        const char* eq = strchr(line, '=');
+        if (eq) {
+            char k[64];
+            LaunchIni_TrimCopy(line, static_cast<size_t>(eq - line), k, sizeof(k));
+            if (LaunchIni_EqualsNoCase(k, wantKey)) {
+                LaunchIni_TrimCopy(eq + 1, strlen(eq + 1), outVal, outCap);
+                return outVal[0] != '\0';
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return false;
+}
+
+static unsigned long CopyLocalFirmwares(const char* srcDir, const char* dstDir) {
+    if (!srcDir || !dstDir) return 0u;
+    CreateDirectoryA(dstDir, NULL);
+    if (_stricmp(srcDir, dstDir) == 0) {
+        unsigned long existing = 0u;
+        char pat[260];
+        _snprintf(pat, sizeof(pat) - 1u, "%s\\*", dstDir);
+        pat[sizeof(pat) - 1u] = '\0';
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) ++existing;
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+        return existing;
+    }
+    unsigned long copied = 0u;
+    char pat[260];
+    _snprintf(pat, sizeof(pat) - 1u, "%s\\*", srcDir);
+    pat[sizeof(pat) - 1u] = '\0';
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0u;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) continue;
+        const char* dot = strrchr(fd.cFileName, '.');
+        if (!dot) continue;
+        if (!LaunchIni_EqualsNoCase(dot, ".bin") &&
+            !LaunchIni_EqualsNoCase(dot, ".hcd") &&
+            !LaunchIni_EqualsNoCase(dot, ".sfi") &&
+            !LaunchIni_EqualsNoCase(dot, ".ddc") &&
+            !LaunchIni_EqualsNoCase(dot, ".bseq")) {
+            continue;
+        }
+        char sp[260];
+        char dp[260];
+        _snprintf(sp, sizeof(sp) - 1u, "%s\\%s", srcDir, fd.cFileName);
+        sp[sizeof(sp) - 1u] = '\0';
+        _snprintf(dp, sizeof(dp) - 1u, "%s\\%s", dstDir, fd.cFileName);
+        dp[sizeof(dp) - 1u] = '\0';
+        if (CopyFileBinary(sp, dp)) ++copied;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return copied;
+}
+
+static void HttpsDownloadProgress(unsigned long long received, unsigned long long total, void* /*user*/) {
+    unsigned long pct = 25u;
+    if (total > 0ull) {
+        const unsigned long long scaled = (received * 30ull) / total;
+        pct = 25u + static_cast<unsigned long>(scaled > 30ull ? 30ull : scaled);
+    }
+    SetSnap(ANYLINK_INSTALL_WORKING, pct, NULL, NULL);
+}
+
+static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
+    __try {
+        EnsureAllDriveLinks();
+        const AnyLinkInstallerOptions opts = g_opts;
+        const char* driveRoot = (opts.driveMode == ANYLINK_DRIVE_USB0) ? "Usb0:" : "Hdd1:";
+        const char* dlPrefix  = (opts.driveMode == ANYLINK_DRIVE_USB0) ? "Usb:" : "Hdd:";
+
+        if (!DriveWritable(driveRoot)) {
+            if (opts.driveMode == ANYLINK_DRIVE_HDD1 && DriveWritable("Usb0:")) {
+                driveRoot = "Usb0:";
+                dlPrefix  = "Usb:";
+            } else {
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 0u, "ERROR",
+                           "Storage %s is not available or not writable.", driveRoot);
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+        }
+
+        // 1) Preparar carpetas canonicas
+        SetSnap(ANYLINK_INSTALL_WORKING, 10u, "1/5 Directories", "Creating AnyLink 360 folders...");
+        char appsRoot[260], appsDir[260], fwDir[260], mgrDir[260], ppDir[260];
+        _snprintf(appsRoot, sizeof(appsRoot) - 1u, "%s\\Apps", driveRoot); appsRoot[sizeof(appsRoot) - 1u] = '\0';
+        _snprintf(appsDir,  sizeof(appsDir)  - 1u, "%s\\Apps\\AnyLink 360", driveRoot); appsDir[sizeof(appsDir) - 1u] = '\0';
+        _snprintf(fwDir,    sizeof(fwDir)    - 1u, "%s\\Apps\\AnyLink 360\\firmware", driveRoot); fwDir[sizeof(fwDir) - 1u] = '\0';
+        _snprintf(mgrDir,   sizeof(mgrDir)   - 1u, "%s\\Apps\\AnyLink 360 Manager", driveRoot); mgrDir[sizeof(mgrDir) - 1u] = '\0';
+        _snprintf(ppDir,    sizeof(ppDir)    - 1u, "%s\\PeerPressure", driveRoot); ppDir[sizeof(ppDir) - 1u] = '\0';
+        CreateDirectoryA(appsRoot, NULL);
+        CreateDirectoryA(appsDir, NULL);
+        CreateDirectoryA(fwDir, NULL);
+        CreateDirectoryA(mgrDir, NULL);
+        if (opts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+            CreateDirectoryA(ppDir, NULL);
+        }
+
+        // Destino canonico del plugin XEX
+        char pluginDest[260];
+        char dlPluginValue[260];
+        if (opts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+            _snprintf(pluginDest, sizeof(pluginDest) - 1u, "%s\\PeerPressure\\AnyLink360.xex", driveRoot);
+            _snprintf(dlPluginValue, sizeof(dlPluginValue) - 1u, "%s\\PeerPressure\\AnyLink360.xex", dlPrefix);
+        } else {
+            _snprintf(pluginDest, sizeof(pluginDest) - 1u, "%s\\AnyLink360.xex", driveRoot);
+            _snprintf(dlPluginValue, sizeof(dlPluginValue) - 1u, "%s\\AnyLink360.xex", dlPrefix);
+        }
+        pluginDest[sizeof(pluginDest) - 1u] = '\0';
+        dlPluginValue[sizeof(dlPluginValue) - 1u] = '\0';
+
+        // 2) Obtener e instalar el plugin XEX (Online SHA-256 o Local offline)
+        char tmpPlugin[280];
+        _snprintf(tmpPlugin, sizeof(tmpPlugin) - 1u, "%s.tmp", pluginDest);
+        tmpPlugin[sizeof(tmpPlugin) - 1u] = '\0';
+
+        if (opts.sourceMode == ANYLINK_SRC_LOCAL) {
+            SetSnap(ANYLINK_INSTALL_WORKING, 25u, "2/5 Plugin (Local)", "Copying local plugin XEX...");
+            char localSrc[260];
+            if (!FindLocalVariantXex(opts.hackType, localSrc, sizeof(localSrc))) {
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 25u, "ERROR",
+                           "Local file %s not found. Switch Source to GitHub (Online) or place it next to Manager.",
+                           VariantFilename(opts.hackType));
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            if (!CopyFileBinary(localSrc, tmpPlugin) || !VerifyXex2Magic(tmpPlugin)) {
+                DeleteFileA(tmpPlugin);
+                SetSnap(ANYLINK_INSTALL_ERROR, 25u, "ERROR", "Failed copying local plugin XEX.");
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            if (!ReplaceFileAtomic(tmpPlugin, pluginDest)) {
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 50u, "ERROR", "Failed writing %s", pluginDest);
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            ManagerLog("[INSTALLER] Local plugin copied: %s -> %s", localSrc, pluginDest);
+        } else {
+            SetSnap(ANYLINK_INSTALL_WORKING, 20u, "2/5 Plugin (GitHub)", "Downloading update.txt from GitHub...");
+            static char manifest[4096];
+            size_t mLen = 0u;
+            char err[256];
+            err[0] = '\0';
+            if (!AnyLinkHttpsGet(ANYLINK_INSTALL_RELEASE_BASE "update.txt",
+                                 manifest, sizeof(manifest), &mLen,
+                                 NULL, sizeof(manifest) - 1u,
+                                 NULL, 0u, NULL, NULL, err, sizeof(err))) {
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 20u, "ERROR",
+                           "GitHub download failed: %s (check internet or use Local mode).",
+                           err[0] ? err : "network error");
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            char xexName[96];
+            char expectedSha[80];
+            if (!ParseKeyValueLine(manifest, VariantManifestKey(opts.hackType), xexName, sizeof(xexName)) ||
+                !ParseKeyValueLine(manifest, VariantShaKey(opts.hackType), expectedSha, sizeof(expectedSha))) {
+                SetSnap(ANYLINK_INSTALL_ERROR, 22u, "ERROR", "Invalid update.txt manifest.");
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+
+            char url[320];
+            _snprintf(url, sizeof(url) - 1u, "%s%s", ANYLINK_INSTALL_RELEASE_BASE, xexName);
+            url[sizeof(url) - 1u] = '\0';
+            SetSnapFmt(ANYLINK_INSTALL_WORKING, 25u, "2/5 Plugin (GitHub)", "Downloading %s...", xexName);
+            FILE* fOut = fopen(tmpPlugin, "wb");
+            if (!fOut) {
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 25u, "ERROR", "Cannot create %s", tmpPlugin);
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            char gotSha[80];
+            gotSha[0] = '\0';
+            const bool dlOk = AnyLinkHttpsGet(url, NULL, 0u, NULL, fOut, 32ull * 1024ull * 1024ull,
+                                              gotSha, sizeof(gotSha), HttpsDownloadProgress, NULL,
+                                              err, sizeof(err));
+            fflush(fOut);
+            fclose(fOut);
+            if (!dlOk) {
+                DeleteFileA(tmpPlugin);
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 35u, "ERROR", "Download failed: %s",
+                           err[0] ? err : "HTTPS error");
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            SetSnap(ANYLINK_INSTALL_WORKING, 56u, "2/5 Verifying SHA-256", "Verifying plugin integrity...");
+            if (!LaunchIni_EqualsNoCase(gotSha, expectedSha) || !VerifyXex2Magic(tmpPlugin)) {
+                DeleteFileA(tmpPlugin);
+                SetSnap(ANYLINK_INSTALL_ERROR, 56u, "ERROR", "SHA-256 / XEX2 verification failed.");
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            if (!ReplaceFileAtomic(tmpPlugin, pluginDest)) {
+                DeleteFileA(tmpPlugin);
+                SetSnapFmt(ANYLINK_INSTALL_ERROR, 58u, "ERROR", "Failed installing %s", pluginDest);
+                InterlockedExchange(&g_busy, 0);
+                return 0;
+            }
+            ManagerLog("[INSTALLER] GitHub plugin installed: %s -> %s (sha256 OK)", xexName, pluginDest);
+        }
+
+        // 3) Actualizar launch.ini o pploader.ini (con backup .bak)
+        SetSnap(ANYLINK_INSTALL_WORKING, 62u, "3/5 DashLaunch", "Updating launch.ini / pploader.ini...");
+        char iniPath[260];
+        bool usbFallbackNote = false;
+        if (opts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+            _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\PeerPressure\\pploader.ini", driveRoot);
+        } else if (opts.hackType == ANYLINK_HACK_ABADAVATAR) {
+            if (DriveWritable("Usb0:")) {
+                _snprintf(iniPath, sizeof(iniPath) - 1u, "Usb0:\\launch.ini");
+            } else {
+                _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\launch.ini", driveRoot);
+                usbFallbackNote = true;
+            }
+        } else {
+            _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\launch.ini", driveRoot);
+        }
+        iniPath[sizeof(iniPath) - 1u] = '\0';
+
+        static char s_iniIn[16384];
+        static char s_iniOut[18432];
+        s_iniIn[0] = '\0';
+        s_iniOut[0] = '\0';
+        ReadTextFile(iniPath, s_iniIn, sizeof(s_iniIn));
+
+        int chosenSlot = 0;
+        int conflictsRemoved = 0;
+        bool iniOk = false;
+        if (opts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+            iniOk = PpLoaderIni_Edit(s_iniIn, dlPluginValue, opts.removeConflicts,
+                                     s_iniOut, sizeof(s_iniOut), &conflictsRemoved);
+        } else {
+            iniOk = LaunchIni_Edit(s_iniIn, dlPluginValue, opts.pluginSlot, opts.removeConflicts,
+                                   s_iniOut, sizeof(s_iniOut), &chosenSlot, &conflictsRemoved);
+        }
+        if (!iniOk) {
+            SetSnap(ANYLINK_INSTALL_ERROR, 64u, "ERROR",
+                    "All 5 DashLaunch slots are occupied. Select a specific slot (plugin1..5) and retry.");
+            InterlockedExchange(&g_busy, 0);
+            return 0;
+        }
+        if (!WriteTextFileSafe(iniPath, s_iniOut)) {
+            SetSnapFmt(ANYLINK_INSTALL_ERROR, 65u, "ERROR", "Could not write %s", iniPath);
+            InterlockedExchange(&g_busy, 0);
+            return 0;
+        }
+        ManagerLog("[INSTALLER] Config updated: %s (slot=%d conflictsRemoved=%d value=%s)",
+                   iniPath, chosenSlot, conflictsRemoved, dlPluginValue);
+
+        // 4) Instalar pack de 60 firmwares Bluetooth (opcional)
+        unsigned long fwCount = 0u;
+        if (opts.installBtFirmware) {
+            SetSnap(ANYLINK_INSTALL_WORKING, 70u, "4/5 Bluetooth Firmware", "Installing Bluetooth adapter firmwares...");
+            char localFw[260];
+            if (opts.sourceMode == ANYLINK_SRC_LOCAL && FindLocalFirmwareDir(localFw, sizeof(localFw))) {
+                fwCount = CopyLocalFirmwares(localFw, fwDir);
+                ManagerLog("[INSTALLER] Copied %lu local firmware files into %s", fwCount, fwDir);
+            } else {
+                if (AnyLinkFirmware_Start(pluginDest)) {
+                    for (int wait = 0; wait < 1200; ++wait) {
+                        Sleep(100);
+                        AnyLinkFirmwareSnapshot fs;
+                        AnyLinkFirmware_GetSnapshot(fs);
+                        const unsigned long pct = 70u + (fs.progress * 20u) / 100u;
+                        SetSnap(ANYLINK_INSTALL_WORKING, pct > 90u ? 90u : pct,
+                                "4/5 Bluetooth Firmware", fs.message[0] ? fs.message : "Downloading firmware pack...");
+                        if (!AnyLinkFirmware_IsBusy()) {
+                            fwCount = fs.fileCount;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5) Limpiar restos de versiones antiguas de AnyLink (boot.lock, etc.),
+        //    copiar/actualizar Manager a Hdd1:\Apps\AnyLink 360 Manager\default.xex
+        //    y guardar config.ini con idioma + setup_done=1 + usb_eth_enabled.
+        SetSnap(ANYLINK_INSTALL_WORKING, 92u, "5/5 Finalizing", "Replacing old files and saving config.ini...");
+        {
+            char bootLock[260];
+            _snprintf(bootLock, sizeof(bootLock) - 1u, "%s\\boot.lock", appsDir);
+            bootLock[sizeof(bootLock) - 1u] = '\0';
+            DeleteFileA(bootLock);
+            DeleteFileA("Hdd1:\\Apps\\AnyLink 360\\boot.lock");
+            DeleteFileA("Usb0:\\Apps\\AnyLink 360\\boot.lock");
+        }
+        char curMgrPath[260];
+        if (AnyLinkUpdate_GetManagerPath(curMgrPath, sizeof(curMgrPath)) && curMgrPath[0] != '\0') {
+            char dstMgrPath[260];
+            _snprintf(dstMgrPath, sizeof(dstMgrPath) - 1u, "%s\\default.xex", mgrDir);
+            dstMgrPath[sizeof(dstMgrPath) - 1u] = '\0';
+            if (_stricmp(curMgrPath, dstMgrPath) != 0 && FileExists(curMgrPath)) {
+                char tmpMgr[280];
+                _snprintf(tmpMgr, sizeof(tmpMgr) - 1u, "%s.tmp", dstMgrPath);
+                tmpMgr[sizeof(tmpMgr) - 1u] = '\0';
+                if (CopyFileBinary(curMgrPath, tmpMgr)) {
+                    ReplaceFileAtomic(tmpMgr, dstMgrPath);
+                }
+            }
+        }
+
+        AnyLinkInstaller_SaveConfigPrefs(opts.lang, true, opts.enableUsbEth ? 1 : 0, driveRoot);
+
+        EnsureLock();
+        EnterCriticalSection(&g_lock);
+        g_snap.chosenSlot = chosenSlot;
+        g_snap.conflictsRemoved = conflictsRemoved;
+        g_snap.firmwareCount = fwCount;
+        _snprintf(g_snap.pluginDest, sizeof(g_snap.pluginDest) - 1u, "%s", pluginDest);
+        g_snap.pluginDest[sizeof(g_snap.pluginDest) - 1u] = '\0';
+        _snprintf(g_snap.iniDest, sizeof(g_snap.iniDest) - 1u, "%s", iniPath);
+        g_snap.iniDest[sizeof(g_snap.iniDest) - 1u] = '\0';
+        LeaveCriticalSection(&g_lock);
+
+        if (usbFallbackNote) {
+            SetSnapFmt(ANYLINK_INSTALL_DONE_REBOOT, 100u, "DONE",
+                       "Installed! Note: Usb0: was not writable so launch.ini was saved to %s. Reboot your Xbox 360.",
+                       iniPath);
+        } else if (opts.hackType == ANYLINK_HACK_PEERPRESSURE) {
+            SetSnapFmt(ANYLINK_INSTALL_DONE_REBOOT, 100u, "DONE",
+                       "Installed to %s and %s (%lu BT firmwares). Press [A] to reboot.",
+                       pluginDest, iniPath, fwCount);
+        } else {
+            SetSnapFmt(ANYLINK_INSTALL_DONE_REBOOT, 100u, "DONE",
+                       "Installed to %s (plugin%d in %s, %lu BT firmwares). Press [A] to reboot.",
+                       pluginDest, chosenSlot, iniPath, fwCount);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        SetSnapFmt(ANYLINK_INSTALL_ERROR, 0u, "ERROR",
+                   "Installer exception 0x%08X", static_cast<unsigned>(GetExceptionCode()));
+    }
+    InterlockedExchange(&g_busy, 0);
+    return 0;
+}
+
+static bool ModuleLoaded(const char* name) {
+    HANDLE h = NULL;
+    return (XexGetModuleHandle(name, &h) == 0 && h != NULL);
+}
+
+static DWORD WINAPI StartupUpdateCheckThread(LPVOID /*param*/) {
+    __try {
+        if (XNetGetEthernetLinkStatus() == 0) {
+            EnsureLock();
+            EnterCriticalSection(&g_lock);
+            g_startupUpd.state = ANYLINK_STARTUP_UPD_OFFLINE;
+            LeaveCriticalSection(&g_lock);
+            InterlockedExchange(&g_startupUpdBusy, 0);
+            return 0;
+        }
+        static char manifest[4096];
+        size_t mLen = 0u;
+        char err[192];
+        err[0] = '\0';
+        if (!AnyLinkHttpsGet(ANYLINK_INSTALL_RELEASE_BASE "update.txt",
+                             manifest, sizeof(manifest), &mLen,
+                             NULL, sizeof(manifest) - 1u,
+                             NULL, 0u, NULL, NULL, err, sizeof(err))) {
+            EnsureLock();
+            EnterCriticalSection(&g_lock);
+            g_startupUpd.state = ANYLINK_STARTUP_UPD_OFFLINE;
+            LeaveCriticalSection(&g_lock);
+            InterlockedExchange(&g_startupUpdBusy, 0);
+            return 0;
+        }
+        char verStr[32];
+        verStr[0] = '\0';
+        ParseKeyValueLine(manifest, "version", verStr, sizeof(verStr));
+        const unsigned long remoteVer = LaunchIni_ParseSemVer(verStr);
+        const bool isNewer = LaunchIni_IsNewerVersion(
+            remoteVer, ANYLINK_RELEASE_VERSION,
+            g_startupPluginActive, g_startupPluginVersion);
+
+        EnsureLock();
+        EnterCriticalSection(&g_lock);
+        g_startupUpd.remoteVersion = remoteVer;
+        _snprintf(g_startupUpd.remoteVersionText, sizeof(g_startupUpd.remoteVersionText) - 1u, "%s",
+                  verStr[0] ? verStr : "?");
+        g_startupUpd.remoteVersionText[sizeof(g_startupUpd.remoteVersionText) - 1u] = '\0';
+        g_startupUpd.state = isNewer ? ANYLINK_STARTUP_UPD_AVAILABLE : ANYLINK_STARTUP_UPD_UP_TO_DATE;
+        LeaveCriticalSection(&g_lock);
+        ManagerLog("[INSTALLER] Startup update check: local=%s remote=%s newer=%d",
+                   ANYLINK_RELEASE_VERSION_STR, verStr[0] ? verStr : "?", isNewer ? 1 : 0);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        EnsureLock();
+        EnterCriticalSection(&g_lock);
+        g_startupUpd.state = ANYLINK_STARTUP_UPD_OFFLINE;
+        LeaveCriticalSection(&g_lock);
+    }
+    InterlockedExchange(&g_startupUpdBusy, 0);
+    return 0;
+}
+
+} // namespace
+
+void AnyLinkInstaller_Init() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    memset(&g_snap, 0, sizeof(g_snap));
+    g_snap.state = ANYLINK_INSTALL_IDLE;
+    memset(&g_startupUpd, 0, sizeof(g_startupUpd));
+    g_startupUpd.state = ANYLINK_STARTUP_UPD_IDLE;
+    _snprintf(g_startupUpd.currentVersionText, sizeof(g_startupUpd.currentVersionText) - 1u, "%s",
+              ANYLINK_RELEASE_VERSION_STR);
+    g_startupUpd.currentVersionText[sizeof(g_startupUpd.currentVersionText) - 1u] = '\0';
+    LeaveCriticalSection(&g_lock);
+}
+
+bool AnyLinkInstaller_IsBusy() {
+    return InterlockedCompareExchange(&g_busy, 0, 0) != 0;
+}
+
+void AnyLinkInstaller_GetSnapshot(AnyLinkInstallerSnapshot& out) {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    out = g_snap;
+    LeaveCriticalSection(&g_lock);
+}
+
+bool AnyLinkInstaller_CheckFirstRunNeeded(bool pluginActive, int* outSavedLang) {
+    if (outSavedLang) *outSavedLang = -1;
+    EnsureAllDriveLinks();
+
+    static const char* const kCfgPaths[] = {
+        "Hdd1:\\Apps\\AnyLink 360\\config.ini",
+        "Usb0:\\Apps\\AnyLink 360\\config.ini",
+        "IntMu:\\Apps\\AnyLink 360\\config.ini",
+        "game:\\config.ini"
+    };
+
+    bool setupDone = false;
+    char buf[4096];
+    for (size_t i = 0; i < sizeof(kCfgPaths) / sizeof(kCfgPaths[0]); ++i) {
+        if (!ReadTextFile(kCfgPaths[i], buf, sizeof(buf))) continue;
+        char val[64];
+        if (outSavedLang && *outSavedLang < 0 &&
+            ParseKeyValueLine(buf, "language", val, sizeof(val))) {
+            const int parsed = ParseLangValue(val);
+            if (parsed >= 0 && parsed < ML_COUNT) *outSavedLang = parsed;
+        }
+        if (ParseKeyValueLine(buf, "setup_done", val, sizeof(val))) {
+            if (strcmp(val, "1") == 0 || LaunchIni_EqualsNoCase(val, "true")) {
+                setupDone = true;
+            }
+        }
+    }
+    return (!pluginActive && !setupDone);
+}
+
+bool AnyLinkInstaller_SaveConfigPrefs(int lang, bool setupDone, int usbEthEnabled, const char* driveRoot) {
+    EnsureAllDriveLinks();
+    const char* root = (driveRoot && driveRoot[0]) ? driveRoot : (DriveWritable("Hdd1:") ? "Hdd1:" : "Usb0:");
+    char appsRoot[260], appsDir[260], cfgPath[260];
+    _snprintf(appsRoot, sizeof(appsRoot) - 1u, "%s\\Apps", root); appsRoot[sizeof(appsRoot) - 1u] = '\0';
+    _snprintf(appsDir,  sizeof(appsDir)  - 1u, "%s\\Apps\\AnyLink 360", root); appsDir[sizeof(appsDir) - 1u] = '\0';
+    _snprintf(cfgPath,  sizeof(cfgPath)  - 1u, "%s\\config.ini", appsDir); cfgPath[sizeof(cfgPath) - 1u] = '\0';
+    CreateDirectoryA(appsRoot, NULL);
+    CreateDirectoryA(appsDir, NULL);
+
+    static char s_in[8192];
+    static char s_out[8192];
+    s_in[0] = '\0';
+    s_out[0] = '\0';
+    ReadTextFile(cfgPath, s_in, sizeof(s_in));
+
+    size_t pos = 0u;
+    bool wroteLang = false;
+    bool wroteSetup = false;
+    bool wroteEth = false;
+    const char* langCode = MLangCode(lang);
+
+    if (s_in[0] != '\0') {
+        const char* p = s_in;
+        while (*p) {
+            const char* nl = strchr(p, '\n');
+            const size_t rawLen = nl ? static_cast<size_t>(nl - p) : strlen(p);
+            size_t cleanLen = rawLen;
+            if (cleanLen > 0u && p[cleanLen - 1u] == '\r') --cleanLen;
+            char trimmed[256];
+            LaunchIni_TrimCopy(p, cleanLen, trimmed, sizeof(trimmed));
+            const char* eq = strchr(trimmed, '=');
+            char key[64];
+            key[0] = '\0';
+            if (eq) LaunchIni_TrimCopy(trimmed, static_cast<size_t>(eq - trimmed), key, sizeof(key));
+
+            if (LaunchIni_EqualsNoCase(key, "language")) {
+                if (!wroteLang) {
+                    char line[64];
+                    _snprintf(line, sizeof(line) - 1u, "language=%s\r\n", langCode);
+                    line[sizeof(line) - 1u] = '\0';
+                    LaunchIni_AppendStr(s_out, sizeof(s_out), pos, line);
+                    wroteLang = true;
+                }
+            } else if (LaunchIni_EqualsNoCase(key, "setup_done")) {
+                if (!wroteSetup) {
+                    LaunchIni_AppendStr(s_out, sizeof(s_out), pos, setupDone ? "setup_done=1\r\n" : "setup_done=0\r\n");
+                    wroteSetup = true;
+                }
+            } else if (usbEthEnabled >= 0 && LaunchIni_EqualsNoCase(key, "usb_eth_enabled")) {
+                if (!wroteEth) {
+                    LaunchIni_AppendStr(s_out, sizeof(s_out), pos, usbEthEnabled ? "usb_eth_enabled=1\r\n" : "usb_eth_enabled=0\r\n");
+                    wroteEth = true;
+                }
+            } else if (cleanLen > 0u) {
+                LaunchIni_Append(s_out, sizeof(s_out), pos, p, cleanLen);
+                LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "\r\n");
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+
+    if (!wroteLang) {
+        char line[64];
+        _snprintf(line, sizeof(line) - 1u, "language=%s\r\n", langCode);
+        line[sizeof(line) - 1u] = '\0';
+        LaunchIni_AppendStr(s_out, sizeof(s_out), pos, line);
+    }
+    if (!wroteSetup && setupDone) {
+        LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "setup_done=1\r\n");
+    }
+    if (!wroteEth && usbEthEnabled >= 0) {
+        LaunchIni_AppendStr(s_out, sizeof(s_out), pos, usbEthEnabled ? "usb_eth_enabled=1\r\n" : "usb_eth_enabled=0\r\n");
+    }
+    return WriteTextFileSafe(cfgPath, s_out);
+}
+
+int AnyLinkInstaller_DetectHack(unsigned long activePluginVariant, bool* outHighConfidence) {
+    EnsureAllDriveLinks();
+    HackDetectSignals sig;
+    memset(&sig, 0, sizeof(sig));
+    sig.activePluginVariant = activePluginVariant;
+    sig.modulePploaderLoaded = ModuleLoaded("pploader.xex");
+    sig.moduleXeUnshackleLoaded = ModuleLoaded("XeUnshackle.xex");
+    sig.filePpLoaderExists =
+        FileExists("Hdd1:\\PeerPressure\\pploader.ini") ||
+        FileExists("Hdd1:\\PeerPressure\\pploader.xex") ||
+        FileExists("Usb0:\\PeerPressure\\pploader.ini");
+    sig.fileXeUnshackleOnUsb =
+        FileExists("Usb0:\\XeUnshackle.xex") ||
+        DirExists("Usb0:\\BadUpdatePayload") ||
+        DirExists("Usb0:\\ABadAvatar") ||
+        FileExists("Usb0:\\BadUpdatePayload\\XeUnshackle.xex");
+    sig.fileUsbLaunchIniExists = FileExists("Usb0:\\launch.ini");
+    sig.fileHddLaunchIniExists = FileExists("Hdd1:\\launch.ini");
+    return LaunchIni_DetectHackFromSignals(sig, outHighConfidence);
+}
+
+void AnyLinkInstaller_ScanEnvironment(int hackType, int driveMode, unsigned long activePluginVariant, AnyLinkInstallerEnv& out) {
+    memset(&out, 0, sizeof(out));
+    for (int i = 0; i < 5; ++i) out.slots.slots[i].isEmpty = true;
+    EnsureAllDriveLinks();
+
+    out.detectedHack = AnyLinkInstaller_DetectHack(activePluginVariant, &out.detectedHackConfident);
+    out.hddAvailable = DriveWritable("Hdd1:");
+    out.usbAvailable = DriveWritable("Usb0:");
+    out.localRghFound = FindLocalVariantXex(ANYLINK_HACK_RGH, NULL, 0u);
+    out.localXeFound  = FindLocalVariantXex(ANYLINK_HACK_ABADAVATAR, NULL, 0u);
+    out.localPpFound  = FindLocalVariantXex(ANYLINK_HACK_PEERPRESSURE, NULL, 0u);
+    out.localFwFound  = FindLocalFirmwareDir(NULL, 0u);
+
+    // Detectar versiones anteriores de AnyLink instaladas en consola.
+    static const char* const kOldPaths[] = {
+        "Hdd1:\\AnyLink360.xex",
+        "Hdd1:\\PeerPressure\\AnyLink360.xex",
+        "Usb0:\\AnyLink360.xex",
+        "Hdd1:\\Plugins\\AnyLink360.xex"
+    };
+    for (size_t i = 0; i < sizeof(kOldPaths) / sizeof(kOldPaths[0]); ++i) {
+        if (FileExists(kOldPaths[i])) {
+            out.oldAnyLinkFound = true;
+            _snprintf(out.oldAnyLinkPath, sizeof(out.oldAnyLinkPath) - 1u, "%s", kOldPaths[i]);
+            out.oldAnyLinkPath[sizeof(out.oldAnyLinkPath) - 1u] = '\0';
+            break;
+        }
+    }
+
+    const char* driveRoot = (driveMode == ANYLINK_DRIVE_USB0 || !out.hddAvailable) ? "Usb0:" : "Hdd1:";
+    if (hackType == ANYLINK_HACK_PEERPRESSURE) {
+        _snprintf(out.iniPath, sizeof(out.iniPath) - 1u, "%s\\PeerPressure\\pploader.ini", driveRoot);
+    } else if (hackType == ANYLINK_HACK_ABADAVATAR) {
+        _snprintf(out.iniPath, sizeof(out.iniPath) - 1u, "%s\\launch.ini",
+                  out.usbAvailable ? "Usb0:" : driveRoot);
+    } else {
+        _snprintf(out.iniPath, sizeof(out.iniPath) - 1u, "%s\\launch.ini", driveRoot);
+    }
+    out.iniPath[sizeof(out.iniPath) - 1u] = '\0';
+
+    static char s_scanBuf[16384];
+    if (ReadTextFile(out.iniPath, s_scanBuf, sizeof(s_scanBuf))) {
+        if (hackType == ANYLINK_HACK_PEERPRESSURE) {
+            out.slots.fileFound = true;
+            int lines = 0;
+            const char* p = s_scanBuf;
+            while (*p) {
+                const char* nl = strchr(p, '\n');
+                const size_t len = nl ? static_cast<size_t>(nl - p) : strlen(p);
+                char tr[128];
+                LaunchIni_TrimCopy(p, len, tr, sizeof(tr));
+                if (tr[0] != '\0') {
+                    ++lines;
+                    if (LaunchIni_IsConflictingPlugin(tr)) ++out.totalConflicts;
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+            out.pploaderLineCount = lines;
+        } else {
+            LaunchIni_ParseSlots(s_scanBuf, out.slots);
+            for (int i = 0; i < 5; ++i) {
+                if (out.slots.slots[i].isConflict) ++out.totalConflicts;
+            }
+        }
+    }
+}
+
+void AnyLinkInstaller_StartStartupUpdateCheck(bool pluginActive, unsigned long pluginVersion) {
+    if (InterlockedCompareExchange(&g_startupUpdBusy, 1, 0) != 0) return;
+    g_startupPluginActive = pluginActive;
+    g_startupPluginVersion = pluginVersion;
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    g_startupUpd.state = ANYLINK_STARTUP_UPD_CHECKING;
+    g_startupUpd.dismissed = false;
+    LeaveCriticalSection(&g_lock);
+
+    DWORD tid = 0u;
+    HANDLE h = CreateThread(NULL, 256u * 1024u, StartupUpdateCheckThread, NULL, 0u, &tid);
+    if (!h) {
+        InterlockedExchange(&g_startupUpdBusy, 0);
+        EnsureLock();
+        EnterCriticalSection(&g_lock);
+        g_startupUpd.state = ANYLINK_STARTUP_UPD_OFFLINE;
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
+    CloseHandle(h);
+}
+
+void AnyLinkInstaller_GetStartupUpdate(AnyLinkStartupUpdateInfo& out) {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    out = g_startupUpd;
+    LeaveCriticalSection(&g_lock);
+}
+
+void AnyLinkInstaller_DismissStartupUpdate() {
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    g_startupUpd.dismissed = true;
+    LeaveCriticalSection(&g_lock);
+}
+
+bool AnyLinkInstaller_CleanConflictsOnly(int hackType, int driveMode,
+                                         int* outRemoved, char* outIniPath, size_t iniCap) {
+    if (outRemoved) *outRemoved = 0;
+    if (outIniPath && iniCap > 0u) outIniPath[0] = '\0';
+    EnsureAllDriveLinks();
+
+    const bool hddOk = DriveWritable("Hdd1:");
+    const bool usbOk = DriveWritable("Usb0:");
+    const char* driveRoot = (driveMode == ANYLINK_DRIVE_USB0 || !hddOk) ? "Usb0:" : "Hdd1:";
+    char iniPath[260];
+    if (hackType == ANYLINK_HACK_PEERPRESSURE) {
+        _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\PeerPressure\\pploader.ini", driveRoot);
+    } else if (hackType == ANYLINK_HACK_ABADAVATAR) {
+        _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\launch.ini", usbOk ? "Usb0:" : driveRoot);
+    } else {
+        _snprintf(iniPath, sizeof(iniPath) - 1u, "%s\\launch.ini", driveRoot);
+    }
+    iniPath[sizeof(iniPath) - 1u] = '\0';
+    if (outIniPath && iniCap > 0u) {
+        _snprintf(outIniPath, iniCap - 1u, "%s", iniPath);
+        outIniPath[iniCap - 1u] = '\0';
+    }
+
+    static char s_in[16384];
+    static char s_out[18432];
+    if (!ReadTextFile(iniPath, s_in, sizeof(s_in))) return false;
+
+    size_t pos = 0u;
+    int removed = 0;
+    bool inPlugins = (hackType == ANYLINK_HACK_PEERPRESSURE);
+    const char* p = s_in;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        const size_t rawLen = nl ? static_cast<size_t>(nl - p) : strlen(p);
+        size_t cleanLen = rawLen;
+        if (cleanLen > 0u && p[cleanLen - 1u] == '\r') --cleanLen;
+        char trimmed[256];
+        LaunchIni_TrimCopy(p, cleanLen, trimmed, sizeof(trimmed));
+
+        if (hackType == ANYLINK_HACK_PEERPRESSURE) {
+            if (trimmed[0] != '\0' && LaunchIni_IsConflictingPlugin(trimmed)) {
+                ++removed;
+            } else {
+                if (!LaunchIni_Append(s_out, sizeof(s_out), pos, p, cleanLen)) return false;
+                if (!LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "\r\n")) return false;
+            }
+        } else {
+            if (trimmed[0] == '[' && strchr(trimmed, ']') != NULL) {
+                const char* close = strchr(trimmed, ']');
+                char secName[64];
+                LaunchIni_TrimCopy(trimmed + 1, static_cast<size_t>(close - (trimmed + 1)),
+                                   secName, sizeof(secName));
+                inPlugins = LaunchIni_EqualsNoCase(secName, "Plugins");
+                if (!LaunchIni_Append(s_out, sizeof(s_out), pos, p, cleanLen)) return false;
+                if (!LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "\r\n")) return false;
+            } else if (inPlugins && trimmed[0] != '\0' && trimmed[0] != ';' && trimmed[0] != '#') {
+                const char* eq = strchr(trimmed, '=');
+                int slot = 0;
+                char val[192];
+                val[0] = '\0';
+                if (eq) {
+                    char key[64];
+                    LaunchIni_TrimCopy(trimmed, static_cast<size_t>(eq - trimmed), key, sizeof(key));
+                    slot = LaunchIni_ParsePluginSlotKey(key);
+                    LaunchIni_TrimCopy(eq + 1, strlen(eq + 1), val, sizeof(val));
+                }
+                if (slot >= 1 && slot <= 5 && LaunchIni_IsConflictingPlugin(val)) {
+                    char emptyLine[32];
+                    _snprintf(emptyLine, sizeof(emptyLine) - 1u, "plugin%d = \r\n", slot);
+                    emptyLine[sizeof(emptyLine) - 1u] = '\0';
+                    if (!LaunchIni_AppendStr(s_out, sizeof(s_out), pos, emptyLine)) return false;
+                    ++removed;
+                } else {
+                    if (!LaunchIni_Append(s_out, sizeof(s_out), pos, p, cleanLen)) return false;
+                    if (!LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "\r\n")) return false;
+                }
+            } else {
+                if (!LaunchIni_Append(s_out, sizeof(s_out), pos, p, cleanLen)) return false;
+                if (!LaunchIni_AppendStr(s_out, sizeof(s_out), pos, "\r\n")) return false;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+
+    if (outRemoved) *outRemoved = removed;
+    if (removed == 0) return true;
+    const bool ok = WriteTextFileSafe(iniPath, s_out);
+    ManagerLog("[INSTALLER] CleanConflictsOnly %s: removed=%d ok=%d", iniPath, removed, ok ? 1 : 0);
+    return ok;
+}
+
+bool AnyLinkInstaller_Start(const AnyLinkInstallerOptions& opts) {
+    if (InterlockedCompareExchange(&g_busy, 1, 0) != 0) return false;
+    g_opts = opts;
+    EnsureLock();
+    EnterCriticalSection(&g_lock);
+    memset(&g_snap, 0, sizeof(g_snap));
+    g_snap.state = ANYLINK_INSTALL_WORKING;
+    g_snap.progress = 5u;
+    _snprintf(g_snap.stepText, sizeof(g_snap.stepText) - 1u, "Starting...");
+    _snprintf(g_snap.message, sizeof(g_snap.message) - 1u, "Preparing AnyLink 360 installation...");
+    LeaveCriticalSection(&g_lock);
+
+    DWORD tid = 0u;
+    HANDLE h = CreateThread(NULL, 256u * 1024u, InstallerWorkerThread, NULL, 0u, &tid);
+    if (!h) {
+        InterlockedExchange(&g_busy, 0);
+        SetSnap(ANYLINK_INSTALL_ERROR, 0u, "ERROR", "Failed to create installer thread.");
+        return false;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+void AnyLinkInstaller_RebootConsole() {
+    // 3 = HalRebootQuiesceRoutine (reinicio caliente seguro estandar en Xbox 360).
+    HalReturnToFirmware(3u);
+}
