@@ -72,7 +72,45 @@ $shaXe  = (Get-FileHash -LiteralPath $xeDst  -Algorithm SHA256).Hash.ToLowerInva
 $shaPp  = (Get-FileHash -LiteralPath $ppDst  -Algorithm SHA256).Hash.ToLowerInvariant()
 $shaMgr = (Get-FileHash -LiteralPath $mgrDst -Algorithm SHA256).Hash.ToLowerInvariant()
 
-$manifest = @(
+# Generar pack ligero de assets graficos + presets (formato ALFWPACK v1)
+# para que el asistente del Manager pueda descargar carátulas, nxeart y xw.presets
+# automáticamente incluso si el usuario descargó solo AnyLink360_Manager.xex.
+$assetsPackName = "AnyLink360_assets.pack"
+$assetsPackPath = Join-Path $root $assetsPackName
+$assetSources = @(
+    @{ Name = "GCFFFF3601.asset"; Path = (Join-Path $root "aurora_assets\GCFFFF3601.asset") },
+    @{ Name = "BKFFFF3601.asset"; Path = (Join-Path $root "aurora_assets\BKFFFF3601.asset") },
+    @{ Name = "GLFFFF3601.asset"; Path = (Join-Path $root "aurora_assets\GLFFFF3601.asset") },
+    @{ Name = "nxeart";           Path = (Join-Path $root "aurora_assets\nxeart") },
+    @{ Name = "xw.presets";       Path = (Join-Path $root "xw.presets") }
+) | Where-Object { Test-Path -LiteralPath $_.Path }
+
+$shaAssets = ""
+if ($assetSources.Count -gt 0) {
+    $ams = New-Object System.IO.MemoryStream
+    $abw = New-Object System.IO.BinaryWriter($ams)
+    try {
+        $abw.Write([byte[]][System.Text.Encoding]::ASCII.GetBytes("ALFWPACK"))
+        $abw.Write([uint32]1)
+        $abw.Write([uint32]$assetSources.Count)
+        foreach ($as in $assetSources) {
+            $nb = [System.Text.Encoding]::ASCII.GetBytes($as.Name)
+            $db = [System.IO.File]::ReadAllBytes($as.Path)
+            $abw.Write([uint16]$nb.Length)
+            $abw.Write($nb)
+            $abw.Write([uint32]$db.Length)
+            $abw.Write($db)
+        }
+        $abw.Flush()
+        [System.IO.File]::WriteAllBytes($assetsPackPath, $ams.ToArray())
+    } finally {
+        $abw.Dispose()
+        $ams.Dispose()
+    }
+    $shaAssets = (Get-FileHash -LiteralPath $assetsPackPath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$manifestLines = @(
     "manifest=1"
     "version=$Version"
     "build=$BuildId"
@@ -84,8 +122,12 @@ $manifest = @(
     "sha256_xe=$shaXe"
     "sha256_pp=$shaPp"
     "sha256_manager=$shaMgr"
-) -join "`r`n"
-$manifest += "`r`n"
+)
+if ($shaAssets) {
+    $manifestLines += "assets=$assetsPackName"
+    $manifestLines += "sha256_assets=$shaAssets"
+}
+$manifest = ($manifestLines -join "`r`n") + "`r`n"
 
 $manifestRoot = Join-Path $root "update.txt"
 [System.IO.File]::WriteAllText($manifestRoot, $manifest, [System.Text.Encoding]::ASCII)
@@ -103,6 +145,9 @@ if (-not $firmwareInfo -or -not (Test-Path -LiteralPath $firmwareInfo.PackPath))
 foreach ($f in @($rghDst, $xeDst, $ppDst, $mgrDst, $manifestRoot,
                  $firmwareInfo.ManifestPath, $firmwareInfo.PackPath)) {
     Copy-Item -LiteralPath $f -Destination $dist -Force
+}
+if ($shaAssets -and (Test-Path -LiteralPath $assetsPackPath)) {
+    Copy-Item -LiteralPath $assetsPackPath -Destination $dist -Force
 }
 
 # Copias adicionales que acompañan al release, sin ser referenciadas por update.txt.

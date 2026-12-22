@@ -102,6 +102,287 @@ static void EnsureAllDriveLinks() {
     MountLink("IntMu:", "\\Device\\BuiltInMuSfc");
 }
 
+static bool FileExists(const char* path);
+static bool CopyFileBinary(const char* src, const char* dst);
+static bool ReplaceFileAtomic(const char* tmpPath, const char* dstPath);
+static bool ParseKeyValueLine(const char* text, const char* key, char* out, size_t outCap);
+
+static unsigned int ReadU32LE_Inst(const unsigned char* p) {
+    return static_cast<unsigned int>(p[0]) |
+           (static_cast<unsigned int>(p[1]) << 8) |
+           (static_cast<unsigned int>(p[2]) << 16) |
+           (static_cast<unsigned int>(p[3]) << 24);
+}
+
+static unsigned short ReadU16LE_Inst(const unsigned char* p) {
+    return static_cast<unsigned short>(static_cast<unsigned int>(p[0]) |
+                                       (static_cast<unsigned int>(p[1]) << 8));
+}
+
+static bool UnpackAssetsPackFile(const char* packPath, const char* appsDir,
+                                 const char* mgrDir, unsigned long* outCount) {
+    if (outCount) *outCount = 0u;
+    FILE* f = fopen(packPath, "rb");
+    if (!f) return false;
+    unsigned char hdr[16];
+    if (fread(hdr, 1u, 16u, f) != 16u || memcmp(hdr, "ALFWPACK", 8u) != 0) {
+        fclose(f);
+        return false;
+    }
+    const unsigned int fmtVer = ReadU32LE_Inst(hdr + 8u);
+    const unsigned int count  = ReadU32LE_Inst(hdr + 12u);
+    if (fmtVer != 1u || count == 0u || count > 32u) {
+        fclose(f);
+        return false;
+    }
+
+    char auroraDir[280];
+    _snprintf(auroraDir, sizeof(auroraDir) - 1u, "%s\\aurora_assets", mgrDir);
+    auroraDir[sizeof(auroraDir) - 1u] = '\0';
+    CreateDirectoryA(appsDir, NULL);
+    CreateDirectoryA(mgrDir, NULL);
+    CreateDirectoryA(auroraDir, NULL);
+
+    static unsigned char s_copyBuf[8192];
+    unsigned long extracted = 0u;
+    bool ok = true;
+    for (unsigned int i = 0u; i < count; ++i) {
+        unsigned char nlenBuf[2];
+        if (fread(nlenBuf, 1u, 2u, f) != 2u) { ok = false; break; }
+        const unsigned int nlen = ReadU16LE_Inst(nlenBuf);
+        if (nlen == 0u || nlen >= 96u) { ok = false; break; }
+        char name[96];
+        if (fread(name, 1u, nlen, f) != nlen) { ok = false; break; }
+        name[nlen] = '\0';
+        unsigned char dlenBuf[4];
+        if (fread(dlenBuf, 1u, 4u, f) != 4u) { ok = false; break; }
+        const unsigned int dlen = ReadU32LE_Inst(dlenBuf);
+        if (dlen > 16u * 1024u * 1024u) { ok = false; break; }
+
+        char dst[300];
+        dst[0] = '\0';
+        if (_stricmp(name, "GCFFFF3601.asset") == 0 ||
+            _stricmp(name, "BKFFFF3601.asset") == 0 ||
+            _stricmp(name, "GLFFFF3601.asset") == 0) {
+            _snprintf(dst, sizeof(dst) - 1u, "%s\\%s", auroraDir, name);
+        } else if (_stricmp(name, "nxeart") == 0) {
+            _snprintf(dst, sizeof(dst) - 1u, "%s\\nxeart", mgrDir);
+        } else if (_stricmp(name, "xw.presets") == 0) {
+            _snprintf(dst, sizeof(dst) - 1u, "%s\\xw.presets", appsDir);
+        }
+        dst[sizeof(dst) - 1u] = '\0';
+
+        FILE* outF = NULL;
+        char tmpDst[320];
+        tmpDst[0] = '\0';
+        if (dst[0] != '\0') {
+            _snprintf(tmpDst, sizeof(tmpDst) - 1u, "%s.tmp", dst);
+            tmpDst[sizeof(tmpDst) - 1u] = '\0';
+            outF = fopen(tmpDst, "wb");
+        }
+
+        unsigned int rem = dlen;
+        while (rem > 0u) {
+            const size_t chunk = (rem > sizeof(s_copyBuf)) ? sizeof(s_copyBuf) : static_cast<size_t>(rem);
+            if (fread(s_copyBuf, 1u, chunk, f) != chunk) { ok = false; break; }
+            if (outF && fwrite(s_copyBuf, 1u, chunk, outF) != chunk) {
+                fclose(outF);
+                outF = NULL;
+                DeleteFileA(tmpDst);
+                ok = false;
+                break;
+            }
+            rem -= static_cast<unsigned int>(chunk);
+        }
+        if (outF) {
+            fflush(outF);
+            fclose(outF);
+            if (ok && ReplaceFileAtomic(tmpDst, dst)) {
+                ++extracted;
+            } else {
+                DeleteFileA(tmpDst);
+            }
+        }
+        if (!ok) break;
+    }
+    fclose(f);
+    if (outCount) *outCount = extracted;
+    return ok && extracted > 0u;
+}
+
+static void SyncAuroraGameDataCovers(const char* driveRoot, const char* mgrDir) {
+    static const char* const kAssetNames[3] = {
+        "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset"
+    };
+    static const char* const kAuroraFolders[6] = {
+        "AuroraLaunch", "Aurora", "Apps\\Aurora", "Dashboard\\Aurora", "Aurora 0.7b", "Aurora 0.7b.2"
+    };
+    char srcPath[3][300];
+    bool anySrc = false;
+    for (int i = 0; i < 3; ++i) {
+        _snprintf(srcPath[i], sizeof(srcPath[i]) - 1u, "%s\\aurora_assets\\%s", mgrDir, kAssetNames[i]);
+        srcPath[i][sizeof(srcPath[i]) - 1u] = '\0';
+        if (FileExists(srcPath[i])) anySrc = true;
+    }
+    if (!anySrc) return;
+
+    const char* roots[2] = { driveRoot, "Hdd1:" };
+    const int rootCount = (_stricmp(driveRoot, "Hdd1:") == 0) ? 1 : 2;
+    unsigned long syncedFolders = 0u;
+
+    for (int r = 0; r < rootCount; ++r) {
+        for (int a = 0; a < 6; ++a) {
+            char pattern[320];
+            _snprintf(pattern, sizeof(pattern) - 1u, "%s\\%s\\Data\\GameData\\FFFF3601_*",
+                      roots[r], kAuroraFolders[a]);
+            pattern[sizeof(pattern) - 1u] = '\0';
+            WIN32_FIND_DATAA fd;
+            HANDLE hFind = FindFirstFileA(pattern, &fd);
+            if (hFind == INVALID_HANDLE_VALUE) continue;
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) continue;
+                for (int i = 0; i < 3; ++i) {
+                    if (!FileExists(srcPath[i])) continue;
+                    char dst[340];
+                    _snprintf(dst, sizeof(dst) - 1u, "%s\\%s\\Data\\GameData\\%s\\%s",
+                              roots[r], kAuroraFolders[a], fd.cFileName, kAssetNames[i]);
+                    dst[sizeof(dst) - 1u] = '\0';
+                    CopyFileBinary(srcPath[i], dst);
+                }
+                ++syncedFolders;
+            } while (FindNextFileA(hFind, &fd));
+            FindClose(hFind);
+        }
+    }
+    if (syncedFolders > 0u) {
+        ManagerLog("[INSTALLER] Synced Aurora GameData covers into %lu FFFF3601_* folder(s).", syncedFolders);
+    }
+}
+
+static void EnsureAndInstallManagerAssets(const char* driveRoot, const char* appsDir,
+                                          const char* mgrDir, const char* curMgrPath,
+                                          const char* cachedManifest, bool allowOnline) {
+    char auroraDir[280];
+    _snprintf(auroraDir, sizeof(auroraDir) - 1u, "%s\\aurora_assets", mgrDir);
+    auroraDir[sizeof(auroraDir) - 1u] = '\0';
+    CreateDirectoryA(appsDir, NULL);
+    CreateDirectoryA(mgrDir, NULL);
+    CreateDirectoryA(auroraDir, NULL);
+
+    static const char* const kAssetNames[3] = {
+        "GCFFFF3601.asset", "BKFFFF3601.asset", "GLFFFF3601.asset"
+    };
+
+    // 1) Copiar assets locales si el Manager se lanzo desde otra carpeta/USB que ya los traia.
+    if (curMgrPath && curMgrPath[0] != '\0') {
+        char curDir[260];
+        _snprintf(curDir, sizeof(curDir) - 1u, "%s", curMgrPath);
+        curDir[sizeof(curDir) - 1u] = '\0';
+        char* lastSlash = NULL;
+        for (char* p = curDir; *p; ++p) {
+            if (*p == '\\' || *p == '/') lastSlash = p;
+        }
+        if (lastSlash) {
+            *lastSlash = '\0';
+            if (_stricmp(curDir, mgrDir) != 0) {
+                for (int i = 0; i < 3; ++i) {
+                    char s[300], d[300];
+                    _snprintf(s, sizeof(s) - 1u, "%s\\aurora_assets\\%s", curDir, kAssetNames[i]);
+                    _snprintf(d, sizeof(d) - 1u, "%s\\%s", auroraDir, kAssetNames[i]);
+                    s[sizeof(s) - 1u] = '\0';
+                    d[sizeof(d) - 1u] = '\0';
+                    if (FileExists(s) && !FileExists(d)) CopyFileBinary(s, d);
+                }
+                char sNxe[300], dNxe[300];
+                _snprintf(sNxe, sizeof(sNxe) - 1u, "%s\\nxeart", curDir);
+                _snprintf(dNxe, sizeof(dNxe) - 1u, "%s\\nxeart", mgrDir);
+                sNxe[sizeof(sNxe) - 1u] = '\0';
+                dNxe[sizeof(dNxe) - 1u] = '\0';
+                if (FileExists(sNxe) && !FileExists(dNxe)) CopyFileBinary(sNxe, dNxe);
+
+                char sPre[300], dPre[300];
+                _snprintf(sPre, sizeof(sPre) - 1u, "%s\\..\\AnyLink 360\\xw.presets", curDir);
+                _snprintf(dPre, sizeof(dPre) - 1u, "%s\\xw.presets", appsDir);
+                sPre[sizeof(sPre) - 1u] = '\0';
+                dPre[sizeof(dPre) - 1u] = '\0';
+                if (FileExists(sPre) && !FileExists(dPre)) CopyFileBinary(sPre, dPre);
+            }
+        }
+    }
+
+    // 2) Verificar si falta alguno de los 5 archivos (portadas Aurora, nxeart o xw.presets).
+    bool anyMissing = false;
+    for (int i = 0; i < 3; ++i) {
+        char p[300];
+        _snprintf(p, sizeof(p) - 1u, "%s\\%s", auroraDir, kAssetNames[i]);
+        p[sizeof(p) - 1u] = '\0';
+        if (!FileExists(p)) anyMissing = true;
+    }
+    char pNxe[300], pPre[300];
+    _snprintf(pNxe, sizeof(pNxe) - 1u, "%s\\nxeart", mgrDir);
+    _snprintf(pPre, sizeof(pPre) - 1u, "%s\\xw.presets", appsDir);
+    pNxe[sizeof(pNxe) - 1u] = '\0';
+    pPre[sizeof(pPre) - 1u] = '\0';
+    if (!FileExists(pNxe) || !FileExists(pPre)) anyMissing = true;
+
+    // 3) Si falta alguno y hay conexion, descargar AnyLink360_assets.pack desde GitHub con SHA-256.
+    if (anyMissing && allowOnline) {
+        SetSnap(ANYLINK_INSTALL_WORKING, 94u, "5/5 Manager Assets", "Downloading covers & assets from GitHub...");
+        static char s_fallbackMan[4096];
+        const char* man = (cachedManifest && cachedManifest[0] != '\0') ? cachedManifest : NULL;
+        char err[256];
+        err[0] = '\0';
+        if (!man) {
+            size_t mLen = 0u;
+            if (AnyLinkHttpsGet(ANYLINK_INSTALL_RELEASE_BASE "update.txt",
+                                s_fallbackMan, sizeof(s_fallbackMan), &mLen,
+                                NULL, sizeof(s_fallbackMan) - 1u,
+                                NULL, 0u, NULL, NULL, err, sizeof(err))) {
+                man = s_fallbackMan;
+            }
+        }
+        char packName[96];
+        char expectedSha[80];
+        if (man &&
+            ParseKeyValueLine(man, "assets", packName, sizeof(packName)) &&
+            ParseKeyValueLine(man, "sha256_assets", expectedSha, sizeof(expectedSha))) {
+            char url[320];
+            _snprintf(url, sizeof(url) - 1u, "%s%s", ANYLINK_INSTALL_RELEASE_BASE, packName);
+            url[sizeof(url) - 1u] = '\0';
+            char tmpPack[300];
+            _snprintf(tmpPack, sizeof(tmpPack) - 1u, "%s\\assets_pack.tmp", appsDir);
+            tmpPack[sizeof(tmpPack) - 1u] = '\0';
+            FILE* fOut = fopen(tmpPack, "wb");
+            if (fOut) {
+                char gotSha[80];
+                gotSha[0] = '\0';
+                const bool dlOk = AnyLinkHttpsGet(url, NULL, 0u, NULL, fOut, 24ull * 1024ull * 1024ull,
+                                                  gotSha, sizeof(gotSha), NULL, NULL, err, sizeof(err));
+                fflush(fOut);
+                fclose(fOut);
+                if (dlOk && LaunchIni_EqualsNoCase(gotSha, expectedSha)) {
+                    unsigned long extracted = 0u;
+                    if (UnpackAssetsPackFile(tmpPack, appsDir, mgrDir, &extracted)) {
+                        ManagerLog("[INSTALLER] Downloaded and installed %lu Manager asset(s) from %s (sha256 OK).",
+                                   extracted, packName);
+                    } else {
+                        ManagerLog("[INSTALLER] WARNING: failed unpacking %s.", packName);
+                    }
+                } else {
+                    ManagerLog("[INSTALLER] WARNING: assets pack download/SHA256 failed (%s).",
+                               err[0] ? err : "sha256 mismatch");
+                }
+                DeleteFileA(tmpPack);
+            }
+        } else {
+            ManagerLog("[INSTALLER] Note: update.txt has no assets pack entry; skipped online asset download.");
+        }
+    }
+
+    // 4) Actualizar tambien Aurora\Data\GameData\FFFF3601_* si Aurora ya indexo el Manager.
+    SyncAuroraGameDataCovers(driveRoot, mgrDir);
+}
+
 static bool FileExists(const char* path) {
     if (!path || !path[0]) return false;
     const DWORD attrs = GetFileAttributesA(path);
@@ -436,6 +717,8 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
         dlPluginValue[sizeof(dlPluginValue) - 1u] = '\0';
 
         // 2) Obtener e instalar el plugin XEX (Online SHA-256 o Local offline)
+        static char s_manifest[4096];
+        s_manifest[0] = '\0';
         char tmpPlugin[280];
         _snprintf(tmpPlugin, sizeof(tmpPlugin) - 1u, "%s.tmp", pluginDest);
         tmpPlugin[sizeof(tmpPlugin) - 1u] = '\0';
@@ -464,13 +747,12 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
             ManagerLog("[INSTALLER] Local plugin copied: %s -> %s", localSrc, pluginDest);
         } else {
             SetSnap(ANYLINK_INSTALL_WORKING, 20u, "2/5 Plugin (GitHub)", "Downloading update.txt from GitHub...");
-            static char manifest[4096];
             size_t mLen = 0u;
             char err[256];
             err[0] = '\0';
             if (!AnyLinkHttpsGet(ANYLINK_INSTALL_RELEASE_BASE "update.txt",
-                                 manifest, sizeof(manifest), &mLen,
-                                 NULL, sizeof(manifest) - 1u,
+                                 s_manifest, sizeof(s_manifest), &mLen,
+                                 NULL, sizeof(s_manifest) - 1u,
                                  NULL, 0u, NULL, NULL, err, sizeof(err))) {
                 SetSnapFmt(ANYLINK_INSTALL_ERROR, 20u, "ERROR",
                            "GitHub download failed: %s (check internet or use Local mode).",
@@ -480,8 +762,8 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
             }
             char xexName[96];
             char expectedSha[80];
-            if (!ParseKeyValueLine(manifest, VariantManifestKey(opts.hackType), xexName, sizeof(xexName)) ||
-                !ParseKeyValueLine(manifest, VariantShaKey(opts.hackType), expectedSha, sizeof(expectedSha))) {
+            if (!ParseKeyValueLine(s_manifest, VariantManifestKey(opts.hackType), xexName, sizeof(xexName)) ||
+                !ParseKeyValueLine(s_manifest, VariantShaKey(opts.hackType), expectedSha, sizeof(expectedSha))) {
                 SetSnap(ANYLINK_INSTALL_ERROR, 22u, "ERROR", "Invalid update.txt manifest.");
                 InterlockedExchange(&g_busy, 0);
                 return 0;
@@ -614,6 +896,7 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
             DeleteFileA("Usb0:\\Apps\\AnyLink 360\\boot.lock");
         }
         char curMgrPath[260];
+        curMgrPath[0] = '\0';
         if (AnyLinkUpdate_GetManagerPath(curMgrPath, sizeof(curMgrPath)) && curMgrPath[0] != '\0') {
             char dstMgrPath[260];
             _snprintf(dstMgrPath, sizeof(dstMgrPath) - 1u, "%s\\default.xex", mgrDir);
@@ -627,6 +910,13 @@ static DWORD WINAPI InstallerWorkerThread(LPVOID /*param*/) {
                 }
             }
         }
+
+        // Instalar portadas Aurora (GC/BK/GL), nxeart y xw.presets automaticamente
+        // (desde archivos locales junto al Manager o descargando AnyLink360_assets.pack
+        // si el usuario descargo solo AnyLink360_Manager.xex).
+        EnsureAndInstallManagerAssets(driveRoot, appsDir, mgrDir, curMgrPath, s_manifest,
+                                      opts.sourceMode != ANYLINK_SRC_LOCAL ||
+                                      XNetGetEthernetLinkStatus() != 0);
 
         AnyLinkInstaller_SaveConfigPrefs(opts.lang, true, opts.enableUsbEth ? 1 : 0, driveRoot);
 

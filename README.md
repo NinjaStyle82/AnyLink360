@@ -71,13 +71,13 @@ Pick whichever method is easiest for you:
 
 If your Xbox 360 has internet, you do **not** need the PC installer at all:
 
-1. Download **`AnyLink360_Manager_v5.1.zip`** from the [v5.1.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.1.0) and extract it to the root of your drive (`Hdd1:\`, or `Usb0:\` if you have no internal hard drive).
+1. Download **`AnyLink360_Manager.xex`** (or **`AnyLink360_Manager_v5.1.zip`**) from the [v5.1.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.1.0) and copy it to your Xbox 360 (hard drive or USB).
 2. Open **AnyLink 360 Manager** on your Xbox 360 (from Aurora, Omni360, FSD3, or XeXMenu).
 3. Follow the on-screen 5-step wizard:
    - Pick your **language** (7 languages).
    - Confirm your **hack type** (auto-detected).
    - Remove any **red conflicting plugins** with one button press (`X`) and choose your plugin slot.
-   - Choose **Install** — the Manager downloads and verifies the right plugin + all 60 Bluetooth adapter files automatically.
+   - Choose **Install** — the Manager automatically installs itself to `Apps\AnyLink 360 Manager\`, downloads and verifies the right plugin + all 60 Bluetooth adapter files + Aurora covers/assets (`aurora_assets`, `nxeart`, `xw.presets`), and updates `launch.ini` / `pploader.ini`!
 4. **Restart your Xbox 360.** A green bar at the top of the Manager confirms everything is active!
 
 *(Already have **v4.1 or v5.0** installed? Just open the Manager → **Settings → `UPDATE (GITHUB)`** and restart — it updates automatically!)*
