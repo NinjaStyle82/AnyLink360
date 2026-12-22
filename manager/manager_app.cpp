@@ -2034,7 +2034,11 @@ private:
             if (in.pressA) {
                 m_uiAudio.PlayClick();
                 AnyLinkInstaller_DismissStartupUpdate();
-                OpenInstallerWizard(false, true);
+                // El aviso de inicio debe usar el actualizador real (plugin +
+                // Manager, comparando version y build). El asistente instalador
+                // solo bajaba plugin/firmware y dejaba el Manager viejo, por lo
+                // que el aviso volvia a salir en cada arranque.
+                StartUpdateFromUi();
                 return;
             }
             if (in.pressB) {
