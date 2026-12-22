@@ -26,7 +26,7 @@ Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 
 - **Install directly on your Xbox 360 (no PC needed):** Open `AnyLink360_Manager.xex` on your console and a simple step-by-step wizard (in **7 languages**) sets up your plugin, Bluetooth drivers, covers, and settings automatically.
 - **Complete Windows Uninstaller:** Built right into `AnyLink360_Installer.exe` — cleanly removes every trace of AnyLink 360 while leaving your dashboard and other plugins untouched.
-- **Better Xbox Guide Quick Panel (7 languages):** Press the **Xbox Guide button → AnyLink 360** anytime to slide Sound or Mic volume smoothly with **D-Pad Left / Right**, or disconnect all Bluetooth controllers with one click.
+- **Better Xbox Guide Quick Panel (7 languages):** Press the **Xbox Guide button → AnyLink 360** anytime to adjust BT Audio, USB Audio, and Mic live on a new **Xbox-green volume bar** with **D-Pad Left / Right**, disconnect all Bluetooth controllers with one click, or **open the Manager directly** without returning to the dashboard.
 - **Cleaner Bluetooth audio:** Fixed random audio cuts and low background hum for smooth, clear wireless sound.
 - **5.1 & 7.1 Surround Sound over USB:** Output Stereo, 5.1, or 7.1 surround audio through compatible USB sound cards and headsets, with a built-in speaker test in the Manager.
 - **Cloud gaming & any dashboard:** Fixed red-ring freezes when using **GodStix** or **NexusPlay** cloud gaming, and improved compatibility with **Aurora, Omni360, FSD3**, and other dashboards (including `480p` / `4:3` TVs).
