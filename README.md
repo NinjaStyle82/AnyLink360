@@ -4,7 +4,7 @@
 
 **Use modern controllers, Bluetooth or USB headsets (including 5.1 / 7.1 surround sound), keyboards, mice, and faster USB Ethernet internet on your Xbox 360.**
 
-Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressure (experimental)** — with **Aurora, Omni360, FSD3**, or any other dashboard.
+Works on **RGH (normal) / JTAG**, **ABadAvatar + XeUnshackle**, and **Peer Pressure (experimental)** — with **Aurora, Omni360, FSD3**, or any other dashboard.
 
 👉 **Download v5.3.0:** https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0
 
@@ -87,7 +87,7 @@ Best if your Xbox 360 is connected to the internet:
 Great if you prefer setting up from Windows (works with or without internet):
 
 1. Download **`AnyLink360_Installer.exe`** from the [v5.3.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0) and open it on Windows 10/11 (64-bit).
-2. Pick your console type (**RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, or **Peer Pressure**).
+2. Pick your console type (**RGH (normal) / JTAG**, **ABadAvatar + XeUnshackle**, or **Peer Pressure**).
 3. Connect by **FTP** (enter your Xbox IP; default user `xbox`, password `xbox`) or select your **Xbox drive** plugged into your PC.
    - *(Optional)* Check the **Xbox Wireless Adapter** box only if you use Microsoft's official Xbox Wireless Adapter for Windows.
 4. Click **Install**, wait for it to finish, and **restart your Xbox 360**.
@@ -99,7 +99,7 @@ Great if you prefer setting up from Windows (works with or without internet):
 ### Option 3: Manual Installation
 
 1. Download your console's plugin from the [v5.3.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0) and **rename it to `AnyLink360.xex`**:
-   - **RGH / JTAG / RGH3:** `AnyLink360_RGH.xex` *(same as `AnyLink360_RGH_JTAG.xex`)*
+   - **RGH (normal) / JTAG:** `AnyLink360_RGH.xex` *(same as `AnyLink360_RGH_JTAG.xex`)*
    - **ABadAvatar + XeUnshackle:** `AnyLink360_XeUnshackle.xex`
    - **Peer Pressure (experimental):** `AnyLink360_PeerPressure.xex`
 2. Copy **`AnyLink360.xex`** to the root of your drive (`Hdd1:\AnyLink360.xex`, or `Usb0:\AnyLink360.xex` if you have no internal hard drive). *(For Peer Pressure, copy it to `Hdd1:\PeerPressure\AnyLink360.xex` instead.)*
@@ -117,7 +117,7 @@ Great if you prefer setting up from Windows (works with or without internet):
 ## Tested Setup & Help
 
 Personally tested on:
-- **Console:** **Xbox 360 RGH3** running **Aurora** and **Omni360**.
+- **Console:** **Xbox 360 RGH (normal)** running **Aurora** and **Omni360**.
 - **Bluetooth adapter:** **TP-Link UB500** — USB ID **`2357:0604`**.
 - **USB Ethernet adapter:** **Realtek RTL8153** — USB ID **`0BDA:8153`**.
 
