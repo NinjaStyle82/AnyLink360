@@ -1317,9 +1317,9 @@ static void TestV51PowerAAndManagerRevision() {
        BtAudioReconnectPolicy_NextIndex(audioMix, 0, 0) == -1,
        "BT audio auto-reconnect salta HID y soporta cursor inicial/invalido");
     ck(CloudCompat_IsGodStixCloudTitle(0xFFFF011Du) &&
-       !CloudCompat_IsGodStixCloudTitle(0x05AB81F0u) &&
+       CloudCompat_IsGodStixCloudTitle(0x05AB81F0u) &&
        !CloudCompat_IsGodStixCloudTitle(0x30000EC8u),
-       "Compatibilidad cloud solo se activa para el titulo GodStix cloud");
+       "Compatibilidad cloud se activa para tienda y juego GodStix");
 }
 
 int main() {
