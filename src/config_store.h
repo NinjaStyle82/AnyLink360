@@ -88,6 +88,9 @@ struct AnyLinkConfig {
     // kernel (XInput/Guide/Overlay) ni captura MEC. Deja USB/BT/HID y el
     // microfono, pero desactiva el enrutado de audio del juego.
     bool safeMode;
+    // Modo cloud gaming (GodStix/NexusPlay): no inicializa AmpJack en este
+    // arranque; requiere reinicio para aplicar y para volver al modo normal.
+    bool cloudGamingMode;
     bool guideQuickPanel;  // mini-panel rapido en el menu Guia (guide_quick_panel)
     u8 language;           // 0 EN, 1 ES, 2 PT, 3 FR, 4 RU, 5 PL, 6 DE
     u8 uiTheme;            // 0 verde, 1 azul, 2 rojo, 3 naranja, 4 morado
@@ -131,6 +134,8 @@ void Config_SetVibrationScale(u8 percent);
 u8   Config_GetVibrationScale();
 void Config_SetImpulseTriggers(bool enabled);
 bool Config_GetImpulseTriggers();
+void Config_SetCloudGamingMode(bool enabled);
+bool Config_GetCloudGamingMode();
 // Control en caliente de volumen/mute del microfono (BT y USB). Devuelve 0..100.
 void Config_SetMicControl(u8 volumePercent, bool enabled, bool muted);
 u8   Config_GetMicGainPercent();

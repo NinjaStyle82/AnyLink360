@@ -213,6 +213,8 @@ AnyLinkIpcClient::AnyLinkIpcClient()
       m_pSetTheme(NULL),
       m_pSetManagerAdvanced(NULL),
       m_pSetDs4Audio(NULL),
+      m_pSetCloudGamingMode(NULL),
+      m_pGetCloudGamingMode(NULL),
       m_pSetKbmEnabled(NULL),
       m_pSetKbmSensitivity(NULL),
       m_pSetKbmDeadzone(NULL),
@@ -312,6 +314,8 @@ bool AnyLinkIpcClient::TryAttach() {
         m_pSetTheme            = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_THEME));
         m_pSetManagerAdvanced  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_MANAGER_ADVANCED));
         m_pSetDs4Audio         = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_DS4_AUDIO));
+        m_pSetCloudGamingMode  = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_CLOUD_GAMING_MODE));
+        m_pGetCloudGamingMode  = reinterpret_cast<FnNoArg>(ResolveProc(hMod, ANYLINK_ORD_GET_CLOUD_GAMING_MODE));
         m_pSetKbmEnabled       = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_ENABLED));
         m_pSetKbmSensitivity   = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_SENSITIVITY));
         m_pSetKbmDeadzone      = reinterpret_cast<FnUlong>(ResolveProc(hMod, ANYLINK_ORD_SET_KBM_DEADZONE));
@@ -585,6 +589,17 @@ bool AnyLinkIpcClient::SetManagerAdvanced(unsigned long enabled) {
 bool AnyLinkIpcClient::SetDs4Audio(unsigned long enabled) {
     if (!m_attached || !m_pSetDs4Audio) return false;
     __try { return m_pSetDs4Audio(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::SetCloudGamingMode(unsigned long enabled) {
+    if (!m_attached || !m_pSetCloudGamingMode) return false;
+    __try { return m_pSetCloudGamingMode(enabled) != 0u; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
+}
+
+bool AnyLinkIpcClient::GetCloudGamingMode(bool& outEnabled) {
+    outEnabled = false;
+    if (!m_attached || !m_pGetCloudGamingMode) return false;
+    __try { outEnabled = (m_pGetCloudGamingMode() != 0u); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { m_attached = false; return false; }
 }
 
 bool AnyLinkIpcClient::SetKbmEnabled(unsigned long enabled) {

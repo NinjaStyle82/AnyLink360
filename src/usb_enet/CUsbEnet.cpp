@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "UsbEnetChipset.h"
 #include "EnetInitDiag.h"
 #include "../enet_nic_policy.h"
@@ -39,6 +39,7 @@ C_ASSERT(sizeof(CEnetAddr) == EnetNicPolicy::kNodeIdLength);
 
 CUsbEnet g_UsbEnet;
 static volatile LONG g_RetiredDmaBuffer;
+static volatile LONG g_LinkStateNotifyDeferred = 0;
 
 VOID UsbEnetReleaseRetiredBuffer() {
 	if (KeGetCurrentIrql() != PASSIVE_LEVEL)
@@ -2252,6 +2253,15 @@ VOID __fastcall CUsbEnet::AsyncCompletionRoutineStopReceiving(PUSBD_ASYNC_REQUES
 	Context->CompleteStopReceiving(Status);
 }
 
+
+// #59: drena en PASSIVE_LEVEL las notificaciones de enlace que llegaron
+// desde un DPC (p.ej. el link-up del RTL8153). Los callbacks de XNet no deben
+// ejecutarse en IRQL elevado en XeUnShackle/ABadAvatar.
+VOID CUsbEnetServiceDeferredLinkNotifications() {
+	if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+	if (InterlockedExchange(&g_LinkStateNotifyDeferred, 0) == 0) return;
+	g_UsbEnet.NotifyLinkStateChangedToUsers();
+}
 VOID __fastcall CUsbEnet::NicAttachUser(CNicUser* User) {
 	USBENET_LOG("NicAttachUser this=%p user=%p", this, User);
 
@@ -2368,6 +2378,10 @@ VOID __fastcall CUsbEnet::NicAttachUser(CNicUser* User) {
 }
 
 VOID __fastcall CUsbEnet::NotifyLinkStateChangedToUsers() {
+	if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+		InterlockedExchange(&g_LinkStateNotifyDeferred, 1);
+		return;
+	}
 	USBENET_CONN("link-notify enter this=%p flags=0x%08X link=0x%08X attached=%ld stage=%u irql=%u cpu=%u", this, Flags, LinkState, DeviceAttached, InitStage, KeGetCurrentIrql(), GetCurrentProcessorNumber());
 	for (;;) {
 		CNicUser* Users[16];

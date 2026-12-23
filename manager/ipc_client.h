@@ -54,6 +54,8 @@ public:
     bool SetTheme(unsigned long theme);
     bool SetManagerAdvanced(unsigned long enabled);
     bool SetDs4Audio(unsigned long enabled);
+    bool SetCloudGamingMode(unsigned long enabled);
+    bool GetCloudGamingMode(bool& outEnabled);
     bool SetKbmEnabled(unsigned long enabled);
     bool SetKbmSensitivity(unsigned long value);
     bool SetKbmDeadzone(unsigned long value);
@@ -141,6 +143,8 @@ private:
     FnUlong      m_pSetTheme;
     FnUlong      m_pSetManagerAdvanced;
     FnUlong      m_pSetDs4Audio;
+    FnUlong      m_pSetCloudGamingMode;
+    FnNoArg      m_pGetCloudGamingMode;
     FnUlong      m_pSetKbmEnabled;
     FnUlong      m_pSetKbmSensitivity;
     FnUlong      m_pSetKbmDeadzone;

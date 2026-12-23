@@ -73,3 +73,5 @@ EXPORTS
     AnyLink360_SetUsbEthEnabled        @71
     AnyLink360_ReloadFirmware          @72
     AnyLink360_SetGuitarMode           @73
+    AnyLink360_SetCloudGamingMode      @74
+    AnyLink360_GetCloudGamingMode      @75

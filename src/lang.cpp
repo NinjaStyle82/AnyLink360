@@ -1,4 +1,4 @@
-#include "lang.h"
+﻿#include "lang.h"
 
 #include <string.h>
 
@@ -102,7 +102,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Disconnect BT Pads",
         L"Audio / Mic",
         L"Open Manager",
-        L"AnyLink 360 Manager not found on HDD/USB."
+        L"AnyLink 360 Manager not found on HDD/USB.",
+        L"AnyLink: Cloud mode (no AmpJack and no Bluetooth audio)"
     },
     // ------------------------------------------------------------------ ES
     {
@@ -200,7 +201,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Desconectar mandos BT",
         L"Sonido / Mic",
         L"Abrir Manager",
-        L"No se encontr\u00F3 AnyLink 360 Manager en HDD/USB."
+        L"No se encontr\u00F3 AnyLink 360 Manager en HDD/USB.",
+        L"AnyLink: modo Cloud (sin AmpJack y sin audio Bluetooth)"
     },
     // ------------------------------------------------------------------ PT
     {
@@ -298,7 +300,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Desligar comandos BT",
         L"Som / Mic",
         L"Abrir Manager",
-        L"AnyLink 360 Manager n\u00E3o encontrado em HDD/USB."
+        L"AnyLink 360 Manager n\u00E3o encontrado em HDD/USB.",
+        L"AnyLink: modo Cloud (sem AmpJack e sem audio Bluetooth)"
     },
     // ------------------------------------------------------------------ FR
     {
@@ -396,7 +399,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Deconnecter manettes BT",
         L"Son / Micro",
         L"Ouvrir Manager",
-        L"AnyLink 360 Manager introuvable sur HDD/USB."
+        L"AnyLink 360 Manager introuvable sur HDD/USB.",
+        L"AnyLink : mode Cloud (sans AmpJack et sans audio Bluetooth)"
     },
     // ------------------------------------------------------------------ RU
     {
@@ -494,7 +498,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Otklyuchit gejmpady BT",
         L"Zvuk / Mik",
         L"Otkryt Manager",
-        L"AnyLink 360 Manager ne nayden na HDD/USB."
+        L"AnyLink 360 Manager ne nayden na HDD/USB.",
+        L"AnyLink: rezhim Cloud (bez AmpJack i bez Bluetooth-audio)"
     },
     // ------------------------------------------------------------------ PL
     {
@@ -592,7 +597,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"Rozlacz pady BT",
         L"Dzwiek / Mik",
         L"Otworz Manager",
-        L"Nie znaleziono AnyLink 360 Manager na HDD/USB."
+        L"Nie znaleziono AnyLink 360 Manager na HDD/USB.",
+        L"AnyLink: tryb Cloud (bez AmpJack i bez audio Bluetooth)"
     },
     // ------------------------------------------------------------------ DE
     {
@@ -690,7 +696,8 @@ const wchar_t* const kTexts[LANG_COUNT][LT_COUNT] = {
         L"BT-Controller trennen",
         L"Ton / Mikro",
         L"Manager \u00F6ffnen",
-        L"AnyLink 360 Manager auf HDD/USB nicht gefunden."
+        L"AnyLink 360 Manager auf HDD/USB nicht gefunden.",
+        L"AnyLink: Cloud-Modus (ohne AmpJack und ohne Bluetooth-Audio)"
     }
 };
 

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,9 +15,9 @@ static const unsigned int ANYLINK_IPC_MAX_DEVICES = 16u;
 
 // Version real del release (independiente del protocolo IPC). El Manager la
 // usa para comparar contra update.txt. Formato: MAJOR<<16 | MINOR<<8 | PATCH.
-static const unsigned int ANYLINK_RELEASE_VERSION = 0x00050200u; // 5.2.0
-static const char ANYLINK_RELEASE_VERSION_STR[] = "5.2.0";
-#define ANYLINK_RELEASE_VERSION_TEXT "5.2.0"
+static const unsigned int ANYLINK_RELEASE_VERSION = 0x00050300u; // 5.3.0
+static const char ANYLINK_RELEASE_VERSION_STR[] = "5.3.0";
+#define ANYLINK_RELEASE_VERSION_TEXT "5.3.0"
 
 // Variante de build reportada por el plugin activo.
 static const unsigned int ANYLINK_BUILD_VARIANT_UNKNOWN = 0u;
@@ -99,6 +99,8 @@ static const unsigned int ANYLINK_ORD_GET_USB_ENET_STATUS    = 70u;
 static const unsigned int ANYLINK_ORD_SET_USB_ETH_ENABLED    = 71u;
 static const unsigned int ANYLINK_ORD_RELOAD_FIRMWARE        = 72u;
 static const unsigned int ANYLINK_ORD_SET_GUITAR_MODE        = 73u;
+static const unsigned int ANYLINK_ORD_SET_CLOUD_GAMING_MODE  = 74u;
+static const unsigned int ANYLINK_ORD_GET_CLOUD_GAMING_MODE  = 75u;
 
 #pragma pack(push, 4)
 

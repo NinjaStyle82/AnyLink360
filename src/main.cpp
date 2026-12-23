@@ -1,4 +1,4 @@
-#include "anylink_time.h"
+﻿#include "anylink_time.h"
 
 #if defined(_XBOX)
 #include <xtl.h>
@@ -98,7 +98,7 @@ extern "C" {
     NTSTATUS __stdcall NtClose(HANDLE Handle);
 }
 
-// PRUEBA DE VIDA INMEDIATA (Línea 1 de MainThread):
+// PRUEBA DE VIDA INMEDIATA (LÃ­nea 1 de MainThread):
 // Usa directamente NtCreateFile + NtWriteFile + NtClose de xboxkrnl.exe SIN CRT ni ObCreateSymbolicLink.
 static bool WriteAliveProofOnDevice(const char* deviceRoot) {
     if (!deviceRoot || !deviceRoot[0]) return false;
@@ -150,7 +150,7 @@ static bool WriteAliveProofOnDevice(const char* deviceRoot) {
             return true;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        // Nunca propagar una excepción desde la prueba de vida
+        // Nunca propagar una excepciÃ³n desde la prueba de vida
     }
     return false;
 }
@@ -235,6 +235,7 @@ XamGetCurrentTitleId_t g_pfnGetTitleId = NULL;
 static AudioCapture s_audioCapture;
 static UsbBtDriver  s_btDriver;
 static volatile LONG g_safeModeActive = 0;
+static volatile LONG g_cloudGamingModeActive = 0;
 
 void SafeShutdown(const char* moduleName, u32 exceptionCode, void* exceptionAddr) {
     g_running = false;
@@ -440,17 +441,17 @@ static void UpdateTitleGate() {
     {
         static bool s_cloudCompat = false;
         static bool s_guideBeforeCloud = false;
-        const bool cloud = CloudCompat_IsGodStixCloudTitle(titleId);
+        const bool cloud = CloudCompat_NextActive(s_cloudCompat, titleId);
         if (cloud != s_cloudCompat) {
             if (cloud) {
                 s_guideBeforeCloud = GuidePanel_IsEnabled();
                 GuidePanel_SetEnabled(false);
                 AmpJack_SetCloudCompatibility(true);
-                LogInfo("[CLOUD] Juego en la nube GodStix detectado: overlay/Guia/voz/MEC pausados; Ethernet/BT/HID/mandos activos.");
+                LogInfo("[CLOUD] Sesion GodStix/NexusPlay detectada: overlay/Guia/voz/MEC pausados; Ethernet/BT/HID/mandos activos.");
             } else {
                 GuidePanel_SetEnabled(s_guideBeforeCloud);
                 AmpJack_SetCloudCompatibility(false);
-                LogInfo("[CLOUD] Saliendo de juego en la nube GodStix: overlay/Guia/voz/MEC reanudados.");
+                LogInfo("[CLOUD] Saliendo de sesion GodStix/NexusPlay: overlay/Guia/voz/MEC reanudados.");
             }
             s_cloudCompat = cloud;
         }
@@ -461,10 +462,10 @@ static void UpdateTitleGate() {
 
 static void RunAnyLinkMain(void* pluginModuleHandle) {
     g_pluginModule = pluginModuleHandle;
-    // 1. Detección temprana de unidad. En consolas solo-USB o ABadAvatar el
+    // 1. DetecciÃ³n temprana de unidad. En consolas solo-USB o ABadAvatar el
     // almacenamiento puede tardar varios segundos en enumerarse (DashLaunch
-    // carga muy temprano). Si aún no está listo tras 10 s, NO abortamos:
-    // iniciamos los drivers con valores por defecto y reintentamos en 2º plano.
+    // carga muy temprano). Si aÃºn no estÃ¡ listo tras 10 s, NO abortamos:
+    // iniciamos los drivers con valores por defecto y reintentamos en 2Âº plano.
     bool hasStorage = false;
     for (int stAttempt = 0; stAttempt < 50 && g_running; ++stAttempt) {
         if (ResolveAppsConfigDir(pluginModuleHandle, g_appsDir, sizeof(g_appsDir))) {
@@ -508,6 +509,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     Config_SetImpulseTriggers(initCfg.impulseTriggers);
     Config_SetMicControl(initCfg.micVolume, initCfg.micEnabled, initCfg.micMuted);
     Config_SetDiagVerbose(initCfg.diagVerbose);
+    Config_SetCloudGamingMode(initCfg.cloudGamingMode);
     Lang_Set(initCfg.language);
     g_uiTheme = initCfg.uiTheme;
     Kbm_Init(g_appsDir);
@@ -535,7 +537,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         LogInfo("[COMPAT] hidmouse.xex cargado: raton/teclado HID nativos preservados para 240p Dream.");
     }
 
-    // 2. Protección anti-bootloop (boot.lock o combo LB + RB)
+    // 2. ProtecciÃ³n anti-bootloop (boot.lock o combo LB + RB)
     const bool bootLockPresent = hasStorage && BootLockExists(g_appsDir);
     const bool safeComboHeld = IsSafeModeButtonComboHeld();
     if (bootLockPresent || safeComboHeld) {
@@ -586,7 +588,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // UsbdSecPatch condicional: en XeUnshackle ya esta y no se toca; en
     // RGH/JTAG sin parche se aplica aqui. NUNCA en modo seguro (safe_mode=1),
     // que es el escape hatch para consolas con cuelgues de kernel/E71.
-    if (!initCfg.safeMode) {
+    if (!initCfg.safeMode && !initCfg.cloudGamingMode) {
         if (UsbdSec_EnsurePatch()) {
             Compat_SetUsbdSecPatchActive(true);
         }
@@ -622,6 +624,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     }
 
     InterlockedExchange(&g_safeModeActive, initCfg.safeMode ? 1 : 0);
+    InterlockedExchange(&g_cloudGamingModeActive, initCfg.cloudGamingMode ? 1 : 0);
     g_pipelinePtr = NULL;
 
     AudioCapture& audioCapture = s_audioCapture;
@@ -667,8 +670,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 
     // 2b. Inicializar modulo AmpJack solo fuera de Modo Seguro (en Modo Seguro no
     // arrancan los hilos AmpJack y no debe reclamar dispositivos USB GIP/MT76).
-    if (!initCfg.safeMode) {
+    if (!initCfg.safeMode && !initCfg.cloudGamingMode) {
         AmpJack_Initialize(false);
+    } else if (initCfg.cloudGamingMode) {
+        LogInfo("[CLOUD-MODE] Modo cloud gaming activo: AmpJack y captura MEC omitidos en este arranque.");
     }
 
     // 3. Registrar driver USBD Bluetooth en kernel
@@ -712,7 +717,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // La captura HID se activa AQUI (despues del sondeo BT en frio), nunca
     // durante la enumeracion inicial del bus.
     HidUsb_SetEnabled(initCfg.hidEnabled);
-    if (initCfg.safeMode) {
+    if (initCfg.safeMode || initCfg.cloudGamingMode) {
         LogInfo("[SAFE] Modo seguro activo: sin trampolines XInput/Guide/Overlay "
                 "ni captura MEC. USB/BT/HID y microfono siguen activos.");
         Xv_SetEnabled(false);
@@ -748,10 +753,12 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     // 4. Instalar captura PCM del sistema en kernel (sin tocar hud.xex ni XAM)
     if (initCfg.safeMode) {
         LogInfo("[SAFE] Captura MEC omitida (audio del juego por HDMI/AV intacto).");
+    } else if (initCfg.cloudGamingMode) {
+        LogInfo("[CLOUD-MODE] Captura MEC omitida (audio Bluetooth/DS4/AmpJack no disponible en este modo).");
     } else if (!audioCapture.Initialize()) {
         LogInfo("Captura de audio del sistema no instalada (audio HDMI/AV intacto).");
     }
-    if (!initCfg.safeMode) {
+    if (!initCfg.safeMode && !initCfg.cloudGamingMode) {
         AmpJack_StartHooksAndThreads();
     } else {
         // Modo seguro omite hooks de voz: cerrar la ventana de voz para que
@@ -767,9 +774,9 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
     const DWORD bootDoneTick = AnyLink_NowMs();
     DWORD nextStorageRetryTick = bootDoneTick + 2000u;
     LogInfo("Inicializacion headless completada sin errores. IPC v5.0 lista (AnyLink 360 v5.1).");
-    ShowConsoleNotification(LT(LT_LOADED));
+    ShowConsoleNotification(LT(initCfg.cloudGamingMode ? LT_CLOUD_MODE : LT_LOADED));
 
-    // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetría
+    // 5. Bucle ligero en segundo plano (100 ms): link keys, persistencia diferida y telemetrÃ­a
     while (g_running && InterlockedCompareExchange(&g_shuttingDown, 0, 0) == 0) {
         const DWORD loopNowTick = AnyLink_NowMs();
         if (bootLockActive && (loopNowTick - bootDoneTick) >= 15000u) {
@@ -800,9 +807,10 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
                     lateSnap = g_cfg;
                     LeaveCriticalSection(&g_cfgLock);
                     Config_SetVibrationScale(lateSnap.vibrationScale);
-                    Config_SetImpulseTriggers(lateSnap.impulseTriggers);
-                    Config_SetMicControl(lateSnap.micVolume, lateSnap.micEnabled, lateSnap.micMuted);
-                    GuidePanel_SetEnabled(lateSnap.guideQuickPanel && !lateSnap.safeMode);
+    Config_SetImpulseTriggers(lateSnap.impulseTriggers);
+    Config_SetMicControl(lateSnap.micVolume, lateSnap.micEnabled, lateSnap.micMuted);
+    Config_SetCloudGamingMode(lateSnap.cloudGamingMode);
+                    GuidePanel_SetEnabled(lateSnap.guideQuickPanel && !lateSnap.safeMode && !lateSnap.cloudGamingMode);
                     Lang_Set(lateSnap.language);
                     HidUsb_SetDs4AudioEnabled(lateSnap.ds4AudioEnabled);
                     BtHid_SetDs4AudioEnabled(lateSnap.ds4AudioEnabled);
@@ -1122,6 +1130,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
             if (resumeAt != 0u && static_cast<LONG>(AnyLink_NowMs() - resumeAt) >= 0) {
                 InterlockedExchange(&g_mecResumeAtTick, 0);
                 if (InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0 &&
+                    InterlockedCompareExchange(&g_cloudGamingModeActive, 0, 0) == 0 &&
                     !audioCapture.IsHookInstalled()) {
                     audioCapture.Initialize();
                     LogInfo("[AUDIO] MEC reactivado tras transicion de titulo.");
@@ -1154,7 +1163,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
         HidUsb_TickPassive();
         AmpJack_TickPassive();
         UpdateTitleGate();
-        if (!initCfg.safeMode) {
+        if (!initCfg.safeMode && !initCfg.cloudGamingMode) {
             Xv_Tick();
             GuidePanel_Tick();
         }
@@ -1206,7 +1215,7 @@ static void RunAnyLinkMain(void* pluginModuleHandle) {
 }
 
 DWORD WINAPI AnyLinkMonitorThread(LPVOID lpParam) {
-    // LÍNEA 1: Prueba de vida inmediata vía NtCreateFile/NtWriteFile ANTES de boot.lock o USBD.
+    // LÃNEA 1: Prueba de vida inmediata vÃ­a NtCreateFile/NtWriteFile ANTES de boot.lock o USBD.
     WriteAliveProofRaw(lpParam);
     LogInitEarly();
 
@@ -1673,6 +1682,22 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetImpulseTriggers(unsigned
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetImpulseTriggers() {
     return Config_GetImpulseTriggers() ? 1u : 0u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_SetCloudGamingMode(unsigned long enabled) {
+    const bool on = (enabled != 0u);
+    Config_SetCloudGamingMode(on);
+    if (g_cfgLockInit) {
+        EnterCriticalSection(&g_cfgLock);
+        g_cfg.cloudGamingMode = on;
+        LeaveCriticalSection(&g_cfgLock);
+        InterlockedExchange(&g_saveConfigRequested, 1);
+    }
+    return 1u;
+}
+
+extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetCloudGamingMode() {
+    return Config_GetCloudGamingMode() ? 1u : 0u;
 }
 
 extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_GetRemapExt(struct AnyLinkRemapExt* outExt) {
@@ -2803,7 +2828,8 @@ extern "C" unsigned long ANYLINK_IPC_CALL AnyLink360_PrepareExit() {
         // ABadAvatar + XeUnshackle: release the kernel MEC client while
         // XLaunchNewImage loads Aurora from USB (prevents black screen deadlock).
         // On RGH MEC remains registered cleanly without concurrent teardown races.
-        if (g_audioCapturePtr && InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0) {
+        if (g_audioCapturePtr && InterlockedCompareExchange(&g_safeModeActive, 0, 0) == 0 &&
+            InterlockedCompareExchange(&g_cloudGamingModeActive, 0, 0) == 0) {
             g_audioCapturePtr->Shutdown();
             const DWORD resumeTick = AnyLink_NowMs() + 6200u;
             InterlockedExchange(&g_mecResumeAtTick, static_cast<LONG>(resumeTick ? resumeTick : 1u));

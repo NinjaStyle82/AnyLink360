@@ -152,6 +152,7 @@ void SetDefaultConfig(AnyLinkConfig& cfg) {
     cfg.xinputSafeHooks = true;  // compatible con Stealth Servers por defecto
     cfg.xinputKernelHooks = true; // ruta completa; desactivar en BadUpdate
     cfg.safeMode = false;        // activar solo en consolas con cuelgues de hooks
+    cfg.cloudGamingMode = false; // modo cloud gaming desactivado por defecto
     cfg.guideQuickPanel = true;   // mini-panel rapido en el menu Guia
     cfg.language = 0;             // 0 EN por defecto
     cfg.uiTheme = 0;              // verde por defecto
@@ -744,6 +745,8 @@ static void ApplyConfigLine(char* line, AnyLinkConfig& outConfig, ConfigParseSta
         outConfig.xinputKernelHooks = (val != 0);
     } else if (sscanf(line, "safe_mode=%d", &val) == 1) {
         outConfig.safeMode = (val != 0);
+    } else if (sscanf(line, "cloud_gaming_mode=%d", &val) == 1) {
+        outConfig.cloudGamingMode = (val != 0);
     } else if (sscanf(line, "hid_defaults_v2=%d", &val) == 1) {
         st.seenHidDefaultsV2 = (val != 0);
     } else if (sscanf(line, "lang_defaults_v11=%d", &val) == 1) {
@@ -1025,6 +1028,7 @@ bool SaveAnyLinkConfig(const char* appsDir, const AnyLinkConfig& config) {
     CFG_APPEND( "xinput_safe_hooks=%d\n", config.xinputSafeHooks ? 1 : 0);
     CFG_APPEND( "xinput_kernel_hooks=%d\n", config.xinputKernelHooks ? 1 : 0);
     CFG_APPEND( "safe_mode=%d\n", config.safeMode ? 1 : 0);
+    CFG_APPEND( "cloud_gaming_mode=%d\n", config.cloudGamingMode ? 1 : 0);
     CFG_APPEND( "hid_defaults_v2=1\n");
     CFG_APPEND( "guide_quick_panel=%d\n", config.guideQuickPanel ? 1 : 0);
     CFG_APPEND( "language=%u\n", static_cast<unsigned>(config.language));
@@ -1107,6 +1111,24 @@ void Config_SetImpulseTriggers(bool enabled) {
 
 bool Config_GetImpulseTriggers() {
     return InterlockedCompareExchange(&g_impulseLive, 0, 0) != 0;
+}
+
+static volatile LONG g_cloudGamingModeLive = 0;
+
+void Config_SetCloudGamingMode(bool enabled) {
+#ifdef _XBOX
+    InterlockedExchange(&g_cloudGamingModeLive, enabled ? 1 : 0);
+#else
+    g_cloudGamingModeLive = enabled ? 1 : 0;
+#endif
+}
+
+bool Config_GetCloudGamingMode() {
+#ifdef _XBOX
+    return InterlockedCompareExchange(&g_cloudGamingModeLive, 0, 0) != 0;
+#else
+    return g_cloudGamingModeLive != 0;
+#endif
 }
 
 

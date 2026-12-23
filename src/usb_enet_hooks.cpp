@@ -1,4 +1,4 @@
-// AnyLink 360 Fase E2 - hooks NIC con encadenado/fail-closed.
+﻿// AnyLink 360 Fase E2 - hooks NIC con encadenado/fail-closed.
 // Adaptado de CUsbEnet/NetUsb360 Hooks.cpp (proferabg / marcusisdahl, GPL-2.0).
 #include "usb_enet/stdafx.h"
 #include "usb_enet.h"
@@ -105,6 +105,12 @@ static bool UsbEnetInterfaceReady() {
 static bool EnsureUsbEnetUser(CNicUser* User, const char* /*source*/) {
     if (!UsbEnetInterfaceReady()) return false;
     if (!IsPlausibleNicUser(User)) return false;
+    // #59: no adjuntar usuarios XNet antes de que el enlace este activo.
+    // El enlace puede subir en un DPC; si el usuario ya esta en m_UserList,
+    // NotifyLinkStateChangedToUsers() ejecutaria su callback XNet en IRQL
+    // elevado y en XeUnShackle/ABadAvatar eso cuelga la consola. El worker
+    // pasivo volvera a intentarlo cuando LinkState tenga NIC_LINK_STATE_ACTIVE.
+    if ((UsbEnetNicGetLinkState() & kNicLinkActive) == 0u) return false;
     if (!g_UsbEnet.IsUserAttached(User)) {
         if (KeGetCurrentIrql() != PASSIVE_LEVEL) return false;
         UsbEnetNicAttachUser(User);
@@ -164,6 +170,9 @@ static VOID __fastcall NicAttach_Hook(PNIC_ATTACH_INFO AttachInfo, CNicUser** Us
     if (User == NULL) return;
     if ((RequestedFlags & kNicInterfaceUsbEnet) == 0u) return;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    // #59: si el enlace aun no esta activo, no lo adjuntamos todavia: el
+    // attach lo recogera AttachExistingRetailTitleUser() en el tick pasivo.
+    if ((UsbEnetNicGetLinkState() & kNicLinkActive) == 0u) return;
     __try {
         UsbEnetNicAttachUser(User);
     } __except (EXCEPTION_EXECUTE_HANDLER) {

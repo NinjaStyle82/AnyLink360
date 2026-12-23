@@ -1,4 +1,4 @@
-// Host regression tests for AnyLink 360 v5.0 fixes (#18, #33, #36, #45, #46, #47, #48, #50, #52).
+﻿// Host regression tests for AnyLink 360 v5.0 fixes (#18, #33, #36, #45, #46, #47, #48, #50, #52).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1316,10 +1316,22 @@ static void TestV51PowerAAndManagerRevision() {
        BtAudioReconnectPolicy_NextIndex(audioMix, 4, 99) == 0 &&
        BtAudioReconnectPolicy_NextIndex(audioMix, 0, 0) == -1,
        "BT audio auto-reconnect salta HID y soporta cursor inicial/invalido");
-    ck(CloudCompat_IsGodStixCloudTitle(0xFFFF011Du) &&
-       CloudCompat_IsGodStixCloudTitle(0x05AB81F0u) &&
-       !CloudCompat_IsGodStixCloudTitle(0x30000EC8u),
-       "Compatibilidad cloud se activa para tienda y juego GodStix");
+    ck(CloudCompat_IsGodStixEntry(0xFFFF011Du) &&
+       CloudCompat_IsGodStixEntry(0x05AB81F0u) &&
+       CloudCompat_IsGodStixEntry(0xFFFE4E50u) &&
+       !CloudCompat_IsGodStixEntry(0x30000EC8u),
+       "Compatibilidad cloud se activa para tienda, lanzador y NexusPlay");
+    ck(CloudCompat_NextActive(false, 0x05AB81F0u) &&
+       CloudCompat_NextActive(false, 0xFFFF011Du) &&
+       CloudCompat_NextActive(false, 0xFFFE4E50u) &&
+       CloudCompat_NextActive(true, 0x05AB81F0u) &&
+       CloudCompat_NextActive(true, 0xFFFF011Du) &&
+       CloudCompat_NextActive(true, 0xFFFE4E50u) &&
+       CloudCompat_NextActive(true, 0x5454084Eu) &&
+       !CloudCompat_NextActive(true, 0xF5D10000u) &&
+       !CloudCompat_NextActive(true, 0xFFFE07D1u) &&
+       !CloudCompat_NextActive(false, 0x5454084Eu),
+       "Latch cloud: tienda/lanzador entran, cualquier juego permanece activo y solo sale al dashboard");
 }
 
 int main() {

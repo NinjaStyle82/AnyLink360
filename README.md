@@ -6,7 +6,7 @@
 
 Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressure (experimental)** — with **Aurora, Omni360, FSD3**, or any other dashboard.
 
-👉 **Download v5.2.0:** https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.2.0
+👉 **Download v5.3.0:** https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0
 
 > **First time using Xbox 360 plugins?** Just copy **`AnyLink360_Manager.xex`** to your Xbox 360, open it, and follow the on-screen steps — it installs everything for you automatically.
 
@@ -22,16 +22,27 @@ Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 
 ---
 
-## What's New in v5.2.0
+## What's New in v5.3.0
 
-- **Install directly on your Xbox 360 (no PC needed):** Open `AnyLink360_Manager.xex` on your console and a simple step-by-step wizard (in **7 languages**) sets up your plugin, Bluetooth firmware, Aurora covers/assets, and settings automatically.
-- **Manager updates:** fixed the incorrect v5.1 badge; same-version revision updates now work in the built-in updater, and an up-to-date installation shows "You have the latest version" instead of offering the update again.
-- **GodStix cloud compatibility:** when the GodStix Store or its cloud game title is running, the plugin automatically pauses its optional overlay, Guide panel, voice and audio-capture hooks, then restores them after leaving. Ethernet, Bluetooth, controllers and HID stay active.
-- **Complete Windows Uninstaller:** Built right into `AnyLink360_Installer.exe` — cleanly removes every trace of AnyLink 360 while leaving your dashboard and other plugins untouched.
-- **Better Xbox Guide Quick Panel (7 languages):** Press the **Xbox Guide button → AnyLink 360** anytime to adjust BT Audio, USB Audio, and Mic live on a new **Xbox-green volume bar** with **D-Pad Left / Right**, disconnect all Bluetooth controllers with one click, or **open the Manager directly** without returning to the dashboard.
-- **Cleaner Bluetooth audio:** Fixed random audio cuts and low background hum for smooth, clear wireless sound.
-- **5.1 & 7.1 Surround Sound over USB:** Output Stereo, 5.1, or 7.1 surround audio through compatible USB sound cards and headsets, with a built-in speaker test in the Manager.
-- **Cloud gaming & any dashboard:** Improved network and dashboard compatibility for **GodStix** and **NexusPlay** cloud gaming setups, with better support for **Aurora, Omni360, FSD3**, and other dashboards (including `480p` / `4:3` TVs). **The GodStix Store works, but red-ring reports when starting a cloud game are still under investigation in v5.2.0.**
+- **Cloud Gaming Mode for GodStix / NexusPlay in the Manager:** turn it ON, reboot when prompted and the plugin starts in the safe E2 profile: AmpJack, Bluetooth audio, the virtual XInput layer and the Guide panel are disabled for that boot. A console notification confirms the mode on every boot. **After playing, power off the console completely and turn it on again to return to Aurora. Do not exit a cloud game directly back to Aurora: doing so can give a red ring (red light) in this mode.** To restore AmpJack, Bluetooth audio and all normal AnyLink features, open the Manager, turn Cloud Gaming Mode OFF and reboot.
+- **PowerA PS3 RF vibration fix (#60):** vibration packets now use the PS3 output path for the PowerA 20D6:576D dongle, not only for the native PS3 family.
+- **XeUnShackle / XB Guard Guide fix (#62):** a chained `xam.xex@421` fallback catches the Windows Media Center launch when the Guide click bypasses the 714/745 IAT hooks (this hook is not installed while Cloud Gaming Mode is active).
+- **USB Ethernet stability (#59):** XNet users are attached only after the USB Ethernet link is active, and link-change callbacks from DPC are deferred to the passive worker. This targets crashes with RTL8153 adapters behind a hub.
+- Includes all fixes from v5.2.0.
+
+---
+
+## Cloud Gaming Mode (GodStix / NexusPlay) — Important
+
+If you use GodStix or NexusPlay cloud gaming:
+
+1. Open **AnyLink 360 Manager → Settings → `CLOUD GAMING MODE (GODSTIX/NEXUSPLAY)`** and turn it **ON**.
+2. **Reboot the console** when prompted. The plugin then starts with AmpJack, Bluetooth audio, virtual XInput and the Guide panel disabled for this boot.
+3. Start your cloud game from **GodStix** or **NexusPlay** and play. The console notification says **“AnyLink: Cloud mode (no AmpJack and no Bluetooth audio)”** on every boot while the mode is active.
+4. **When you finish playing, power off the console completely and turn it back on to return to Aurora. Do not exit the cloud game directly back to Aurora: in this mode, doing that can produce a red ring (red light).**
+5. To restore AmpJack, Bluetooth audio and all normal AnyLink features, open the Manager, turn **Cloud Gaming Mode OFF** and reboot.
+
+Cloud Gaming Mode is opt-in. When it is OFF, AnyLink starts normally with AmpJack, Bluetooth audio and all other features. While it is ON, AmpJack and Bluetooth audio are not available.
 
 ---
 
@@ -62,12 +73,12 @@ Works on **RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, and **Peer Pressur
 
 Best if your Xbox 360 is connected to the internet:
 
-1. Download **`AnyLink360_Manager.xex`** from the [v5.2.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.2.0) and copy it anywhere on your Xbox 360 (hard drive or USB).
+1. Download **`AnyLink360_Manager.xex`** from the [v5.3.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0) and copy it anywhere on your Xbox 360 (hard drive or USB).
 2. Open **`AnyLink360_Manager.xex`** on your Xbox 360 (from Aurora, Omni360, FSD3, or XeXMenu).
 3. Follow the simple on-screen wizard: pick your language, let it detect your hack, clean any red conflicting plugins, choose a slot, and select **Install**.
 4. Wait for it to finish and **restart your Xbox 360**. The installer automatically creates the final Manager inside `Apps\AnyLink 360 Manager\` (along with all covers and files) and cleans up the standalone `AnyLink360_Manager.xex` file for you.
 
-*(Already have v4.1, v5.0, or v5.1 installed? Just open your Manager → **Settings → Update** and restart!)*
+*(Already have v5.2.0 or an earlier version installed? Open your Manager → **Settings → Update** and restart!)*
 
 ---
 
@@ -75,7 +86,7 @@ Best if your Xbox 360 is connected to the internet:
 
 Great if you prefer setting up from Windows (works with or without internet):
 
-1. Download **`AnyLink360_Installer.exe`** from the [v5.2.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.2.0) and open it on Windows 10/11 (64-bit).
+1. Download **`AnyLink360_Installer.exe`** from the [v5.3.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0) and open it on Windows 10/11 (64-bit).
 2. Pick your console type (**RGH / JTAG / RGH3**, **ABadAvatar + XeUnshackle**, or **Peer Pressure**).
 3. Connect by **FTP** (enter your Xbox IP; default user `xbox`, password `xbox`) or select your **Xbox drive** plugged into your PC.
    - *(Optional)* Check the **Xbox Wireless Adapter** box only if you use Microsoft's official Xbox Wireless Adapter for Windows.
@@ -87,12 +98,12 @@ Great if you prefer setting up from Windows (works with or without internet):
 
 ### Option 3: Manual Installation
 
-1. Download your console's plugin from the [v5.2.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.2.0) and **rename it to `AnyLink360.xex`**:
+1. Download your console's plugin from the [v5.3.0 Release page](https://github.com/Tupapa2712/AnyLink360/releases/tag/v5.3.0) and **rename it to `AnyLink360.xex`**:
    - **RGH / JTAG / RGH3:** `AnyLink360_RGH.xex` *(same as `AnyLink360_RGH_JTAG.xex`)*
    - **ABadAvatar + XeUnshackle:** `AnyLink360_XeUnshackle.xex`
    - **Peer Pressure (experimental):** `AnyLink360_PeerPressure.xex`
 2. Copy **`AnyLink360.xex`** to the root of your drive (`Hdd1:\AnyLink360.xex`, or `Usb0:\AnyLink360.xex` if you have no internal hard drive). *(For Peer Pressure, copy it to `Hdd1:\PeerPressure\AnyLink360.xex` instead.)*
-3. Extract **`AnyLink360_Manager_v5.2.zip`** to the root of the **same drive**.
+3. Extract **`AnyLink360_Manager_v5.3.zip`** to the root of the **same drive**.
 4. Add AnyLink to a free plugin slot in **`launch.ini`** (after removing conflicting plugins):
    ```ini
    plugin1 = Hdd:\AnyLink360.xex

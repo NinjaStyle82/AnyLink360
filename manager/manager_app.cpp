@@ -859,6 +859,8 @@ public:
           m_fwLocalHasRtl(false),
           m_vibrationScale(100),
           m_impulseTriggers(true),
+          m_cloudGamingMode(false),
+          m_cloudRestartPending(false),
           m_remapCursor(0),
           m_remapScroll(0),
           m_captureActive(false),
@@ -1399,10 +1401,10 @@ private:
         CTRL_KBM_CONFIG, CTRL_ANALOG_TEST, CTRL_TEST, CTRL_REMAP,
         CTRL_RESET_REMAP, CTRL_EXCEPTIONS, CTRL_GUIDE_PANEL, CTRL_DISCONNECT, CTRL_ITEM_COUNT
     };
-    enum CfgItemId {
-        CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
-        CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED, CFG_DS4_AUDIO,
-        CFG_USB_ETH, CFG_FACTORY, CFG_INSTALLER, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT, CFG_ITEM_COUNT
+enum CfgItemId {
+    CFG_SAVE = 0, CFG_RECONNECT, CFG_FORGET, CFG_IPC, CFG_LANG,
+    CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED, CFG_DS4_AUDIO,
+    CFG_USB_ETH, CFG_CLOUD_GAMING, CFG_FACTORY, CFG_INSTALLER, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT, CFG_ITEM_COUNT
     };
 
     const char* Localized(const char* es, const char* en) const {
@@ -1570,22 +1572,22 @@ private:
         return (i < 8) ? kSimple[i] : CTRL_DISCONNECT;
     }
 
-    int CfgItemCount() const { return m_advancedMode ? 16 : 12; }
+    int CfgItemCount() const { return m_advancedMode ? 17 : 13; }
 
     CfgItemId CfgItemAt(int i) const {
-        static const CfgItemId kFull[16] = {
+        static const CfgItemId kFull[17] = {
             CFG_INSTALLER, CFG_SAVE, CFG_RECONNECT, CFG_FORGET, CFG_IPC,
             CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE,
-            CFG_ADVANCED, CFG_DS4_AUDIO, CFG_USB_ETH, CFG_FACTORY,
+            CFG_ADVANCED, CFG_DS4_AUDIO, CFG_USB_ETH, CFG_CLOUD_GAMING, CFG_FACTORY,
             CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
-        static const CfgItemId kSimple[12] = {
+        static const CfgItemId kSimple[13] = {
             CFG_INSTALLER, CFG_LANG, CFG_THEME, CFG_VIBRATION, CFG_IMPULSE, CFG_ADVANCED,
-            CFG_USB_ETH, CFG_SAVE, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
+            CFG_USB_ETH, CFG_CLOUD_GAMING, CFG_SAVE, CFG_FACTORY, CFG_UPDATE, CFG_FIRMWARE, CFG_EXIT
         };
         if (i < 0) i = 0;
-        if (m_advancedMode) return (i < 16) ? kFull[i] : CFG_EXIT;
-        return (i < 12) ? kSimple[i] : CFG_EXIT;
+        if (m_advancedMode) return (i < 17) ? kFull[i] : CFG_EXIT;
+        return (i < 13) ? kSimple[i] : CFG_EXIT;
     }
 
     void ClampModeCursors() {
@@ -1651,6 +1653,8 @@ private:
                 ClampModeCursors();
             }
         }
+        bool cloudOn = false;
+        if (m_ipc.GetCloudGamingMode(cloudOn)) m_cloudGamingMode = cloudOn;
     }
 
     unsigned long CurrentHidMask() const {
@@ -2888,6 +2892,16 @@ private:
                 } else {
                     ShowToast(MText(MT_TOAST_PLUGIN_MISSING));
                 }
+            } else if (item == CFG_CLOUD_GAMING && (in.left || in.right || in.pressA || in.pressX)) {
+                const bool newVal = !m_cloudGamingMode;
+                if (m_ipc.SetCloudGamingMode(newVal ? 1u : 0u)) {
+                    m_cloudGamingMode = newVal;
+                    m_cloudRestartPending = true;
+                    m_ipc.SaveConfig();
+                    ShowToast(newVal ? MText(MT_CLOUD_MODE_ON) : MText(MT_CLOUD_MODE_OFF));
+                } else {
+                    ShowToast(MText(MT_TOAST_PLUGIN_MISSING));
+                }
             } else if (item == CFG_INSTALLER && in.pressA) {
                 OpenInstallerWizard(false);
             } else if (item == CFG_UPDATE && in.pressA) {
@@ -2986,7 +3000,7 @@ private:
         else if (m_screen == SCREEN_REMAP)     activeRow = m_remapCursor - m_remapScroll;
         else if (m_screen == SCREEN_EXCEPTIONS) activeRow = m_excCursor - m_excScroll;
         else if (m_screen == SCREEN_CONFIG)    activeRow = m_cfgCursor;
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < 24; ++i) {
             const float t = (i == activeRow) ? 1.0f : 0.0f;
             m_rowLerp[i] = DampF(m_rowLerp[i], t, dt, 16.0f);
         }
@@ -4770,6 +4784,12 @@ private:
                     badge = ethBadge;
                     break;
                 }
+                case CFG_CLOUD_GAMING:
+                    label = MText(MT_CLOUD_MODE_LABEL);
+                    badge = m_cloudRestartPending
+                        ? MText(MT_CLOUD_MODE_RESTART)
+                        : (m_cloudGamingMode ? MText(MT_ON) : MText(MT_OFF));
+                    break;
                 case CFG_FACTORY:
                     label = MText(MT_CFG_FACTORY_RESET);
                     badge = confirmPending ? "CONFIRM [A]" : "[ALL + BT]";
@@ -7817,6 +7837,8 @@ private:
     AnyLinkInstallerEnv     m_instEnv;
     int       m_vibrationScale;
     bool      m_impulseTriggers;
+    bool      m_cloudGamingMode;
+    bool      m_cloudRestartPending;
     bool      m_running;
     bool      m_attached;
 
@@ -7824,7 +7846,7 @@ private:
     float m_subLerp;
     float m_listKick;
     float m_hubBarLerp[8];
-    float m_rowLerp[16];
+    float m_rowLerp[24];
     float m_vuLeftSmooth;
     float m_vuRightSmooth;
     float m_vuMicSmooth;

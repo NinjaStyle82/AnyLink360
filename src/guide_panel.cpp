@@ -143,11 +143,27 @@ static bool           g_iatHooksLogged = false;
 static DWORD          g_lastInstallTryMs = 0u;
 static bool           g_sceneTrampolineTried = false;
 static TrampolineHookRecord g_sceneCreateTrampoline;
+static bool           g_launchTrampolineTried = false;
+static TrampolineHookRecord g_launchTitleTrampoline;
 
 // Stub ejecutable .text de 32 words. InstallChainedTrampoline construye aqui el
 // trampolin a xam.xex@855; primer opcode unico para evitar ICF.
 static __declspec(naked) void Stub_GuideXuiSceneCreate() {
     __emit(0x60000051); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+    __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
+}
+
+// #62: red de seguridad para XeUnShackle/XB Guard: si el clic de WMC no pasa
+// por la IAT 745/714, interceptar el lanzamiento real del titulo por xam@421.
+// Primer opcode distinto del stub 855 para evitar ICF.
+static __declspec(naked) void Stub_GuideLaunchTitleEx() {
+    __emit(0x60000052); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
     __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
     __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
     __emit(0x60000000); __emit(0x60000000); __emit(0x60000000); __emit(0x60000000);
@@ -1300,9 +1316,39 @@ static void TryInstallHooks() {
             }
         }
     }
+
+    // #62: fallback para XeUnShackle/XB Guard. No toca la IAT: encadena el
+    // export 421 y conserva el lanzamiento normal cuando no es WMC.
+    if (now >= GUIDE_TRAMPOLINE_SETTLE_MS && !g_launchTitleTrampoline.active &&
+        !g_launchTrampolineTried && !g_hooks[H_LAUNCH_TITLE_EX].active &&
+        !Config_GetCloudGamingMode()) {
+        // En modo cloud no se instala: E4A exacto no llevaba este hook y es
+        // lo que hacia fallar el arranque del juego en modo cloud.
+        void* launchTarget = ResolveModuleExport("xam.xex", 421u);
+        if (launchTarget) {
+            g_launchTrampolineTried = true;
+            g_origAddr[H_LAUNCH_TITLE_EX] = reinterpret_cast<u32>(Stub_GuideLaunchTitleEx);
+            if (InstallChainedTrampoline(
+                    launchTarget,
+                    reinterpret_cast<void*>(Hook_XamLoaderLaunchTitleEx),
+                    reinterpret_cast<void*>(Stub_GuideLaunchTitleEx),
+                    32u,
+                    g_launchTitleTrampoline)) {
+                LogInfo("[GUIDE] Trampoline xam.xex@421 instalado encadenado (stub .text=0x%08X); "
+                        "red de seguridad para XeUnShackle/XB Guard.",
+                        reinterpret_cast<u32>(Stub_GuideLaunchTitleEx));
+            } else {
+                g_origAddr[H_LAUNCH_TITLE_EX] = 0u;
+                LogError("[GUIDE] Trampoline xam.xex@421 no instalado (fail-closed); el panel sigue por 745/714.");
+            }
+        }
+    }
 }
 
 static void UninstallHooks() {
+    if (g_launchTitleTrampoline.active) RestoreChainedTrampoline(g_launchTitleTrampoline);
+    memset(&g_launchTitleTrampoline, 0, sizeof(g_launchTitleTrampoline));
+    g_launchTrampolineTried = false;
     if (g_sceneCreateTrampoline.active) RestoreChainedTrampoline(g_sceneCreateTrampoline);
     memset(&g_sceneCreateTrampoline, 0, sizeof(g_sceneCreateTrampoline));
     g_sceneTrampolineTried = false;

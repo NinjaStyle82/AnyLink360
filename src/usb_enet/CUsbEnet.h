@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "stdafx.h"
 #include "UsbEnetTransport.h"
 
@@ -288,5 +288,7 @@ C_ASSERT(sizeof(CUsbEnet) == 0x1EFC);
 #else
 C_ASSERT(sizeof(CUsbEnet) == 0x1EC4);
 #endif
+
+VOID CUsbEnetServiceDeferredLinkNotifications();
 
 extern CUsbEnet g_UsbEnet;

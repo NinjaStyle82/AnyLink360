@@ -155,7 +155,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "INSTALL UPDATE NOW",
         "SKIP FOR NOW",
         "FREE",
-        "CONFLICT"
+        "CONFLICT",
+        "CLOUD GAMING MODE (GODSTIX/NEXUSPLAY)",
+        "RESTART REQUIRED",
+        "Cloud gaming mode ON. AmpJack and Bluetooth audio cannot be used in this mode. Restart the console to apply.",
+        "Cloud gaming mode OFF. AmpJack and Bluetooth audio can be used again. Restart the console to apply."
     },
     // ---------------------------------------------------------------- ES
     {
@@ -310,7 +314,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "INSTALAR ACTUALIZACION",
         "OMITIR POR AHORA",
         "LIBRE",
-        "CONFLICTO"
+        "CONFLICTO",
+        "MODO CLOUD GAMING (GODSTIX/NEXUSPLAY)",
+        "REINICIO REQUERIDO",
+        "Modo cloud gaming ACTIVADO: AmpJack y el audio Bluetooth no se pueden usar en este modo. Reinicia la consola para aplicar.",
+        "Modo cloud gaming DESACTIVADO: AmpJack y el audio Bluetooth ya se pueden usar. Reinicia la consola para aplicar."
     },
     // ---------------------------------------------------------------- PT
     {
@@ -465,7 +473,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "INSTALAR ATUALIZACAO",
         "PULAR POR ENQUANTO",
         "LIVRE",
-        "CONFLITO"
+        "CONFLITO",
+        "MODO CLOUD GAMING (GODSTIX/NEXUSPLAY)",
+        "REINICIO NECESSARIO",
+        "Modo cloud gaming ATIVADO: AmpJack e o audio Bluetooth nao podem ser usados neste modo. Reinicie a consola para aplicar.",
+        "Modo cloud gaming DESATIVADO: AmpJack e o audio Bluetooth ja podem ser usados. Reinicie a consola para aplicar."
     },
     // ---------------------------------------------------------------- FR
     {
@@ -620,7 +632,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "INSTALLER LA MISE A JOUR",
         "IGNORER POUR L INSTANT",
         "LIBRE",
-        "CONFLIT"
+        "CONFLIT",
+        "MODE CLOUD GAMING (GODSTIX/NEXUSPLAY)",
+        "REDEMARRAGE REQUIS",
+        "Mode cloud gaming ACTIVE : AmpJack et l'audio Bluetooth ne peuvent pas etre utilises dans ce mode. Redemarrez la console pour appliquer.",
+        "Mode cloud gaming DESACTIVE : AmpJack et l'audio Bluetooth peuvent etre utilises de nouveau. Redemarrez la console pour appliquer."
     },
     // ---------------------------------------------------------------- RU
     {
@@ -775,7 +791,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "USTANOVIT OBNOVLENIE",
         "PROPUSTIT SEYCHAS",
         "SVOBODNO",
-        "KONFLIKT"
+        "KONFLIKT",
+        "REZHIM CLOUD GAMING (GODSTIX/NEXUSPLAY)",
+        "TREBUETSIA PEREZAGRUZKA",
+        "Rezhim cloud gaming VKLYUCHEN: AmpJack i Bluetooth-audio nelzya ispolzovat v etom rezhime. Perezhagruzite konsol dlya primeneniya.",
+        "Rezhim cloud gaming VYKLYUCHEN: AmpJack i Bluetooth-audio snova dostupny. Perezhagruzite konsol dlya primeneniya."
     },
     // ---------------------------------------------------------------- PL
     {
@@ -929,7 +949,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "ZAINSTALUJ AKTUALIZACJE",
         "POMIN NA RAZIE",
         "WOLNY",
-        "KONFLIKT"
+        "KONFLIKT",
+        "TRYB CLOUD GAMING (GODSTIX/NEXUSPLAY)",
+        "WYMAGANY RESTART",
+        "Tryb cloud gaming WLACZONY: AmpJack i audio Bluetooth nie moga byc uzywane w tym trybie. Zrestartuj konsole, aby zastosowac.",
+        "Tryb cloud gaming WYLACZONY: AmpJack i audio Bluetooth sa znow dostepne. Zrestartuj konsole, aby zastosowac."
     },
     // ---------------------------------------------------------------- DE
     {
@@ -1083,7 +1107,11 @@ const char* const kTexts[ML_COUNT][MT_COUNT] = {
         "UPDATE JETZT INSTALLIEREN",
         "VORAUS UEBERSPRINGEN",
         "FREI",
-        "KONFLIKT"
+        "KONFLIKT",
+        "CLOUD-GAMING-MODUS (GODSTIX/NEXUSPLAY)",
+        "NEUSTART ERFORDERLICH",
+        "Cloud-Gaming-Modus EIN: AmpJack und Bluetooth-Audio koennen in diesem Modus nicht verwendet werden. Konsole neu starten, um anzuwenden.",
+        "Cloud-Gaming-Modus AUS: AmpJack und Bluetooth-Audio koennen wieder verwendet werden. Konsole neu starten, um anzuwenden."
     }
 };
 

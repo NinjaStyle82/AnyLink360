@@ -1,4 +1,4 @@
-// AnyLink 360 Fase E2 - puente de integracion USB Ethernet.
+﻿// AnyLink 360 Fase E2 - puente de integracion USB Ethernet.
 // Motor portado de NetUsb360 (marcusisdahl, GPL-2.0) y CUsbEnet (proferabg,
 // GPL-2.0): https://github.com/marcusisdahl/NetUsb360 y
 // https://github.com/proferabg/CUsbEnet. Licencia en src/usb_enet/LICENSE_GPL-2.0.txt.
@@ -1782,6 +1782,7 @@ void UsbEnet_TickPassive() {
     UsbEnetCompat_UpdateTick();
     if (!InterlockedCompareExchange(&g_enetBootEnabled, 0, 0)) return;
 
+    CUsbEnetServiceDeferredLinkNotifications();
     UsbEnetHooks_DrainTrace();
 
     if (InterlockedExchange(&g_enetMatchRejectPending, 0) != 0) {

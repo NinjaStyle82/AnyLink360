@@ -1710,7 +1710,7 @@ static void ServiceSlotRumble(HidUsbSlot& s, DWORD now) {
             sent = SendInterruptOut(s, rumb, 8u, 150);
             viaStr = "INT_OUT";
         }
-    } else if (s.info.family == HID_FAMILY_PS3) {
+    } else if (Hid_UsesPs3OutputProtocol(s.vid, s.pid, s.info.family)) {
         attempted = true;
         memset(s.ctrlData, 0, 48);
         s.ctrlData[1] = (right > 0u) ? 0xFEu : 0x00u;

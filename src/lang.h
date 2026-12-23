@@ -115,6 +115,7 @@ enum LangText {
     LT_GP_AUDIO_MIC,
     LT_GP_OPEN_MANAGER,
     LT_GP_MGR_NOT_FOUND,
+    LT_CLOUD_MODE,
     LT_COUNT
 };
 
