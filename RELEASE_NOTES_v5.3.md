@@ -1,4 +1,4 @@
-﻿# AnyLink 360 v5.3.0 — Release Notes
+# AnyLink 360 v5.3.0 — Release Notes
 
 <img width="2720" height="1530" alt="AnyLink 360" src="https://github.com/user-attachments/assets/0f303d99-6baa-4a81-a53d-0f3ac74b238a" />
 
@@ -135,7 +135,7 @@ If AnyLink 360 helped you out, you can support future updates on Ko-fi starting 
 
 ## Credits
 
-- **Created and maintained by `Tupapa2712` and `Roasted-Codes`.**
+- **Created by `Tupapa2712` and `Roasted-Codes`. Maintained by `Tupapa2712` and `Roasted-Codes`.**
 - **[AmpJack](https://github.com/Roasted-Codes/AmpJack)** (`Roasted-Codes`) — Xbox controller, headset audio, and Xbox Wireless Adapter support.
 - **[NetUsb360](https://github.com/marcusisdahl/NetUsb360)** (`marcusisdahl`) and **[CUsbEnet](https://github.com/proferabg/CUsbEnet)** (`proferabg`) — USB Ethernet internet adapter support.
 - **[UsbdSecPatch](https://github.com/InvoxiPlayGames/UsbdSecPatch)** (`InvoxiPlayGames`) — USB controller support on RGH/JTAG consoles.
