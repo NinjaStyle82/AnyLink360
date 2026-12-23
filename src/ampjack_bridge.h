@@ -10,6 +10,7 @@ void AmpJack_StartHooksAndThreads();
 void AmpJack_TickPassive();
 void AmpJack_Shutdown();
 void AmpJack_LogTitleTransition(unsigned int oldTitleId, unsigned int newTitleId);
+void AmpJack_SetCloudCompatibility(bool enabled);
 
 // USBD routing (called on USBD DPC at DISPATCH_LEVEL from usb_bt_driver.cpp)
 bool AmpJack_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDesc);

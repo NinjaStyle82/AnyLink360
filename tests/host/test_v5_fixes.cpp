@@ -26,6 +26,7 @@
 #include "src/enet_nic_policy.h"
 #include "src/xbox_hook_policy.h"
 #include "src/bt_audio_reconnect_policy.h"
+#include "src/cloud_compat_policy.h"
 #include "src/ampjack/core/gip_rsa.h"
 #include "rsa_v1_vector.h"
 #include <ctype.h>
@@ -1315,6 +1316,10 @@ static void TestV51PowerAAndManagerRevision() {
        BtAudioReconnectPolicy_NextIndex(audioMix, 4, 99) == 0 &&
        BtAudioReconnectPolicy_NextIndex(audioMix, 0, 0) == -1,
        "BT audio auto-reconnect salta HID y soporta cursor inicial/invalido");
+    ck(CloudCompat_IsGodStixCloudTitle(0xFFFF011Du) &&
+       !CloudCompat_IsGodStixCloudTitle(0x05AB81F0u) &&
+       !CloudCompat_IsGodStixCloudTitle(0x30000EC8u),
+       "Compatibilidad cloud solo se activa para el titulo GodStix cloud");
 }
 
 int main() {

@@ -17,6 +17,7 @@
 #include "config_store.h"
 #include "config_save_policy.h"
 #include "bt_audio_reconnect_policy.h"
+#include "cloud_compat_policy.h"
 #include "compat.h"
 #include "audio_capture.h"
 #include "audio_pipeline.h"
@@ -436,6 +437,24 @@ static void UpdateTitleGate() {
     Xv_SetXbox1ModeEnabled(titleId == 0xFFFE07D2u);
     Kbm_OnTitleChanged(titleId);
     Xv_OnTitleChanged();
+    {
+        static bool s_cloudCompat = false;
+        static bool s_guideBeforeCloud = false;
+        const bool cloud = CloudCompat_IsGodStixCloudTitle(titleId);
+        if (cloud != s_cloudCompat) {
+            if (cloud) {
+                s_guideBeforeCloud = GuidePanel_IsEnabled();
+                GuidePanel_SetEnabled(false);
+                AmpJack_SetCloudCompatibility(true);
+                LogInfo("[CLOUD] Juego en la nube GodStix detectado: overlay/Guia/voz/MEC pausados; Ethernet/BT/HID/mandos activos.");
+            } else {
+                GuidePanel_SetEnabled(s_guideBeforeCloud);
+                AmpJack_SetCloudCompatibility(false);
+                LogInfo("[CLOUD] Saliendo de juego en la nube GodStix: overlay/Guia/voz/MEC reanudados.");
+            }
+            s_cloudCompat = cloud;
+        }
+    }
     LogInfo("[TITLE] 0x%08X (nuevo=%d). Emulacion de mando: %s.",
             titleId, isNew ? 1 : 0, excluded ? "OFF (excepcion)" : "ON");
 }

@@ -77,6 +77,7 @@ static volatile LONG g_ajThreadsRunning = 0;
 static volatile LONG g_ajClaimAllowed = 0;
 static volatile LONG g_ajStopRequested = 0;
 static volatile LONG g_ajHooksEnabled = 0;
+static volatile LONG g_ajCloudCompat = 0;
 static volatile LONG g_ajAttachedCount = 0;
 
 static HANDLE g_ajDriverThread = NULL;
@@ -865,6 +866,29 @@ void AmpJack_Shutdown() {
     xw_bridge_shutdown();
     xf_shutdown();
     aj_log_drain(AjLogSink);
+}
+
+void AmpJack_SetCloudCompatibility(bool enabled) {
+    const LONG want = enabled ? 1 : 0;
+    const LONG had = InterlockedExchange(&g_ajCloudCompat, want);
+    if (had == want)
+        return;
+    if (InterlockedCompareExchange(&g_ajInited, 0, 0) == 0)
+        return;
+    if (enabled) {
+        // Pausar solo las capas opcionales que pueden chocar con el juego en
+        // la nube. HUD/VdSwap, Guía/XUI, XVoiced y MEC se quiescen; el
+        // mapeo de mandos, USB/HID, BT y USB Ethernet siguen activos.
+        hud_quiesce();
+        xv_quiesce();
+        xg_quiesce();
+    } else {
+        hud_resume();
+        xv_resume();
+        xg_resume();
+    }
+    LogInfo("[CLOUD] Compatibilidad GodStix 0xFFFF011D: HUD/Guia/voz/MEC %s.",
+            enabled ? "pausados" : "reanudados");
 }
 
 bool AmpJack_MatchDevice(const unsigned char* ifDesc, const unsigned char* devDesc) {
